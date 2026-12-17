@@ -17,6 +17,7 @@ UiWindow::UiWindow() = default;
 
 UiWindow::~UiWindow()
 {
+    m_font.Unload(); // Xft releases server glyphs through the live Display.
     m_iconCache.reset(); // must be destroyed before the Display it references
 
     if (m_xftDraw) XftDrawDestroy(m_xftDraw);

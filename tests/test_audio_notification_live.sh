@@ -74,6 +74,9 @@ for bin in "$KOHIKO_BIN" "$AUDIO_TRAY_BIN" "$AUDIO_APP_BIN"; do
 done
 
 WORKDIR=$(mktemp -d)
+unset KOHIKO_CONFIG_PATH KOHIKO_STATE_DIR
+export HOME="$WORKDIR/home" XDG_CONFIG_DIRS="$WORKDIR/empty" XDG_DATA_HOME="$WORKDIR/data"
+mkdir -p "$HOME"
 XVFB_PID=""
 DBUS_PID=""
 DBUSMON_PID=""

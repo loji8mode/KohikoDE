@@ -85,8 +85,9 @@ int main(int argc, char** argv)
     {
         PrintTree(dpy);
     }
-    else if (cmd == "has-green" && argc >= 6)
+    else if (cmd == "has-colour" && argc >= 7)
     {
+        const unsigned long colour = std::strtoul(argv[6], nullptr, 16);
         int w = std::atoi(argv[4]), h = std::atoi(argv[5]);
         XImage* img = XGetImage(dpy, DefaultRootWindow(dpy), std::atoi(argv[2]),
                                 std::atoi(argv[3]), w, h, AllPlanes, ZPixmap);
@@ -96,8 +97,11 @@ int main(int argc, char** argv)
             for (int x = 0; x < w; ++x)
             {
                 unsigned long p = XGetPixel(img, x, y);
-                if (((p >> 8) & 255) > ((p >> 16) & 255) + 64 &&
-                    ((p >> 8) & 255) > (p & 255) + 64)
+                // Allow Xft edge antialiasing, but require all three channels.
+                auto close = [&](int shift) {
+                    return std::abs(int((p >> shift) & 255) - int((colour >> shift) & 255)) <= 32;
+                };
+                if (close(0) && close(8) && close(16))
                     rc = 0;
             }
         XDestroyImage(img);

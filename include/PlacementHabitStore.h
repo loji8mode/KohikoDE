@@ -42,7 +42,7 @@
 //          window rule, not an autostart placement, not its transient
 //          parent, and not an existing habit. Only then did the user
 //          genuinely have the chance to express a preference by
-//          moving it (or not). See PlacementOrigin below.
+//          moving it (or not). See PlacementStrategy.cpp.
 //
 // A window that an existing habit already placed is deliberately NOT
 // an opening: counting it as "the user didn't move it" would make a
@@ -94,24 +94,6 @@
 // from a NEWER format version is left untouched and not used.
 namespace Kohiko
 {
-
-// Where a new window's placement came from, as decided by
-// WindowManager::Manage()'s priority chain. Only Default - nothing
-// else decided - is a genuine opportunity to learn.
-enum class PlacementOrigin
-{
-    Default,         // nothing decided; fell through to "current workspace"
-    SessionRestore,  // session.restore_priority / saved session record
-    WindowRule,      // windowrule= forced workspace
-    Autostart,       // launched by Kohiko's own startup plan
-    TransientParent, // dialog/transient follows its parent
-    AdaptiveHabit    // an existing learned habit decided it
-};
-
-constexpr bool CountsAsOpportunity(PlacementOrigin origin)
-{
-    return origin == PlacementOrigin::Default;
-}
 
 // Which side of an axis a window sits on. Neutral = no meaningful side
 // (the window spans the axis, or its center is indistinguishable

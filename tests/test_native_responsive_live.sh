@@ -107,7 +107,7 @@ start_app
 "$INPUT" click $CONNECT_X $CONNECT_Y 1
 sleep 1.2
 check "$(logcount 'fail Connect')" "1" "BlueZ's error reached the app"
-check_true "the device's status line shows the failure in the error colour (pixel e0554f)" test "$("$PROBE" pixel 540 127)" = "e0554f"
+check_true "the device's status line shows the failure in the error colour (e0554f)" "$PROBE" has-colour 534 118 160 20 e0554f
 check_true "a desktop notification with the error was sent" test "$(logcount 'begin Notify')" -ge 1
 printf '' > "$FAKEBUS_SCRIPT"            # BlueZ recovers
 "$INPUT" click $CONNECT_X $CONNECT_Y 1

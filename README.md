@@ -14,7 +14,7 @@ standalone native audio/network/Bluetooth apps (see
 piece is drawn the same plain-Xlib way, with no Qt, GTK, or compositor
 dependency anywhere in the stack.
 
-**Current version: 0.22.1** - the *Kohiko Rules* line: where a window opens
+**Current version: 0.23.0** - the *Kohiko Rules* line: where a window opens
 is decided by the layout and by the [Window rules](#window-rules) you write
 explicitly; nothing is ever learned from where you put windows. See
 [CHANGELOG.md](CHANGELOG.md) for what changed in each release and the

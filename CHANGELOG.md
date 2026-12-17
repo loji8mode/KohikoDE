@@ -1,3 +1,18 @@
+# KohikoDE Unified changelog
+
+## Version 0.23.0
+
+Release date: 2026-12-18
+
+- Combined Rules 0.22.1 with the clipboard keeper and Adaptive 0.21.13. Settings now selects Rules or Adaptive live. The mode persists in the existing config.
+- Kept window rules and the workspace, monitor, session and BSP machinery shared. Preserved per-client Adaptive votes across switches and cleared them on unmanage.
+- Replaced the old deletion of Adaptive settings and data with backed-up migration. Added bounded numeric validation and private atomic writes.
+- Preserved the candidate config and state path overrides. Retained the standalone clipboard keeper and removed duplicate owner polling on XFixes.
+- Fixed native UI font teardown and missing test link dependencies. Added mode switching, migration, lifecycle and native app regressions. Removed the obsolete prohibition on Adaptive code.
+- Excluded nested sessions, transfer bridges and private input experiments. See ARCHITECTURE.md and TESTING.md for scope and limitations.
+
+## Earlier Rules history
+
 ## Clipboard keeper patch (based on Rules 0.22.1)
 
 - Added standalone `kohiko-clipboard` X11 session manager: clipboard retention
@@ -7,8 +22,6 @@
   `--status` and `--clear` commands; no disk persistence of copied contents.
 - Added XDG autostart and Make/CMake install support without modifying WM
   input handling. Added controlled Xvfb owner-exit and INCR regression tests.
-
-# Changelog
 
 ## Version 0.22.1
 

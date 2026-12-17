@@ -187,10 +187,13 @@ public:
             while (XPending(display_)) {
                 XEvent e{}; XNextEvent(display_, &e); dispatch(e);
             }
-            // Also check after the event queue is drained. This handles an
-            // owner that disappeared between XFixes notification and fetch.
-            Window owner = XGetSelectionOwner(display_, clipboard_);
-            if (owner != observedOwner_) ownerChanged(owner);
+            // XFixes reports ownership changes, including a fresh copy by
+            // the same owner. Racing that event with a second poll could
+            // start two TARGETS requests sharing one capture property.
+            if (!fixes_) {
+                Window owner = XGetSelectionOwner(display_, clipboard_);
+                if (owner != observedOwner_) ownerChanged(owner);
+            }
             const auto now = Clock::now();
             if (capture_.active && now - capture_.since > Ms(kTransferTimeoutMs))
                 nextTarget();
@@ -199,7 +202,10 @@ public:
             }), sends_.end());
             pollfd fds[2] = {{ConnectionNumber(display_), POLLIN, 0}, {server_, POLLIN, 0}};
             int count = server_ < 0 ? 1 : 2;
-            const int r = poll(fds, count, 75);
+            // A round trip can have queued more events inside Xlib.
+            if (XPending(display_)) continue;
+            const int timeout = fixes_ && !capture_.active && sends_.empty() ? 1000 : 75;
+            const int r = poll(fds, count, timeout);
             if (r > 0 && count == 2 && (fds[1].revents & POLLIN)) handleCli();
         }
     }
@@ -376,6 +382,7 @@ private:
     void selectionNotify(const XSelectionEvent& e) {
         if (e.selection != clipboard_ || !capture_.active || e.requestor != window_) return;
         if (XGetSelectionOwner(display_, clipboard_) != capture_.owner) return;
+        if (e.target != (capture_.queryingTargets ? targets_ : capture_.target)) return;
         if (e.property == None) { nextTarget(); return; }
         Atom type; int format; std::vector<unsigned char> data;
         if (!readProperty(type, format, data)) { nextTarget(); return; }

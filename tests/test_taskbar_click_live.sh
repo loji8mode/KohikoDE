@@ -39,7 +39,7 @@ pixels_ok=1
 active_indicators()   # which workspace numbers are drawn in the active colour
 {
     out=""
-    for n in $(seq 1 "$1"); do "$PROBE" has-green "$(cell_x0 "$n")" 0 22 26 && out="$out$n,"; done
+    for n in $(seq 1 "$1"); do "$PROBE" has-colour "$(cell_x0 "$n")" 0 22 26 00ff00 && out="$out$n,"; done
     echo "$out"
 }
 

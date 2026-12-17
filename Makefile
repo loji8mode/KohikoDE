@@ -312,11 +312,12 @@ ifeq ($(KOHIKO_HAVE_PIPEWIRE)-$(KOHIKO_HAVE_DBUS_PKG)-$(KOHIKO_HAVE_LIBRSVG),yes
 	./build/test_scrollhittest
 	./build/test_networkwindow
 	./build/test_bluetoothwindow
+	sh tests/test_native_startup_live.sh
 	sh tests/test_audio_notification_live.sh
 	sh tests/test_tray_redraw_latency.sh
 endif
 
-build/test_placementhabits: tests/test_placementhabits.cpp build/PlacementHabitStore.o build/Xdg.o build/BSPTree.o build/BSPLeaf.o build/BSPSplit.o build/ManagedWindow.o build/LayoutEngine.o | build
+build/test_placementhabits: tests/test_placementhabits.cpp build/PlacementStrategy.o build/PlacementHabitStore.o build/Xdg.o build/BSPTree.o build/BSPLeaf.o build/BSPSplit.o build/ManagedWindow.o build/LayoutEngine.o | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@
 
 build/test_bsptree: tests/test_bsptree.cpp src/BSPTree.cpp src/BSPLeaf.cpp src/BSPSplit.cpp src/ManagedWindow.cpp src/LayoutEngine.cpp | build

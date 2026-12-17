@@ -53,6 +53,9 @@ command -v Xvfb >/dev/null 2>&1 || { echo "SKIP: Xvfb not available."; exit 0; }
 [ -x "$PROBE" ]      || { echo "SKIP: $PROBE not built.";      exit 0; }
 
 WORKDIR=$(mktemp -d)
+unset KOHIKO_CONFIG_PATH KOHIKO_STATE_DIR
+export HOME="$WORKDIR/home" XDG_CONFIG_DIRS="$WORKDIR/empty" XDG_DATA_HOME="$WORKDIR/data"
+mkdir -p "$HOME"
 XVFB_PID=""
 WM_PID=""
 DISPLAY_NUM=$((90 + ($$ % 100)))

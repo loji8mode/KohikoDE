@@ -10,7 +10,7 @@
 //   - the unchanged 0.21.4 baseline (>=3 votes, >=70% share);
 //   - the new exposure requirement (votes / openings >= 50%), with
 //     both sides of every threshold boundary;
-//   - what is and isn't a learning opportunity (PlacementOrigin);
+//   - what is and isn't a learning opportunity (PlacementStrategy);
 //   - "last placement wins" per window instance;
 //   - position classification, driven by the REAL LayoutEngine, so
 //     the center-line artifact the audit found can't silently return;
@@ -22,12 +22,13 @@
 // only when nothing else decided placement) needs a real window
 // manager and lives in tests/test_adaptive_live.sh.
 //
-// Build & run: see the "test-placementhabits" target in the Makefile.
+// Build & run: make test.
 
 #include "BSPTree.h"
 #include "LayoutEngine.h"
 #include "ManagedWindow.h"
 #include "PlacementHabitStore.h"
+#include "PlacementStrategy.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -307,15 +308,55 @@ int main()
     // 3. What is (not) a learning opportunity
     // ======================================================================
 
-    std::printf("-- Origins: only 'nothing decided' is an opportunity to learn --\n");
+    std::printf("-- Shared placement policy and mode transitions --\n");
     {
-        Check(CountsAsOpportunity(PlacementOrigin::Default), "default placement is an opportunity");
-        Check(!CountsAsOpportunity(PlacementOrigin::SessionRestore), "session restore is NOT (must not dilute a habit)");
-        Check(!CountsAsOpportunity(PlacementOrigin::WindowRule), "an explicit window rule is NOT");
-        Check(!CountsAsOpportunity(PlacementOrigin::Autostart), "autostart placement is NOT");
-        Check(!CountsAsOpportunity(PlacementOrigin::TransientParent), "following a transient parent is NOT");
-        Check(!CountsAsOpportunity(PlacementOrigin::AdaptiveHabit),
-              "a window the habit itself placed is NOT (or a working habit would erode itself)");
+        FreshDataDir("policy");
+        std::string seed = "# kohiko-placement-habits v2\nApp 4 0 0 3 4 3 3 1 3 3\n";
+        WriteHabitFile(seed);
+        PlacementStrategies policies;
+        PlacementRequest r{"App", {}, 5, 0, 0, 0, false, true};
+        Check(policies.Active().Workspace(r) == 0, "Rules ignores habits");
+        policies.Active().WorkspaceMoved("App", 100, 1);
+        Check(ReadHabitFile() == seed, "Rules does not learn");
+        policies.Select(ManagementMode::Adaptive);
+        Check(policies.Active().Workspace(r) == 3, "learned destination");
+        r.parentWorkspace = 2;
+        Check(policies.Active().Workspace(r) == 2, "parent precedes learned destination");
+        r.startupWorkspace = 4;
+        Check(policies.Active().Workspace(r) == 4, "targeted startup precedes parent");
+        r.restoredWorkspace = 1;
+        Check(policies.Active().Workspace(r) == 1, "session precedes startup");
+        r.rules.forceWorkspace = 5;
+        Check(policies.Active().Workspace(r) == 5, "explicit rule precedes session by default");
+        r.preferSession = true;
+        Check(policies.Active().Workspace(r) == 1, "session priority override");
+        r.rules.horizontal = WindowRule::Horizontal::Right;
+        Check(policies.Active().TileDirections(r, 2) ==
+              std::vector<Direction>{Direction::Right, Direction::Down},
+              "learned axes only fill gaps in explicit rules");
+        Check(ReadHabitFile() == seed, "automatic decisions did not train the model");
+        policies.Active().WorkspaceMoved("App", 100, 4);
+        policies.Select(ManagementMode::Rules);
+        policies.Active().WorkspaceMoved("App", 100, 5);
+        policies.Select(ManagementMode::Adaptive);
+        policies.Active().WorkspaceMoved("App", 100, 2);
+        auto votes = PlacementHabitStore().Inspect("App")->workspaceVotes;
+        Check(votes.size() == 2 && votes.at(2) == 1, "one vote per live XID across mode changes");
+        policies.Select(ManagementMode::Rules);
+        policies.Forget(100);
+        policies.Select(ManagementMode::Adaptive);
+        policies.Active().WorkspaceMoved("App", 100, 2);
+        Check(PlacementHabitStore().Inspect("App")->workspaceVotes.at(2) == 2,
+              "unmanage in Rules frees a reused XID for a new vote");
+    }
+    {
+        FreshDataDir("backup-failure");
+        const std::string legacy = "Legacy 0 0 0 0 1 3 5\n";
+        WriteHabitFile(legacy);
+        fs::create_directory(HabitFile().string() + ".v1.bak");
+        PlacementHabitStore store;
+        store.RecordWorkspaceOpening("Other");
+        Check(ReadHabitFile() == legacy, "failed v1 backup leaves the original unchanged");
     }
 
     std::printf("-- A working habit does not erode itself just by being applied --\n");

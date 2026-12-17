@@ -272,9 +272,8 @@ const std::vector<ConfigOption>& ConfigSchema::All()
         // ==================================================================
         {
             "Workspaces", "", "workspace.count", ConfigValueType::Int, "4",
-            "How many workspaces Kohiko creates. Changing this and applying "
-            "adds or removes the corresponding per-workspace autostart fields "
-            "further down this page.",
+            "Choose 1 to 64 workspaces. Save to update the fields in Autostart. "
+            "The workspace count takes effect at the next WM start.",
             {}
         },
 

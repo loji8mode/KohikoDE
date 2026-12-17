@@ -105,6 +105,13 @@ void DecrementWorkspace(PlacementHabit& habit, int workspace)
 // Splits a line into whitespace-separated non-negative integers
 // after the leading class token. Returns false on any malformed
 // token so a corrupt line is rejected whole rather than half-read.
+// The legacy v2 format uses a single unquoted token for WM_CLASS.
+// Reject unrepresentable keys instead of emitting a corrupt record.
+bool ValidKey(const std::string& key)
+{
+    return !key.empty() && key.front() != '#' && key.find_first_of(" \t\r\n\v\f") == std::string::npos;
+}
+
 bool ParseInts(std::istringstream& in, std::vector<long>& out)
 {
     std::string token;
@@ -177,7 +184,11 @@ void PlacementHabitStore::Load()
     std::ifstream file(HabitFilePath());
 
     if (!file)
+    {
+        std::error_code ec;
+        m_persistDisabled = fs::exists(HabitFilePath(), ec) || ec;
         return;
+    }
 
     std::vector<std::string> lines;
     std::string line;
@@ -203,10 +214,9 @@ void PlacementHabitStore::Load()
 
     if (lines[0].rfind(kHeaderPrefix, 0) == 0)
     {
-        version = lines[0] == std::string(kHeaderPrefix) + std::to_string(kFormatVersion) ? kFormatVersion : 0;
+        version = kFormatVersion;
         firstData = 1;
-
-        if (version > kFormatVersion || version < 2)
+        if (lines[0] != std::string(kHeaderPrefix) + std::to_string(kFormatVersion))
         {
             // Written by a newer Kohiko (or garbage): don't guess at
             // its meaning and don't overwrite it on the next save.
@@ -368,7 +378,7 @@ void PlacementHabitStore::RecordWorkspaceMove(
     int workspace,
     InstanceId instance)
 {
-    if (appClass.empty() || workspace < 1)
+    if (!ValidKey(appClass) || workspace < 1)
         return;
 
     if (instance != 0)
@@ -401,7 +411,7 @@ void PlacementHabitStore::RecordPositionMove(
     int borderWidth,
     InstanceId instance)
 {
-    if (appClass.empty())
+    if (!ValidKey(appClass))
         return;
 
     PositionSides sides = ClassifyPosition(finalGeometry, monitorWorkArea, borderWidth);
@@ -446,7 +456,7 @@ void PlacementHabitStore::RecordPositionMove(
 
 void PlacementHabitStore::RecordWorkspaceOpening(const std::string& appClass)
 {
-    if (appClass.empty())
+    if (!ValidKey(appClass))
         return;
 
     m_habits[appClass].workspaceOpenings += 1;
@@ -458,7 +468,7 @@ void PlacementHabitStore::RecordPositionOpening(
     bool horizontal,
     bool vertical)
 {
-    if (appClass.empty() || (!horizontal && !vertical))
+    if (!ValidKey(appClass) || (!horizontal && !vertical))
         return;
 
     PlacementHabit& habit = m_habits[appClass];
