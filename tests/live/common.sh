@@ -81,7 +81,7 @@ live_init()
     # Nothing from the real machine's /etc/xdg/autostart (flameshot,
     # nm-applet, ...) may start inside a test.
     export XDG_CONFIG_DIRS="$WORKDIR/no-system-autostart"
-    unset XDG_SESSION_ID
+    unset XDG_SESSION_ID KOHIKO_CONFIG_PATH KOHIKO_STATE_DIR
 
     mkdir -p "$HOME/.config/kohiko" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME"
     chmod 700 "$XDG_RUNTIME_DIR"
@@ -95,11 +95,8 @@ live_init()
 
     trap live_cleanup EXIT INT TERM
 
-    # Also remove the socket: a previous run that reused this display
-    # number leaves /tmp/.X11-unix/X<n> behind, and the readiness wait
-    # below (which looks for exactly that file) would then return at
-    # once, before the NEW server exists.
-    rm -f "/tmp/.X${DISPLAY_NUM}-lock" "/tmp/.X11-unix/X${DISPLAY_NUM}"
+    # Never remove another display server's lock or socket.
+    if [ -e "/tmp/.X${DISPLAY_NUM}-lock" ] || [ -e "/tmp/.X11-unix/X${DISPLAY_NUM}" ]; then echo "X display in use"; exit 1; fi
     Xvfb "$DISPLAY" -screen 0 1920x1080x24 > "$WORKDIR/xvfb.log" 2>&1 &
     XVFB_PID=$!
 

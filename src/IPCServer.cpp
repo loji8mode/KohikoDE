@@ -89,6 +89,9 @@ void IPCServer::Poll()
     if (client < 0)
         return;
 
+    timeval timeout{1, 0};
+    setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
     std::string request;
     char buffer[4096];
 
@@ -102,7 +105,7 @@ void IPCServer::Poll()
             request.pop_back();
     }
 
-    std::string response = m_handler ? m_handler(request) : std::string("error: no handler");
+    std::string response = received > 0 && m_handler ? m_handler(request) : std::string("error: no handler");
     response += '\n';
 
     ssize_t written = write(client, response.data(), response.size());

@@ -256,7 +256,7 @@ ifeq ($(KOHIKO_HAVE_PIPEWIRE)-$(KOHIKO_HAVE_DBUS_PKG)-$(KOHIKO_HAVE_LIBRSVG),yes
     TEST_TRAY_REDRAW := build/tray_redraw_probe
 endif
 
-test: kohiko kohikoctl kohiko-choose-window build/x11_test_client build/test_bsptree build/test_launcherscoring build/test_windowrule build/test_windowruledraft build/test_windowrulestore build/test_autostartplan build/test_choosewindowmodel build/test_dbusvalue build/test_sessionstore build/test_configmigration build/test_recoverymode build/test_lockrecovery build/test_appdirwatcher build/test_autologinconfigurator build/test_consoleautologinconfigurator build/test_wallpapermanager build/test_desktopentry build/test_iconresolver build/test_eventloop build/test_windowplacementnotice build/test_rect_clamping build/test_notificationlayout build/test_devicenotificationdiff build/test_barlayout build/test_operationworker build/x11_input build/x11_probe build/lock_probe_app build/launch_or_raise_probe $(TEST_NETWORKMANAGERCLIENT) $(TEST_SCROLLHITTEST) $(TEST_NETWORKWINDOW) $(TEST_NETWORKMANAGER_LIVE_HARNESS) $(TEST_BLUETOOTHWINDOW) $(TEST_AUDIO_LIVE_DEPS) $(TEST_TRAY_REDRAW)
+test: all build/test_placementhabits build/test_clipboard_live build/x11_test_client build/test_bsptree build/test_launcherscoring build/test_windowrule build/test_windowruledraft build/test_windowrulestore build/test_autostartplan build/test_choosewindowmodel build/test_dbusvalue build/test_sessionstore build/test_configmigration build/test_recoverymode build/test_lockrecovery build/test_appdirwatcher build/test_autologinconfigurator build/test_consoleautologinconfigurator build/test_wallpapermanager build/test_desktopentry build/test_iconresolver build/test_eventloop build/test_windowplacementnotice build/test_rect_clamping build/test_notificationlayout build/test_devicenotificationdiff build/test_barlayout build/test_operationworker build/x11_input build/x11_probe build/lock_probe_app build/launch_or_raise_probe $(TEST_NETWORKMANAGERCLIENT) $(TEST_SCROLLHITTEST) $(TEST_NETWORKWINDOW) $(TEST_NETWORKMANAGER_LIVE_HARNESS) $(TEST_BLUETOOTHWINDOW) $(TEST_AUDIO_LIVE_DEPS) $(TEST_TRAY_REDRAW)
 	./build/test_bsptree
 	./build/test_launcherscoring
 	./build/test_windowrule
@@ -292,7 +292,10 @@ test: kohiko kohikoctl kohiko-choose-window build/x11_test_client build/test_bsp
 	sh tests/test_kohiko_session.sh
 	sh tests/test_networkmanager_live.sh
 	sh tests/test_xembed_dock_grace.sh
-	sh tests/test_no_adaptive_placement.sh
+	./build/test_placementhabits
+	sh tests/test_adaptive_live.sh
+	sh tests/test_mode_switch_live.sh
+	xvfb-run -a sh tests/test_clipboard_keeper_xvfb.sh
 	sh tests/test_window_rules_live.sh
 	sh tests/test_autostart_live.sh
 	sh tests/test_session_restore_live.sh
@@ -312,6 +315,9 @@ ifeq ($(KOHIKO_HAVE_PIPEWIRE)-$(KOHIKO_HAVE_DBUS_PKG)-$(KOHIKO_HAVE_LIBRSVG),yes
 	sh tests/test_audio_notification_live.sh
 	sh tests/test_tray_redraw_latency.sh
 endif
+
+build/test_placementhabits: tests/test_placementhabits.cpp build/PlacementHabitStore.o build/Xdg.o build/BSPTree.o build/BSPLeaf.o build/BSPSplit.o build/ManagedWindow.o build/LayoutEngine.o | build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@
 
 build/test_bsptree: tests/test_bsptree.cpp src/BSPTree.cpp src/BSPLeaf.cpp src/BSPSplit.cpp src/ManagedWindow.cpp src/LayoutEngine.cpp | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@
@@ -524,10 +530,10 @@ build/test_devicenotificationdiff: tests/test_devicenotificationdiff.cpp | build
 # TEST_NETWORKMANAGERCLIENT gating above rather than being
 # unconditional like the tests just above it. Regression test for the
 # BytesToString()/ConnectToAccessPoint() fix - see CHANGELOG.md.
-build/test_networkmanagerclient: tests/test_networkmanagerclient.cpp src/NetworkManagerClient.cpp src/DBusClient.cpp src/DBusValue.cpp | build
+build/test_networkmanagerclient: tests/test_networkmanagerclient.cpp build/NetworkManagerClient.o build/DBusClient.o build/DBusValue.o build/DBusOperationQueue.o build/OperationWorker.o | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(LIBS)
 
-build/test_networkmanager_live_harness: tests/live/test_networkmanager_live_harness.cpp src/NetworkManagerClient.cpp src/DBusClient.cpp src/DBusValue.cpp | build
+build/test_networkmanager_live_harness: tests/live/test_networkmanager_live_harness.cpp build/NetworkManagerClient.o build/DBusClient.o build/DBusValue.o build/DBusOperationQueue.o build/OperationWorker.o | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(LIBS)
 
 # Plain X11 client (no Kohiko headers/objects at all) driving
@@ -739,6 +745,7 @@ uninstall: uninstall-desktop-apps
 	rm -f $(DESTDIR)/usr/local/bin/kohiko-clipboard
 	rm -f $(DESTDIR)/etc/xdg/autostart/kohiko-clipboard.desktop
 	rm -f $(DESTDIR)/usr/local/bin/kohiko-settings
+	rm -f $(DESTDIR)/usr/local/bin/kohiko-choose-window
 	rm -f $(DESTDIR)/usr/local/share/kohiko/default.conf
 	rm -f $(DESTDIR)/usr/local/share/kohiko/wallpapers/*.png
 	-rmdir $(DESTDIR)/usr/local/share/kohiko/wallpapers $(DESTDIR)/usr/local/share/kohiko 2>/dev/null

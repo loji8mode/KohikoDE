@@ -85,6 +85,23 @@ int main(int argc, char** argv)
     {
         PrintTree(dpy);
     }
+    else if (cmd == "has-green" && argc >= 6)
+    {
+        int w = std::atoi(argv[4]), h = std::atoi(argv[5]);
+        XImage* img = XGetImage(dpy, DefaultRootWindow(dpy), std::atoi(argv[2]),
+                                std::atoi(argv[3]), w, h, AllPlanes, ZPixmap);
+        if (!img) return 2;
+        rc = 1;
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x)
+            {
+                unsigned long p = XGetPixel(img, x, y);
+                if (((p >> 8) & 255) > ((p >> 16) & 255) + 64 &&
+                    ((p >> 8) & 255) > (p & 255) + 64)
+                    rc = 0;
+            }
+        XDestroyImage(img);
+    }
     else if (cmd == "pixel" && argc >= 4)
     {
         XImage* img = XGetImage(dpy, DefaultRootWindow(dpy), std::atoi(argv[2]), std::atoi(argv[3]), 1, 1, AllPlanes, ZPixmap);

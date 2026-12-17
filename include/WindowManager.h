@@ -26,6 +26,7 @@
 #include "WindowRepository.h"
 #include "AutostartPlan.h"
 #include "WindowRule.h"
+#include "PlacementStrategy.h"
 #include "WorkspaceManager.h"
 #include "XAtoms.h"
 
@@ -298,7 +299,7 @@ public:
 
 private:
 
-    void Manage(WindowID id, bool skipXEmbedCheck = false);
+    void Manage(WindowID id, bool skipXEmbedCheck = false, bool adopted = false);
     void Unmanage(WindowID id);
 
     // Startup-only: walks the root window's existing children and
@@ -373,6 +374,7 @@ private:
     {
         WindowID id;
         std::chrono::steady_clock::time_point deadline;
+        bool adopted;
     };
     std::vector<PendingXEmbedWindow> m_pendingXEmbedWindows;
 
@@ -607,12 +609,8 @@ private:
     // mechanisms.
     std::vector<std::pair<std::string, std::string>> CollectXdgAutostartEntries();
 
-    // 0 if nothing pending matches `pid` (or it's <= 0); otherwise the
-    // workspace a `workspace<N>=` autostart line asked this window's
-    // process to land on - see RunAutostart() and Manage().
-    int ResolveWorkspaceAutostart(
-        long pid
-    ) const;
+    // Distinguish an untargeted startup launch from a manual opening.
+    std::optional<int> StartupWorkspace(long pid) const;
 
     // The area actually available for tiling on `monitor` - its own
     // WorkArea() (Geometry() minus the bar, for whichever monitor is
@@ -711,19 +709,8 @@ private:
         const SessionWindowState* session,
         Monitor& referenceMonitor);
 
-    // The position half of an explicit window rule (see WindowRule.h):
-    // if `horizontal`/`vertical` name a side, walks `window` toward
-    // that edge of the tiling layout - one FindNeighbor()/Swap() trade
-    // at a time, exactly what a manual Super+Shift+h/j/k/l move would
-    // do - until it's flush against that edge or there's simply
-    // nothing left to trade with. Horizontal first, then vertical. A
-    // no-op for a floating window or when both are Default. Never
-    // called for a window TryRestoreSessionPosition() already placed
-    // precisely - see Manage()'s call site.
-    void ApplyRulePlacementNudge(
-        ManagedWindow* window,
-        WindowRule::Horizontal horizontal,
-        WindowRule::Vertical vertical);
+    // Both strategies use the same bounded BSP walk.
+    void ApplyTileDirections(ManagedWindow* window, const std::vector<Direction>& directions);
 
     // The same rule fields for a FLOATING window: moves `rect` flush
     // to the requested edge(s) of `monitor`'s work area (inset by
@@ -935,6 +922,7 @@ private:
 private:
 
     XConnection& m_connection;
+    PlacementStrategies m_placement;
     Config& m_config;
     std::string m_configPath;
 
@@ -945,7 +933,7 @@ private:
     // both Initialize() and ReloadConfig() - see WindowRule.h.
     std::vector<WindowRule> m_windowRules;
 
-    // One program launched via `workspace<N>=` (see RunAutostart()).
+    // One autostart process. Workspace zero means no explicit destination.
     // `pid` is whatever Process::Spawn() actually returned for it -
     // the `/bin/sh -c` process's own pid, not the launched program's
     // (see Process::Spawn()'s comment for why those two are normally

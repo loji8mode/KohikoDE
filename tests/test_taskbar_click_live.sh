@@ -4,13 +4,8 @@
 # pointer clicks on the real bar window, observed through Kohiko's IPC
 # AND through the pixels the bar actually painted.
 #
-# Pixel inspection: the sandbox Xft shim paints each text run as a solid
-# block in its text colour (see /home/claude/shims - NOT part of Kohiko),
-# which is what makes "which number is drawn in the active colour"
-# observable without real fonts. With real Xft the same pixels are glyph
-# anti-aliasing, so this check is meaningful only against that shim.
-# Set TASKBAR_TEST_PIXELS=0 to skip the pixel checks on a real-font build.
-#
+# Give the active label a unique colour and scan the whole cell. A
+# specific pixel can fall inside a digit's counter or antialiased edge.
 # Usage: test_taskbar_click_live.sh [kohiko] [kohikoctl] [x11_test_client] [x11_probe] [x11_input]
 
 set -u
@@ -30,8 +25,6 @@ live_require Xvfb
 
 live_init 280
 
-ACTIVE=89b4fa; NORMAL=cdd6f4   # bar.active / bar.foreground defaults
-
 active_ws() { "$KOHIKOCTL" monitors | sed -n 's/.*"workspace":\([0-9]*\).*/\1/p' | head -1; }
 
 # Bar geometry (include/BarLayout.h): label n at x = 10 + 22*(n-1); its
@@ -40,20 +33,18 @@ label_x()  { echo $((10 + 22 * ($1 - 1))); }
 cell_x0()  { echo $((10 + 22 * ($1 - 1) - 4)); }
 click_ws() { "$INPUT" click "$(( $(cell_x0 "$1") + 11 ))" 13; sleep 0.15; }
 
-# The colour painted for label n (a pixel inside its drawn run).
-label_colour() { live_pixel "$(( $(label_x "$1") + 3 ))" 13; }
-
 pixels_ok=1
 [ "${TASKBAR_TEST_PIXELS:-1}" = "0" ] && pixels_ok=0
 
 active_indicators()   # which workspace numbers are drawn in the active colour
 {
     out=""
-    for n in $(seq 1 "$1"); do [ "$(label_colour "$n")" = "$ACTIVE" ] && out="$out$n,"; done
+    for n in $(seq 1 "$1"); do "$PROBE" has-green "$(cell_x0 "$n")" 0 22 26 && out="$out$n,"; done
     echo "$out"
 }
 
 live_write_config 'workspace.count=4
+bar.active=0x00ff00
 auto_start_programs=
 bind=SUPER+D launcher_toggle
 bind=SUPER+2 workspace 2'
@@ -132,6 +123,7 @@ echo "== 7. Every configured workspace is clickable (workspace.count=9) =="
 # remove workspaces), so this restarts the window manager.
 live_quit_wm
 live_write_config 'workspace.count=9
+bar.active=0x00ff00
 auto_start_programs='
 live_start_wm
 sleep 0.4

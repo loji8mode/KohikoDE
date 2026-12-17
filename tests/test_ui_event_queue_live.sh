@@ -35,7 +35,7 @@ check() { if [ "$1" = "$2" ]; then PASS=$((PASS+1)); echo "  PASS: $3"; else FAI
 WORK=$(mktemp -d); DN=$((380 + $$ % 40)); export DISPLAY=":$DN"
 export HOME="$WORK/home" XDG_RUNTIME_DIR="$WORK/run" XDG_CONFIG_HOME="$WORK/home/.config"
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
-rm -f "/tmp/.X${DN}-lock" "/tmp/.X11-unix/X${DN}"
+if [ -e "/tmp/.X${DN}-lock" ] || [ -e "/tmp/.X11-unix/X${DN}" ]; then echo "X display in use"; exit 1; fi
 Xvfb "$DISPLAY" -screen 0 800x600x24 >/dev/null 2>&1 & XVFB=$!
 trap 'kill $XVFB $PROBE_PID 2>/dev/null; rm -rf "$WORK"' EXIT
 i=0; while [ ! -e "/tmp/.X11-unix/X$DN" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i+1)); done

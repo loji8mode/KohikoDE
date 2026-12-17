@@ -47,6 +47,7 @@ void PrintUsage()
         "usage: kohikoctl <command> [args...]\n"
         "\n"
         "  kohikoctl dispatch <action>    e.g. kohikoctl dispatch workspace 3\n"
+        "  kohikoctl mode                 active window management mode\n"
         "  kohikoctl clients              JSON list of every managed window (class, instance,\n"
         "                                 role and type as read from X11, workspace, ...)\n"
         "  kohikoctl monitors             JSON list of detected monitors\n"

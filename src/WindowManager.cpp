@@ -54,6 +54,8 @@ WindowManager::WindowManager(
 
 void WindowManager::Initialize()
 {
+    m_placement.Select(ReadMode(m_config));
+    Logger::Info(std::string("Window management mode ") + ModeName(m_placement.Mode()));
     m_atoms.Initialize();
     m_cursor.Initialize();
 
@@ -330,7 +332,7 @@ void WindowManager::AdoptExistingWindows()
         if (hasSessionRecord)
             m_sessionRestoreIds.insert(child);
 
-        Manage(child);
+        Manage(child, false, true);
     }
 }
 
@@ -463,7 +465,7 @@ void WindowManager::CheckPendingXEmbedWindows()
     // loop is done looking at the vector, but doing so *during* the
     // loop (invalidating iterators into the same vector Manage() might
     // otherwise touch) would be asking for trouble for no benefit.
-    std::vector<WindowID> toManage;
+    std::vector<PendingXEmbedWindow> toManage;
 
     for (auto it = m_pendingXEmbedWindows.begin(); it != m_pendingXEmbedWindows.end(); )
     {
@@ -482,12 +484,13 @@ void WindowManager::CheckPendingXEmbedWindows()
             continue;
         }
 
-        toManage.push_back(it->id);
+        toManage.push_back(*it);
         it = m_pendingXEmbedWindows.erase(it);
     }
 
-    for (WindowID id : toManage)
+    for (const auto& pending : toManage)
     {
+        const auto id = pending.id;
         // The window may have been destroyed in the interval between
         // being marked pending and this deadline - HandleDestroyNotify
         // already removes it from m_pendingXEmbedWindows when that
@@ -498,7 +501,7 @@ void WindowManager::CheckPendingXEmbedWindows()
         // Manage() already uses it with for override-redirect.
         XWindowAttributes attrs{};
         if (m_connection.GetWindowAttributes(id, attrs))
-            Manage(id, /*skipXEmbedCheck=*/true);
+            Manage(id, true, pending.adopted);
     }
 }
 
@@ -1268,10 +1271,10 @@ void WindowManager::SwapWindows(ManagedWindow* first, ManagedWindow* second)
 
     Arrange();
 
-    // Deliberately nothing else: swapping windows - by Super+LMB drag
-    // or Super+Shift+h/j/k/l - is a manual, one-off rearrangement, and
-    // it never creates or changes a window rule. Rules are explicit
-    // (see WindowRule.h); Kohiko does not learn from what you do.
+    // Only the user-selected tile voted. Automatic nudges call the tree directly.
+    if (auto* monitor = m_monitors.Find(first->Monitor()))
+        m_placement.Active().TileMoved(WindowRule::AppKeyFor(first->ClassName(), first->InstanceName()),
+                                      first->Id(), first->Geometry(), monitor->WorkArea(), first->BorderWidth());
 }
 
 void WindowManager::ResizeWindow(ManagedWindow* window, int dx, int dy)
@@ -1619,6 +1622,9 @@ std::string WindowManager::HandleIpcCommand(const std::string& request)
     if (verb == "clients")
         return DumpClientsJson();
 
+    if (verb == "mode")
+        return ModeName(m_placement.Mode());
+
     if (verb == "monitors")
         return DumpMonitorsJson();
 
@@ -1665,7 +1671,7 @@ std::string WindowManager::HandleIpcCommand(const std::string& request)
 
 // --- internals ----------------------------------------------------------------
 
-void WindowManager::Manage(WindowID id, bool skipXEmbedCheck)
+void WindowManager::Manage(WindowID id, bool skipXEmbedCheck, bool adopted)
 {
     if (m_repository.Contains(id))
         return;
@@ -1779,7 +1785,7 @@ void WindowManager::Manage(WindowID id, bool skipXEmbedCheck)
             // already-tiled window and docks it - a brief cosmetic
             // flash, never a lost icon.
             static constexpr auto kXEmbedDockGrace = std::chrono::milliseconds(100);
-            m_pendingXEmbedWindows.push_back({ id, std::chrono::steady_clock::now() + kXEmbedDockGrace });
+            m_pendingXEmbedWindows.push_back({ id, std::chrono::steady_clock::now() + kXEmbedDockGrace, adopted });
         }
 
         return;
@@ -1850,7 +1856,7 @@ void WindowManager::Manage(WindowID id, bool skipXEmbedCheck)
     // place - resolved here, before it's needed below, since (like
     // the windowrule above) which workspace this window even competes
     // for tiling room on depends on it.
-    int autostartWorkspace = ResolveWorkspaceAutostart(window->Pid());
+    const auto startup = StartupWorkspace(window->Pid());
 
     // Session Restore: a record here means this window already existed
     // when Kohiko started - and had its state saved - the last time
@@ -1863,35 +1869,13 @@ void WindowManager::Manage(WindowID id, bool skipXEmbedCheck)
     const SessionWindowState* session = ConsumeSessionRecord(id);
     bool sessionPriority = Utils::Lower(m_config.GetString("session.restore_priority", "config")) == "session";
 
-    // A `windowrule=workspace:N` match ("open Telegram's media viewer
-    // on its own dedicated workspace instead of cluttering whatever's
-    // current" is the motivating example) has to land before the
-    // tiling-capacity checks below, since which workspace this window
-    // even competes for room on depends on it. An explicit rule like
-    // that is a deliberate per-window override and wins over automatic
-    // parent-attachment; absent one, a transient/dialog always belongs
-    // on whichever workspace its parent actually lives on right now -
-    // "the child always appears attached to its parent, never on the
-    // wrong workspace" - rather than wherever happened to be current
-    // when it was mapped. A `workspace<N>=` autostart placement slots
-    // in between those two: it's specific to this one launch (not
-    // just its class, the way a windowrule is), so it wins over
-    // parent-attachment too, but an explicit windowrule is still the
-    // more deliberate, more specific override and takes precedence
-    // over it.
-    bool hasConfigWorkspace = rules.forceWorkspace >= 1 && rules.forceWorkspace <= m_workspaces.Count();
-    bool hasSessionWorkspace = session && session->workspace >= 1 && session->workspace <= m_workspaces.Count();
-
-    if (sessionPriority && hasSessionWorkspace)
-        window->SetWorkspace(session->workspace);
-    else if (hasConfigWorkspace)
-        window->SetWorkspace(rules.forceWorkspace);
-    else if (hasSessionWorkspace)
-        window->SetWorkspace(session->workspace);
-    else if (autostartWorkspace >= 1 && autostartWorkspace <= m_workspaces.Count())
-        window->SetWorkspace(autostartWorkspace);
-    else if (parent)
-        window->SetWorkspace(parent->Workspace());
+    const PlacementRequest request{
+        WindowRule::AppKeyFor(className, instanceName), rules, m_workspaces.Count(),
+        session ? session->workspace : 0, startup.value_or(0), parent ? parent->Workspace() : 0,
+        sessionPriority, !adopted && !startup && !isTransient && !isFloatingType
+    };
+    if (int target = m_placement.Active().Workspace(request))
+        window->SetWorkspace(target);
 
     // Window Placement: a transient/dialog always follows its parent's
     // *monitor*, not just its workspace - if the parent's workspace is
@@ -2077,13 +2061,11 @@ void WindowManager::Manage(WindowID id, bool skipXEmbedCheck)
         }
     }
 
-    // An explicit `horizontal:`/`vertical:` window rule: only for a
-    // window that actually landed tiled, and only when
-    // TryRestoreSessionPosition() above didn't already put it exactly
-    // where it sat at last shutdown - that is a strictly more precise
-    // answer, so there is nothing left for the rule to improve on.
     if (window->IsTiled() && !sessionPositionRestored)
-        ApplyRulePlacementNudge(window, rules.horizontal, rules.vertical);
+    {
+        int count = m_workspaces.Get(window->Workspace()).Tree().Count();
+        ApplyTileDirections(window, m_placement.Active().TileDirections(request, count));
+    }
 
     // A client's own EWMH fullscreen request, made before it was ever
     // mapped (some toolkits set _NET_WM_STATE directly instead of
@@ -2249,6 +2231,7 @@ void WindowManager::Unmanage(WindowID id)
     if (!window)
         return;
 
+    m_placement.Forget(id);
     bool wasFocused = window->Focused();
     int workspace = window->Workspace();
 
@@ -2816,10 +2799,8 @@ void WindowManager::MoveFocusedToWorkspace(int id)
 
     int oldWorkspaceId = window->Workspace();
 
-    // Moving a window to another workspace is a manual, one-off
-    // action: it moves this window and nothing else. It never creates
-    // or changes a window rule (see WindowRule.h) - Kohiko does not
-    // learn from what you do.
+    m_placement.Active().WorkspaceMoved(WindowRule::AppKeyFor(window->ClassName(), window->InstanceName()),
+                                       window->Id(), id);
 
     // Whichever monitor is currently showing the destination workspace
     // is what TryTile()'s capacity math (and the floating fallback's
@@ -3313,8 +3294,17 @@ void WindowManager::FlipFocused()
 
 void WindowManager::ReloadConfig()
 {
-    if (!m_config.Load(m_configPath))
+    Config next;
+    if (!next.Load(m_configPath))
+    {
+        Logger::Warning("Could not reload " + m_configPath);
         return;
+    }
+    const bool modeOnly = m_config.OnlyModeChanged(next);
+    m_config = std::move(next);
+    m_placement.Select(ReadMode(m_config));
+    if (modeOnly)
+        return; // No regrabs, redraw, restack or mutation of the live window graph.
 
     m_keyboard.Configure(m_config);
     m_mouse.Configure(m_config);
@@ -3498,7 +3488,7 @@ void WindowManager::RunAutostart()
     {
         pid_t pid = Process::Spawn(item.command, m_connection.DisplayName());
 
-        if (item.source != AutostartItem::Source::WorkspaceLine || pid <= 0)
+        if (pid <= 0)
             continue;
 
         PendingWorkspaceAutostart pending;
@@ -3557,24 +3547,18 @@ std::vector<std::pair<std::string, std::string>> WindowManager::CollectXdgAutost
     return entries;
 }
 
-int WindowManager::ResolveWorkspaceAutostart(
-    long pid) const
+std::optional<int> WindowManager::StartupWorkspace(long pid) const
 {
     if (pid <= 0)
-        return 0;
-
-    std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
-
-    for (const PendingWorkspaceAutostart& pending : m_pendingWorkspaceAutostarts)
+        return std::nullopt;
+    const auto now = std::chrono::steady_clock::now();
+    for (const auto& pending : m_pendingWorkspaceAutostarts)
     {
-        if (now >= pending.expiry)
-            continue;
-
-        if (pending.pid == pid || Process::IsDescendantOf(pid, static_cast<pid_t>(pending.pid)))
+        if (now < pending.expiry &&
+            (pending.pid == pid || Process::IsDescendantOf(pid, static_cast<pid_t>(pending.pid))))
             return pending.workspace;
     }
-
-    return 0;
+    return std::nullopt;
 }
 
 Monitor& WindowManager::MonitorForModal() const
@@ -3861,23 +3845,8 @@ std::string WindowManager::DumpLauncherJson() const
 }
 
 
-void WindowManager::ApplyRulePlacementNudge(
-    ManagedWindow* window,
-    WindowRule::Horizontal horizontal,
-    WindowRule::Vertical vertical)
+void WindowManager::ApplyTileDirections(ManagedWindow* window, const std::vector<Direction>& directions)
 {
-    if (!window || !window->IsTiled())
-        return;
-
-    // Horizontal first, then vertical - fixed, so the same rule always
-    // produces the same layout.
-    std::vector<Direction> directions;
-
-    if (horizontal == WindowRule::Horizontal::Left)  directions.push_back(Direction::Left);
-    if (horizontal == WindowRule::Horizontal::Right) directions.push_back(Direction::Right);
-    if (vertical == WindowRule::Vertical::Top)       directions.push_back(Direction::Up);
-    if (vertical == WindowRule::Vertical::Bottom)    directions.push_back(Direction::Down);
-
     if (directions.empty())
         return;
 

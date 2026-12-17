@@ -101,7 +101,7 @@ cleanup()
 }
 trap cleanup EXIT INT TERM
 
-rm -f "/tmp/.X${DISPLAY_NUM}-lock"
+if [ -e "/tmp/.X${DISPLAY_NUM}-lock" ] || [ -e "/tmp/.X11-unix/X${DISPLAY_NUM}" ]; then echo "X display in use"; exit 1; fi
 Xvfb "$DISPLAY" -screen 0 1920x1080x24 -nolisten tcp > "$WORKDIR/xvfb.log" 2>&1 &
 XVFB_PID=$!
 

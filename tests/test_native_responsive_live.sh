@@ -35,7 +35,7 @@ WORK=$(mktemp -d); DN=$((330 + $$ % 40)); D=":$DN"
 export DISPLAY="$D" HOME="$WORK/home" XDG_RUNTIME_DIR="$WORK/run" XDG_CONFIG_HOME="$WORK/home/.config" XDG_DATA_HOME="$WORK/data"
 export FAKEBUS_LOG="$WORK/bus.log" FAKEBUS_SCRIPT="$WORK/bus.script"
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME"; chmod 700 "$XDG_RUNTIME_DIR"
-rm -f "/tmp/.X${DN}-lock" "/tmp/.X11-unix/X${DN}"
+if [ -e "/tmp/.X${DN}-lock" ] || [ -e "/tmp/.X11-unix/X${DN}" ]; then echo "X display in use"; exit 1; fi
 Xvfb "$D" -screen 0 1100x700x24 >/dev/null 2>&1 & XVFB=$!
 trap 'kill $APPPID $XVFB 2>/dev/null; rm -rf "$WORK"' EXIT
 i=0; while [ ! -e "/tmp/.X11-unix/X$DN" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i+1)); done

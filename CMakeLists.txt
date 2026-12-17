@@ -699,6 +699,8 @@ if(DBus_FOUND)
     add_executable(test_networkmanagerclient
         tests/test_networkmanagerclient.cpp
         src/NetworkManagerClient.cpp
+        src/OperationWorker.cpp
+        src/DBusOperationQueue.cpp
         src/DBusClient.cpp
         src/DBusValue.cpp
     )
@@ -715,6 +717,8 @@ if(DBus_FOUND)
     add_executable(test_networkmanager_live_harness
         tests/live/test_networkmanager_live_harness.cpp
         src/NetworkManagerClient.cpp
+        src/OperationWorker.cpp
+        src/DBusOperationQueue.cpp
         src/DBusClient.cpp
         src/DBusValue.cpp
     )
@@ -805,10 +809,14 @@ add_test(
 # clients, kohikoctl, and the real kohiko-choose-window - see each
 # script's own header for exactly what it pins down. All gracefully skip
 # (exit 0) when Xvfb isn't available.
-add_test(
-    NAME NoAdaptivePlacement
-    COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_no_adaptive_placement.sh
-)
+add_executable(test_placementhabits tests/test_placementhabits.cpp src/PlacementHabitStore.cpp
+    src/Xdg.cpp src/BSPTree.cpp src/BSPLeaf.cpp src/BSPSplit.cpp src/ManagedWindow.cpp src/LayoutEngine.cpp)
+target_include_directories(test_placementhabits PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME PlacementHabitStore COMMAND test_placementhabits)
+add_test(NAME ModeSwitchLive COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_mode_switch_live.sh
+    $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl> $<TARGET_FILE:x11_test_client> $<TARGET_FILE:kohiko-settings>)
+add_test(NAME AdaptiveLive COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_adaptive_live.sh
+    $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl> $<TARGET_FILE:x11_test_client>)
 add_test(
     NAME WindowRulesLive
     COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_window_rules_live.sh
