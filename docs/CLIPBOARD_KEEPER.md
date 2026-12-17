@@ -1,4 +1,4 @@
-# Kohiko Clipboard Keeper (Rules 0.22.1 addition)
+# Kohiko Clipboard Keeper
 
 Kohiko now includes a separate X11 clipboard manager called `kohiko-clipboard`.
 This fixes the common X11 problem where copying text from a program and then
@@ -43,30 +43,7 @@ With CMake, the `kohiko-clipboard` target is built independently of the
 existing WM executable; `ctest -R ClipboardKeeperLive` runs the isolated
 clipboard test when Xvfb is installed.
 
-## Install only the clipboard component (recommended if running newer Kohiko)
-
-This archive is based on **Rules 0.22.1**. If you are currently running a newer
-KohikoWM release (e.g. 0.23.x), **do not run `sudo make install`** from this
-old archive: that would overwrite your newer WM binary.
-
-Instead, install only the clipboard manager and its XDG autostart entry:
-
-```sh
-make kohiko-clipboard
-sudo install -Dm755 kohiko-clipboard /usr/local/bin/kohiko-clipboard
-sudo install -Dm644 desktop/kohiko-clipboard.desktop /etc/xdg/autostart/kohiko-clipboard.desktop
-```
-
-Kohiko's standard XDG autostart starts it on the next login. In your *current*
-session, start it manually once as the normal user (not root):
-
-```sh
-nohup /usr/local/bin/kohiko-clipboard --daemon \
-  >"${XDG_RUNTIME_DIR}/kohiko-clipboard.log" 2>&1 </dev/null &
-```
-
-If another manager already owns the clipboard-manager selection, Kohiko's
-keeper exits without taking over. Do not run two clipboard managers at once.
+The unified installation includes the keeper and its XDG autostart entry.
 
 ## History commands
 

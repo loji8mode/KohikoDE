@@ -40,10 +40,7 @@ separate operating-system processes versus pieces of the `kohiko`
 binary itself, and [Core window manager](#core-window-manager) for the
 `WindowManager` subsystem's own internals.
 
-For the WM core's own internals in more depth (the BSP tree, layout
-algorithm, placement/misbehavior fallback logic), see the
-[Architecture section of the README](../README.md#architecture) - that
-table and its surrounding text aren't duplicated here. For a
+See [unified architecture](../ARCHITECTURE.md) for placement and lifecycle. For a
 chronological account of *how* the project got here, see
 [PROJECT_HISTORY.md](../PROJECT_HISTORY.md). For a closer look at the
 three newest companion apps specifically (per-app design notes,
@@ -112,13 +109,7 @@ back further than that. See `tests/test_eventloop.cpp` (the pure
 scheduling logic, unit-tested independently of the loop itself) and
 the 0.20.4 entry in [`CHANGELOG.md`](../CHANGELOG.md) for the full
 story, including the live-session churn test that reproduced the
-original bug and confirmed the fix. See the
-[Architecture section of the README](../README.md#architecture) for
-the full file-by-file table and the placement/tiling algorithm's own
-description - that content lives there because it's tightly coupled
-to the user-facing behavior the rest of the README documents (window
-rules, multi-monitor, session restore, ...), and duplicating it here
-would just create two copies to keep in sync.
+original bug and confirmed the fix. See [unified architecture](../ARCHITECTURE.md) for current policy and ownership.
 
 **Where a window rule's identity comes from and how rules are chosen.**
 `WindowManager::Manage()` reads a new window's `WM_CLASS` (instance
@@ -780,7 +771,7 @@ of `UiWidget.cpp`, `DBusClient.cpp`, etc. rather than sharing a `.so`.
 `libdbus-1-dev`/`libpipewire-0.3-dev` gate whether the six newer
 binaries (three apps, three tray widgets) are built at all; everything
 else builds and works identically either way (see
-[Audio, network, and Bluetooth](../README.md#audio-network-and-bluetooth)
+[Audio, network, and Bluetooth](USER_GUIDE.md#audio-network-and-bluetooth)
 in the README).
 
 The `Makefile` now generates and includes per-`.o` header-dependency
@@ -863,7 +854,7 @@ call `tray.Run()`). Ships as its own autostart `.desktop` entry under
 `/etc/xdg/autostart` (see `desktop/kohiko-audio-tray.desktop`), which
 `WindowManager::CollectXdgAutostartEntries()` picks up and `PlanAutostart()` launches generically
 alongside every other autostart entry (see
-[Autostart](../README.md#xdg-autostart-desktop-entries) in the
+[Autostart](USER_GUIDE.md#xdg-autostart-desktop-entries) in the
 README) - `kohiko` itself never needs source changes, or to know a new
 tray icon exists by name, only a correctly-formed `.desktop` file
 installed to that directory. (This wasn't always true: through 0.20.0,
@@ -915,23 +906,10 @@ draws nothing beyond the background fill, indistinguishable from a
 broken icon; see any of `kohiko-audio-tray.cpp`/`kohiko-network-tray.cpp`/
 `kohiko-bluetooth-tray.cpp`'s `FallbackFor*()` for the pattern.
 
-**Placement is decided in one place, by explicit configuration.** A new
-window's workspace, mode and position come from `WindowManager::Manage()`
-consulting, in this order: a restored session (only with
-`session.restore_priority=session`, only for windows open at startup),
-`ResolveWindowRules()` over the `windowrule=` lines (`WindowRule.cpp` -
-pure, no X11), a restored session, a `workspace<N>=` autostart pin, the
-transient parent, the current workspace. Nothing in the event handling
-(`SwapWindows()`, `MoveFocusedToWorkspace()`, drags) writes to any of
-it. The only writers of a rule are `WindowRuleStore` callers:
-`kohiko-choose-window` (its own small X11 process, deliberately not on
-the D-Bus/PipeWire `Ui*` toolkit so it exists on every install) and the
-Settings editor. Launching is separate: `RunAutostart()` builds one
-`PlanAutostart()` (`AutostartPlan.cpp`) over `workspace<N>=`,
-`auto_start_programs` and XDG entries so a program is launched once, and
-runs at most once per login session. Session Restore only ever applies to
-windows that existed when Kohiko started (`ConsumeSessionRecord()`),
-because X11 recycles window ids.
+**Window placement.** See the [unified architecture](../ARCHITECTURE.md) for
+placement priority, live mode switching, lifecycle and persistence. The
+shared WM owns all X11 and BSP mutations. Explicit rules are edited through
+Settings and the chooser. The Adaptive strategy stores evidence separately.
 
 **A new native notification** - see [Native
 notifications](#native-notifications) for the full design. From inside

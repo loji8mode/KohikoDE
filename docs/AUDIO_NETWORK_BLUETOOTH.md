@@ -45,7 +45,7 @@ they just never ran.
 `Xdg::AutostartDirs()` (`$XDG_CONFIG_HOME/autostart` then
 `$XDG_CONFIG_DIRS/autostart`, `/etc/xdg/autostart` by default) and
 spawns whatever `ShouldAutostart()` (`DesktopEntry.h`/`.cpp`) accepts -
-see the [Autostart](../README.md#xdg-autostart-desktop-entries)
+see the [Autostart](USER_GUIDE.md#xdg-autostart-desktop-entries)
 section of the README for the user-facing behavior. Also: Kohiko now
 sets `$XDG_CURRENT_DESKTOP=Kohiko` at startup if nothing already has
 (`Application::Run()`), so `OnlyShowIn=`/`NotShowIn=` on any autostart
