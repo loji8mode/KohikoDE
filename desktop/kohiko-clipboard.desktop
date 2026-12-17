@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Kohiko Clipboard Keeper
+Comment=Keep copied text, images and files after the source application closes
+Exec=kohiko-clipboard --daemon
+TryExec=kohiko-clipboard
+OnlyShowIn=Kohiko;
+NoDisplay=true
+Terminal=false
