@@ -153,77 +153,34 @@ int main()
               "...and its mtime wasn't touched (no unnecessary write)");
     }
 
-    std::printf("\n-- Retired settings (general.adaptive_placement, removed in 0.22.0) --\n");
+    Check(SchemaHas("general.window_management_mode"), "mode is editable through Settings");
+    for (auto [legacy, expected] : std::vector<std::pair<std::string, std::string>>{
+            {"", "Rules"}, {"true", "Adaptive"}, {"yes", "Adaptive"},
+            {"false", "Rules"}, {"invalid", "Rules"}})
     {
-        Check(!SchemaHas("general.adaptive_placement"),
-              "the schema no longer knows general.adaptive_placement (so Settings never offers it, and migration never re-adds it)");
-
-        for (const std::string& retired : ConfigMigration::RetiredKeys())
-            Check(!SchemaHas(retired), ("retired key is really absent from the schema: " + retired).c_str());
-
-        const std::string original =
-            "# my config\n"
-            "general.gap=6\n"
-            "general.adaptive_placement=true\n"
-            "bind=SUPER+Q,close\n"
-            "windowrule=tile class:tlauncher\n";
+        std::string original =
+            "# custom settings\nbind=SUPER+a exec one\nbind=SUPER+b exec two\n"
+            "windowrule=float class:Example\nmonitor=DP-1,workspace=2\n"
+            "workspace.count=5\nsession.restore_priority=session\n"
+            "bar.background=0x0a0a0a\nunknown=value\n";
+        if (!legacy.empty())
+            original += "general.adaptive_placement=" + legacy + "\n";
         WriteFile(configPath, original);
-
-        std::vector<std::string> retired;
-        bool changed = ConfigMigration::MigrateIfNeeded(configPath.string(), &retired);
-
-        std::string after = ReadFile(configPath);
-        Check(changed, "a config still carrying the retired key is reported as changed");
-        Check(retired.size() == 1 && retired[0] == "general.adaptive_placement", "...and the removed key is reported (for the log line)");
-        Check(after.find("adaptive_placement") == std::string::npos, "the line is gone from the file");
-        Check(after.find("general.gap=6") != std::string::npos &&
-              after.find("bind=SUPER+Q,close") != std::string::npos &&
-              after.find("windowrule=tile class:tlauncher") != std::string::npos &&
-              after.find("# my config") != std::string::npos,
-              "...and everything else the user wrote (comment, setting, bind, rule) is kept");
-        Check(ReadFile(configPath.string() + ".bak") == original, "the previous contents were saved to .bak first");
-
-        // Removal must never invent a rule from old data.
-        Check(after.find("app:") == std::string::npos, "migration did not create any app rule");
-
-        // Idempotent.
-        std::vector<std::string> again;
-        ConfigMigration::MigrateIfNeeded(configPath.string(), &again);
-        Check(again.empty(), "a second run has nothing left to retire");
-
-        // A commented-out occurrence is the user's own text and stays.
-        WriteFile(configPath, "#general.adaptive_placement=false\n");
-        std::vector<std::string> none;
-        ConfigMigration::MigrateIfNeeded(configPath.string(), &none);
-        Check(none.empty() && ReadFile(configPath).find("#general.adaptive_placement=false") != std::string::npos,
-              "a commented-out mention is left exactly as the user wrote it");
+        Check(ConfigMigration::MigrateIfNeeded(configPath.string()), "legacy migration");
+        ConfigWriter result;
+        result.Load(configPath.string());
+        Check(result.GetScalar("general.window_management_mode") == expected, "mapped the old mode");
+        Check(ReadFile(configPath).starts_with(original), "repeated directives and preferences preserved");
+        Check(ReadFile(configPath.string() + ".bak") == original, "exact backup");
+        Check(!ConfigMigration::MigrateIfNeeded(configPath.string()), "idempotent");
     }
-
-    std::printf("\n-- Obsolete data files (placement_habits) --\n");
     {
-        std::filesystem::path dataDir = tempDir / "data";
-        std::filesystem::create_directories(dataDir);
-
-        WriteFile(dataDir / "placement_habits", "firefox 0 0 0 0 1 3 5\n");
-        WriteFile(dataDir / "session", "unrelated session data\n");
-        WriteFile(dataDir / "history", "unrelated launcher history\n");
-
-        std::vector<std::string> removed = ConfigMigration::RetireObsoleteData(dataDir);
-
-        Check(removed.size() == 1 && removed[0] == "placement_habits", "the obsolete habits file is removed and reported");
-        Check(!std::filesystem::exists(dataDir / "placement_habits"), "...and is really gone from disk");
-        Check(std::filesystem::exists(dataDir / "session") && std::filesystem::exists(dataDir / "history"),
-              "...while unrelated data files are never touched");
-
-        // The old votes must not have turned into a rule anywhere.
-        std::filesystem::path conf = tempDir / "kohiko2.conf";
-        WriteFile(conf, "general.gap=6\n");
-        ConfigMigration::MigrateIfNeeded(conf.string());
-        Check(ReadFile(conf).find("windowrule") == std::string::npos,
-              "old adaptive data is never converted into explicit window rules");
-
-        Check(ConfigMigration::RetireObsoleteData(dataDir).empty(), "running it again is a no-op");
-        Check(ConfigMigration::RetireObsoleteData(tempDir / "does-not-exist").empty(), "a missing data directory is fine");
+        auto blocked = tempDir / "blocked";
+        WriteFile(blocked, "custom=value\n");
+        std::filesystem::create_directory(blocked.string() + ".bak");
+        Check(!ConfigMigration::MigrateIfNeeded(blocked.string()), "backup failure stops migration");
+        Check(ReadFile(blocked) == "custom=value\n", "source untouched on backup failure");
+        Check(std::filesystem::exists(configPath.string() + ".bak.1"), "older snapshot preserved");
     }
 
     std::printf("\n-- Shipped defaults must not conflict with each other (autostart) --\n");

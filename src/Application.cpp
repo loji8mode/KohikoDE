@@ -1,7 +1,7 @@
 #include "Application.h"
 
 #include "ConfigMigration.h"
-#include "Xdg.h"
+
 #include "EventLoop.h"
 #include "Logger.h"
 #include "RecoveryMode.h"
@@ -70,12 +70,12 @@ int Application::Run(
         // Config.h). The suspect file is left completely alone beyond
         // this one backup: not migrated, not loaded, not deleted -
         // it's exactly what the user needs to go fix.
-        ConfigMigration::BackupConfig(configPath);
+        if (!ConfigMigration::BackupConfig(configPath))
+            Logger::Warning("Could not back up " + configPath);
         Logger::Warning(
             "kohiko didn't finish starting last time - starting with "
             "built-in defaults instead of " + configPath + " this time. "
-            "Your previous configuration was backed up to " + configPath +
-            ".bak - fix whatever's wrong, then either restore it "
+            "Check the backup before you restore it "
             "(kohikoctl restore-config) or edit " + configPath + " directly.");
     }
     else
@@ -84,28 +84,12 @@ int Application::Run(
         // this build actually knows about - see ConfigMigration.h.
         // Ahead of Load() below, so a key it just appended is picked
         // up this session too, not only after a second restart.
-        std::vector<std::string> retiredKeys;
-
-        if (ConfigMigration::MigrateIfNeeded(configPath, &retiredKeys))
-            Logger::Info("updated " + configPath + " to match this version (previous contents saved to " + configPath + ".bak)");
-
-        for (const std::string& key : retiredKeys)
-            Logger::Info("removed obsolete setting " + key + " from " + configPath +
-                         " - Kohiko no longer learns window placement; use Window Rules instead (kohiko-choose-window / kohiko-settings)");
+        if (ConfigMigration::MigrateIfNeeded(configPath))
+            Logger::Info("updated " + configPath + " (previous contents saved to " + configPath + ".bak)");
 
         if (!m_config.Load(configPath))
             Logger::Warning("could not read " + configPath + ", using built-in defaults");
     }
-
-    // Learned placement habits no longer exist as a feature (0.22.0).
-    // Delete what the old one left on disk instead of leaving a dead
-    // file behind that could be mistaken for live state - and never
-    // convert it into explicit rules. Independent of the config
-    // migration above on purpose: it must also run when that is
-    // skipped (crash recovery) or the config can't be read.
-    for (const std::string& name : ConfigMigration::RetireObsoleteData(Xdg::DataDir()))
-        Logger::Info("removed obsolete data file " + (Xdg::DataDir() / name).string() +
-                     " (learned window placement was removed; nothing replaces it automatically)");
 
     WindowManager windowManager(m_connection, m_config, configPath);
     windowManager.Initialize();

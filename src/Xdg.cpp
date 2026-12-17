@@ -88,6 +88,9 @@ std::filesystem::path CacheDir()
 
 std::filesystem::path DataDir()
 {
+    const auto stateDirectory = EnvOrEmpty("KOHIKO_STATE_DIR");
+    if (!stateDirectory.empty())
+        return EnsureExists(fs::path(stateDirectory));
     std::string xdgData = EnvOrEmpty("XDG_DATA_HOME");
 
     fs::path base = xdgData.empty() ?

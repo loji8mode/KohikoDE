@@ -1,7 +1,10 @@
+#include "ConfigPath.h"
 #include "SettingsWindow.h"
 #include "WindowRule.h"
 
 #include "Config.h"
+#include "ManagementMode.h"
+#include <filesystem>
 #include "Process.h"
 #include "Utils.h"
 
@@ -154,25 +157,18 @@ bool SettingsWindow::Initialize()
 
     m_screen = DefaultScreen(m_display);
 
-    const char* home = std::getenv("HOME");
-    m_configPath = (home ? std::string(home) : std::string(".")) + "/.config/kohiko/kohiko.conf";
+    m_configPath = Kohiko::ConfigPath();
 
     Config config;
 
-    if (!config.Load(m_configPath))
+    std::error_code error;
+    if (std::filesystem::exists(m_configPath, error) || error)
     {
-        std::fprintf(
-            stderr,
-            "kohiko-settings: couldn't read %s - run Kohiko at least once first "
-            "(it creates this file from config/default.conf on first launch).\n",
-            m_configPath.c_str());
-        return false;
-    }
-
-    if (!m_writer.Load(m_configPath))
-    {
-        std::fprintf(stderr, "kohiko-settings: couldn't open %s for editing\n", m_configPath.c_str());
-        return false;
+        if (!config.Load(m_configPath) || !m_writer.Load(m_configPath))
+        {
+            std::fprintf(stderr, "kohiko-settings: could not read %s\n", m_configPath.c_str());
+            return false;
+        }
     }
 
     m_backgroundPixel = ParseColorLiteral(config.GetString("bar.background", "0x1e1e2e"), 0x1e1e2e);
@@ -351,7 +347,9 @@ void SettingsWindow::BuildFields()
         Field field;
         field.option = &option;
 
-        if (option.type == ConfigValueType::Boolean)
+        if (option.key == ModeKey)
+            field.loadedValue = ModeName(ReadMode(config));
+        else if (option.type == ConfigValueType::Boolean)
         {
             bool defaultBool = (option.defaultValue == "true");
             field.loadedValue = config.GetBool(option.key, defaultBool) ? "true" : "false";
@@ -438,8 +436,7 @@ void SettingsWindow::BuildRawBlocks()
     {
         {
             "windowrule", "Window Rules", "Window rules", "windowrule=",
-            "You decide where an application's windows go - Kohiko never "
-            "learns it from moving windows around. One rule per row: the "
+            "Manual moves never edit these rules. One rule per row: the "
             "application (its WM_CLASS, matched exactly - press Super+Shift+W "
             "on a window to fill one in), then any of Workspace, Horizontal "
             "(Left/Right), Vertical (Top/Bottom) and Mode (Tiled/Floating/"
@@ -1446,7 +1443,8 @@ void SettingsWindow::ValidateField(
 
             try
             {
-                std::stoi(value, &pos);
+                if (!Config::ValidInteger(field.option->key, std::stoi(value, &pos)))
+                    field.error = "Out of range";
             }
             catch (...)
             {
@@ -1499,6 +1497,8 @@ void SettingsWindow::ValidateField(
 
             try
             {
+                if (Utils::ParsePercent(value, -1) < 0)
+                    field.error = "Expected 1-100%";
                 std::stof(number, &pos);
             }
             catch (...)
@@ -1797,6 +1797,15 @@ bool SettingsWindow::AnyDirty() const
 
 void SettingsWindow::Save()
 {
+    // A chooser or editor may have saved new rules since this window
+    // opened. Apply only our dirty controls to the current file.
+    ConfigWriter current;
+    std::error_code readError;
+    if (!current.Load(m_configPath) && (std::filesystem::exists(m_configPath, readError) || readError))
+    {
+        ShowStatus("Could not read current configuration.");
+        return;
+    }
     int applied = 0;
     int skipped = 0;
 
@@ -1813,8 +1822,7 @@ void SettingsWindow::Save()
             return;
         }
 
-        m_writer.SetScalar(field.option->key, field.currentValue);
-        field.loadedValue = field.currentValue;
+        current.SetScalar(field.option->key, field.currentValue);
         ++applied;
     };
 
@@ -1845,16 +1853,29 @@ void SettingsWindow::Save()
             if (!Utils::Trim(line).empty())
                 nonEmpty.push_back(line);
 
-        m_writer.ReplaceRawBlock(panel.prefix, nonEmpty);
-        panel.loadedLines = panel.lines;
+        current.ReplaceRawBlock(panel.prefix, nonEmpty);
         ++applied;
     }
 
-    if (!m_writer.Save())
+    std::error_code error;
+    const auto directory = std::filesystem::path(m_configPath).parent_path();
+    if (!directory.empty())
+        std::filesystem::create_directories(directory, error);
+    if (error || !current.Save(m_configPath))
     {
         ShowStatus("Couldn't write " + m_configPath + " - check its permissions.");
         return;
     }
+
+    m_writer = std::move(current);
+    for (auto* fields : {&m_fields, &m_workspaceFields})
+        for (auto& field : *fields)
+            if (field.error.empty())
+                field.loadedValue = field.currentValue;
+    for (auto& panel : m_rawBlocks)
+        if (std::all_of(panel.lineErrors.begin(), panel.lineErrors.end(),
+                        [](const auto& e) { return e.empty(); }))
+            panel.loadedLines = panel.lines;
 
     // workspace.count itself may just have been saved - regenerate
     // the per-workspace fields to match before the next redraw.

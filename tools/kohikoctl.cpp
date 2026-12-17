@@ -1,3 +1,4 @@
+#include "ConfigPath.h"
 // kohikoctl - the command-line client for Kohiko's IPCServer, in the
 // spirit of hyprctl: connect, send one line, print whatever comes
 // back, disconnect.
@@ -76,8 +77,7 @@ void PrintUsage()
 // with the same default kohiko itself actually started from.
 std::string DefaultConfigPath()
 {
-    const char* home = std::getenv("HOME");
-    return (home ? std::string(home) : std::string(".")) + "/.config/kohiko/kohiko.conf";
+    return Kohiko::ConfigPath();
 }
 
 int RestoreConfig(

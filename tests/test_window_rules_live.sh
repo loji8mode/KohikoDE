@@ -13,7 +13,7 @@
 #     to the config or data directory;
 #   - EXPLICIT CONTROL: the chooser (CLI and dialog) creates, changes
 #     and deletes a rule, and nothing else in the config is disturbed;
-#   - the old adaptive-placement state is retired, never reinterpreted.
+#   - Rules leaves old adaptive-placement state untouched, never reinterpreted.
 #
 # Usage: test_window_rules_live.sh [kohiko] [kohikoctl] [kohiko-choose-window] [x11_test_client]
 # Skipped (exit 0) when Xvfb or a binary isn't available.
@@ -248,7 +248,7 @@ check "$(live_title_field afterrestart workspace)" "3" "the rule survives a rest
 
 # ---------------------------------------------------------------------
 echo
-echo "== 4. Old adaptive-placement state is retired, never reinterpreted =="
+echo "== 4. Rules leaves Adaptive state untouched, never reinterpreted =="
 
 live_quit_wm
 for pid in $LIVE_PIDS; do kill "$pid" 2>/dev/null; done
@@ -257,18 +257,19 @@ LIVE_PIDS=""; sleep 0.5
 live_write_config 'workspace.count=4
 auto_start_programs=
 general.adaptive_placement=true
+general.window_management_mode=Rules
 windowrule=app:keepme workspace:2'
 mkdir -p "$DATA_DIR"
 # What the removed feature left behind: 5 manual moves of "oldapp" to workspace 3.
 printf 'oldapp 0 0 0 0 1 3 5\n' > "$DATA_DIR/placement_habits"
 live_start_wm
 
-check "$([ -e "$DATA_DIR/placement_habits" ] && echo yes || echo no)" "no" "the obsolete placement_habits file is deleted at startup"
-check "$(grep -c 'adaptive_placement' "$CONF")" "0" "the obsolete general.adaptive_placement line is removed from the config"
+check "$([ -e "$DATA_DIR/placement_habits" ] && echo yes || echo no)" "yes" "the placement_habits file survives startup"
+check "$(grep -c 'adaptive_placement' "$CONF")" "1" "the legacy setting is preserved"
 check "$([ -e "$CONF.bak" ] && echo yes || echo no)" "yes" "...after the previous config was saved to kohiko.conf.bak"
 check "$(grep -c 'windowrule=app:keepme workspace:2' "$CONF")" "1" "the user's own rules are kept"
 check "$(grep -c 'windowrule=app:oldapp' "$CONF")" "0" "the old votes were NOT turned into a rule"
-check "$(grep -c 'obsolete' "$WORKDIR/kohiko.log")" "2" "both removals are logged (setting and data file)"
+check "$(cat "$DATA_DIR/placement_habits")" "oldapp 0 0 0 0 1 3 5" "no migration or learning while Rules is active"
 
 live_open oldapp
 check "$(live_field oldapp workspace)" "1" "an application the old system had 'learned' now opens on the current workspace"

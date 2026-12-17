@@ -1,4 +1,5 @@
 #include "ConfigSchema.h"
+#include "ManagementMode.h"
 
 #include <algorithm>
 
@@ -12,6 +13,13 @@ const std::vector<ConfigOption>& ConfigSchema::All()
         // ==================================================================
         // General
         // ==================================================================
+        {
+            "General", "", ModeKey, ConfigValueType::Enum, "Rules",
+            "Click to choose Rules or Adaptive, then Save. Rules uses explicit "
+            "window rules. Adaptive also learns workspace and tile preferences "
+            "from manual moves. Switching leaves open windows in place.",
+            {"Rules", "Adaptive"}
+        },
         {
             "General", "", "general.focus_follows_mouse", ConfigValueType::Boolean, "true",
             "Moving the mouse onto a window focuses it automatically, without "
@@ -90,7 +98,7 @@ const std::vector<ConfigOption>& ConfigSchema::All()
             "placement (recommended). 'session' puts the window back exactly "
             "where it was instead. Only affects windows that were already "
             "open when Kohiko started; every window opened afterwards just "
-            "follows its rules.",
+            "uses the active placement mode.",
             {"config", "session"}
         },
 

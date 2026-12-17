@@ -1,3 +1,4 @@
+#include "ConfigPath.h"
 // kohiko-choose-window - set (or change, or delete) the explicit
 // window rule for ONE application: which workspace it opens on, which
 // side of the layout, and whether it is tiled, floating or fullscreen.
@@ -133,8 +134,7 @@ int main(int argc, char** argv)
 
     if (configPath.empty())
     {
-        const char* home = std::getenv("HOME");
-        configPath = (home ? std::string(home) : std::string(".")) + "/.config/kohiko/kohiko.conf";
+        configPath = Kohiko::ConfigPath();
     }
 
     if (haveApp && identity.appKey.empty() && !identity.className.empty())

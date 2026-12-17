@@ -1,122 +1,64 @@
 #include "ConfigMigration.h"
-
 #include "ConfigSchema.h"
 #include "ConfigWriter.h"
+#include "ManagementMode.h"
 
+#include <cstdio>
 #include <filesystem>
-#include <system_error>
 
 namespace Kohiko
 {
-
-namespace
+bool ConfigMigration::BackupConfig(const std::string& configPath)
 {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (!fs::is_regular_file(configPath, ec))
+        return false;
 
-// Distinct from ConfigWriter::kDefaultMarker (Kohiko Settings' own
-// section) on purpose - see ConfigMigration.h's header comment.
-const char* const kMigrationMarker =
-    "# --- Added automatically by Kohiko (config migration - see CHANGELOG.md) ---";
-
-}
-
-bool ConfigMigration::BackupConfig(
-    const std::string& configPath)
-{
-    std::error_code error;
-
-    if (!std::filesystem::is_regular_file(configPath, error))
-        return false; // nothing to back up - not an error, just a no-op
-
-    std::filesystem::copy_file(
-        configPath, configPath + ".bak",
-        std::filesystem::copy_options::overwrite_existing, error);
-
-    return !error;
-}
-
-const std::vector<std::string>& ConfigMigration::RetiredKeys()
-{
-    static const std::vector<std::string> kRetired = {
-        "general.adaptive_placement",
-    };
-
-    return kRetired;
-}
-
-std::vector<std::string> ConfigMigration::RetireObsoleteData(
-    const std::filesystem::path& dataDir)
-{
-    static const char* const kObsoleteFiles[] = {
-        "placement_habits",
-    };
-
-    std::vector<std::string> removed;
-
-    for (const char* name : kObsoleteFiles)
+    // Keep .bak as the recovery command's latest snapshot, but preserve
+    // older backups too (in particular a user's pre-unification file).
+    const auto backup = configPath + ".bak";
+    auto status = fs::symlink_status(backup, ec);
+    if (status.type() != fs::file_type::not_found)
     {
-        std::error_code error;
-        std::filesystem::path path = dataDir / name;
-
-        if (std::filesystem::is_regular_file(path, error) &&
-            std::filesystem::remove(path, error) && !error)
+        if (!fs::is_regular_file(status))
+            return false;
+        for (unsigned i = 1; ; ++i)
         {
-            removed.push_back(name);
+            if (fs::copy_file(backup, backup + "." + std::to_string(i), ec))
+                break;
+            if (ec != std::errc::file_exists)
+                return false;
         }
     }
-
-    return removed;
+    return fs::copy_file(configPath, backup, fs::copy_options::overwrite_existing, ec);
 }
 
-bool ConfigMigration::MigrateIfNeeded(
-    const std::string& configPath,
-    std::vector<std::string>* retiredKeys)
+bool ConfigMigration::MigrateIfNeeded(const std::string& path)
 {
     ConfigWriter writer;
+    if (!writer.Load(path))
+        return false;
 
-    if (!writer.Load(configPath))
-        return false; // no file (or unreadable) - see this class's header comment
-
+    const auto mode = ReadMode(writer);
     bool changed = false;
-
-    for (const std::string& key : RetiredKeys())
+    for (const auto& option : ConfigSchema::All())
     {
-        if (!writer.Contains(key))
-            continue;
-
-        if (!changed)
-        {
-            BackupConfig(configPath);
-            changed = true;
-        }
-
-        writer.RemoveScalar(key);
-
-        if (retiredKeys)
-            retiredKeys->push_back(key);
-    }
-
-    for (const ConfigOption& option : ConfigSchema::All())
-    {
-        // Contains(), not GetScalar().empty() - a key the user
-        // deliberately left blank (several schema defaults are
-        // themselves "", e.g. lockscreen.background_image) must never
-        // be touched, and only Contains() tells "never set" apart
-        // from "set to empty on purpose". See ConfigWriter.h.
         if (writer.Contains(option.key))
             continue;
 
-        if (!changed)
-        {
-            // Only touch the file at all - starting with this backup -
-            // once there's actually something to migrate.
-            BackupConfig(configPath);
-            changed = true;
-        }
-
-        writer.SetScalar(option.key, option.defaultValue, kMigrationMarker);
+        writer.SetScalar(option.key, option.key == ModeKey ? ModeName(mode) : option.defaultValue,
+                         "# --- Added automatically by Kohiko (config migration - see CHANGELOG.md) ---");
+        changed = true;
     }
 
-    return changed && writer.Save();
-}
+    if (!changed)
+        return false;
+    if (BackupConfig(path) && writer.Save())
+        return true;
 
+    std::fprintf(stderr, "Kohiko could not back up or migrate %s. Keeping original configuration.\n",
+                 path.c_str());
+    return false;
+}
 }
