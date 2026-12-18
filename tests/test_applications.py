@@ -1,0 +1,253 @@
+"""Exercise the built opener with a private XDG tree and recording desktop entries."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+root = Path(__file__).resolve().parents[1]
+opener = Path(sys.argv[1]).resolve()
+settings = Path(sys.argv[2]).resolve()
+sandbox = tempfile.TemporaryDirectory()
+home = Path(sandbox.name)
+data, config, system = home / 'data', home / 'config', home / 'system'
+apps, system_apps = data / 'applications', system / 'applications'
+flatpak = data / 'flatpak/exports/share/applications'
+bin_dir = home / 'prefix/bin'
+bridge = home / 'prefix/libexec/kohiko'
+for path in [apps, system_apps, flatpak, config, bin_dir, bridge, home/'runtime', home/'empty']:
+    path.mkdir(mode=0o700, parents=True)
+(system / 'mime').symlink_to('/usr/share/mime')
+(bin_dir / 'kohiko-open').symlink_to(opener)
+shutil.copy(root / 'scripts/xdg-open', bridge)
+shutil.copy(root / 'scripts/kohiko-session', bin_dir)
+log = home / 'record'
+env = dict(HOME=str(home), XDG_DATA_HOME=str(data), XDG_CONFIG_HOME=str(config),
+           XDG_CONFIG_DIRS=str(home/'empty'), XDG_DATA_DIRS=str(system),
+           XDG_CACHE_HOME=str(home/'cache'), XDG_RUNTIME_DIR=str(home/'runtime'),
+           PATH=f'{bin_dir}:/usr/bin:/bin', XDG_CURRENT_DESKTOP='Kohiko', LANG='C.UTF-8',
+           LANGUAGE='uk', DISPLAY=os.environ.get('DISPLAY', ''), LOG=str(log),
+           DBUS_SESSION_BUS_ADDRESS='unix:path=' + str(home/'no-bus'))
+for key in ['XAUTHORITY', 'ASAN_OPTIONS', 'UBSAN_OPTIONS']:
+    if key in os.environ:
+        env[key] = os.environ[key]
+count = 0
+
+
+def check(condition, label):
+    global count
+    if not condition:
+        raise AssertionError(label)
+    count += 1
+    print('PASS', label, flush=True)
+
+
+def run(*args, fail=False, exe=opener):
+    result = subprocess.run([exe, *args], cwd=home, env=env, capture_output=True,
+                            text=True, timeout=12)
+    assert (result.returncode != 0) == fail, (args, result.returncode, result.stderr, result.stdout)
+    if fail:
+        assert result.returncode in (1, 2) and result.stderr, result
+    assert 'Sanitizer' not in result.stderr and 'runtime error:' not in result.stderr, result
+    return result.stdout.strip()
+
+
+def script(path, source):
+    path.write_text(source)
+    path.chmod(0o755)
+
+
+def record():
+    for _ in range(120):
+        if log.exists() and log.stat().st_size:
+            line = log.read_text()
+            if line.endswith('\n'):
+                log.unlink()
+                return json.loads(line)
+        time.sleep(.02)
+    raise AssertionError('mock was not invoked')
+
+
+script(bin_dir/'recorder', '''#!/usr/bin/python3
+import json, os, sys
+with open(os.environ['LOG'], 'a') as f:
+    print(json.dumps(sys.argv[1:]), file=f)
+''')
+shutil.copy(bin_dir/'recorder', bin_dir/'flatpak')
+icon = home / 'test.png'
+icon.write_bytes(b'')
+https, http = 'x-scheme-handler/https', 'x-scheme-handler/http'
+types = [http, https, 'text/html', 'x-scheme-handler/demo', 'text/plain', 'image/png',
+         'application/pdf', 'inode/directory', 'audio/mpeg', 'video/mp4', 'application/zip',
+         'application/vnd.oasis.opendocument.text', 'x-scheme-handler/mailto']
+
+
+def desktop(path, name, command, mime=types, extra=''):
+    path.write_text(f'[Desktop Entry]\nType=Application\nName={name}\nExec={command}\n'
+                    f'MimeType={";".join(mime)};\n{extra}')
+
+
+native = 'org.test.Native.desktop'
+other = 'org.test.Other.desktop'
+flat = 'org.test.Flat.desktop'
+desktop(apps/native, 'Native', 'recorder "two words" %U --after %% %c %i %k',
+        extra=f'Name[uk]=Рідна\nIcon={icon}\nActions=New;\n\n[Desktop Action New]\n'
+              'Name=New window\nExec=recorder --action\n')
+desktop(system_apps/native, 'Overridden', 'recorder wrong %U')
+desktop(system_apps/other, 'Other', 'recorder other %u')
+desktop(flatpak/flat, 'Flat', 'flatpak run --branch=stable org.test.Flat @@u %U @@')
+desktop(apps/'hidden.desktop', 'Disabled', 'recorder disabled %U', extra='Hidden=true\n')
+desktop(apps/'broken.desktop', 'Missing', 'recorder bad %U', extra='TryExec=/no/such/program\n')
+desktop(apps/'blocked.desktop', 'Blocked', 'recorder wrong %U', extra='NotShowIn=Kohiko;\n')
+desktop(apps/'quiet.desktop', 'Quiet', 'recorder quiet %U', extra='NoDisplay=true\n')
+desktop(apps/'loop.desktop', 'Recursive', 'xdg-open %u', ['x-scheme-handler/loop'])
+config_file = config / 'mimeapps.list'
+config_file.write_text('# keep me\n[Default Applications]\n' +
+                       ''.join(f'{t}={native};\n' for t in types) +
+                       f'x-scheme-handler/loop=loop.desktop;\napplication/x-keep=keep.desktop;\n'
+                       '[Added Associations]\napplication/x-keep=second.desktop;\n')
+(system_apps/'mimeapps.list').write_text(f'[Default Applications]\n{https}={other};\n')
+original = config_file.read_bytes()
+check(run('--default', https) == native and run('--default', http) == native, 'user browser precedence')
+specific = config/'kohiko-mimeapps.list'
+specific.write_text(f'[Default Applications]\n{https}={other};\n')
+check(run('--default', https) == other, 'desktop-specific precedence')
+run('--set', flat, https)
+check(run('--default', https) == flat and config_file.read_bytes() == original, 'edit existing override only')
+specific.unlink()
+handlers = run('--list', 'https://example.test')
+check(handlers.count(native) == 1 and 'Рідна' in handlers and str(icon) in handlers,
+      'localized handler with resolved icon and unique desktop ID')
+check(flat in handlers and other in handlers and 'wrong' not in handlers, 'custom locations and Flatpak')
+check(all(x not in handlers for x in ['hidden.desktop', 'broken.desktop', 'blocked.desktop']),
+      'hidden, disabled and unavailable apps excluded')
+url = "https://example.test/тест a?x=1&y=$(touch BAD);'quoted'#fragment"
+expected = url.replace(' ', '%20')
+run(url)
+check(record() == ['two words', expected, '--after', '%', 'Рідна', '--icon', str(icon), str(apps/native)],
+      'Unicode URL, query, quotes, literal percent, icon, name, path and trailing arguments')
+check(not (home/'BAD').exists(), 'no shell evaluation')
+run('--with', flat, 'http://example.test/a%20b')
+check(record() == ['run', '--branch=stable', 'org.test.Flat', '@@u', 'http://example.test/a%20b', '@@'],
+      'Flatpak forwarding tokens and existing escapes')
+run('--with', other, 'demo:one?x=1&y=2')
+check(record() == ['other', 'demo:one?x=1&y=2'], 'one-time scheme selection')
+check(config_file.read_bytes() == original, 'opening alone never writes defaults')
+run('--action', native, 'New')
+check(record() == ['--action'], 'desktop action')
+run('--launch', native)
+check(record()[:3] == ['two words', '--after', '%'], 'no-target launch retains trailing fields')
+paths = [home/'файл with spaces.txt', home/"-$(touch BAD);'x'.txt"]
+for path in paths:
+    path.write_text('some plain text\n')
+editor = 'org.test.Editor.desktop'
+desktop(apps/editor, 'Editor', 'recorder %F', ['text/plain'])
+run('--with', editor, '--remember', '--', paths[0].as_uri(), paths[1])
+check(record() == list(map(str, paths)), 'multiple absolute paths and file URI passed literally')
+check(run('--default', 'text/plain') == editor and not (home/'BAD').exists(), 'remembered choice and literal filenames')
+run('--set', other, https, http)
+check(run('--default', https) == other and run('--default', http) == other, 'set both browser schemes')
+check(all(s in config_file.read_text() for s in ['# keep me', 'application/x-keep=keep.desktop;',
+      'application/x-keep=second.desktop;']), 'comments and unrelated associations preserved')
+check(run('query', 'default', https, exe='xdg-mime') == other, 'xdg-mime sees saved browser')
+run(home)
+check(str(home) in record()[1], 'directory handler')
+for name, mime in [('image.png', 'image/png'), ('sound.mp3', 'audio/mpeg'), ('video.mp4', 'video/mp4'),
+                   ('document.pdf', 'application/pdf'), ('office.odt', 'application/vnd.oasis.opendocument.text'),
+                   ('archive.zip', 'application/zip')]:
+    path = home/name
+    path.write_bytes(b'\0\1\2\3')
+    check(native in run('--list', path), 'handler for ' + mime)
+    run(path)
+    check(name in record()[1], 'open ' + name)
+run('--set', editor, https, fail=True)
+run('--with', editor, url, fail=True)
+run(home/'absent', fail=True)
+run('unregistered:missing', fail=True)
+run('loop:hello', fail=True)
+run('https://', fail=True)
+run('--action', native, 'Unknown', fail=True)
+check(not log.exists(), 'invalid, missing, recursive and incompatible targets fail closed')
+extra = apps/'installed.desktop'
+desktop(extra, 'Installed', 'recorder %U')
+check(extra.name in run('--list', url), 'application installation')
+desktop(extra, 'Updated', 'recorder %U')
+check('Updated' in run('--list', url), 'in-place update')
+extra.unlink()
+check(extra.name not in run('--list', url), 'application removal')
+
+# Use the actual session wrapper in a private prefix. All changes to the
+# activation environment go to this recorder, never the user bus.
+script(bin_dir/'dbus-update-activation-environment',
+       '#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/import"\n')
+script(bin_dir/'mock-wm', '''#!/bin/sh
+env > "$HOME/session"
+command -v xdg-open > "$HOME/which"
+xdg-open 'https://example.test/from app?q=42&next=1'
+''')
+env.update(KOHIKO_BIN=str(bin_dir/'mock-wm'), XDG_SESSION_DESKTOP='MyDesktop')
+run(exe=bin_dir/'kohiko-session')
+check(record() == ['other', 'https://example.test/from%20app?q=42&next=1'], 'external xdg-open dispatch')
+session = (home/'session').read_text()
+check('XDG_SESSION_DESKTOP=MyDesktop' in session and 'XDG_SESSION_TYPE=x11' in session and
+      str(flatpak.parent) in session and str(system) in session, 'session defaults and overrides')
+imports = (home/'import').read_text().splitlines()
+check(all(x in imports for x in ['--systemd', 'DISPLAY', 'XAUTHORITY', 'PATH', 'XDG_DATA_DIRS',
+                                 'XDG_CURRENT_DESKTOP']) and 'LOG' not in imports, 'activation allowlist')
+check(not (home/'BAD').exists(), 'no command injection')
+
+# Test the real Settings sidebar, an expanded list and staged Save.
+before = config_file.read_bytes()
+process = subprocess.Popen([settings], cwd=home, env=env)
+try:
+    window = run('search', '--sync', '--onlyvisible', '--class', 'kohiko-settings', exe='xdotool').splitlines()[0]
+
+    def click(x, y):
+        run('mousemove', '--window', window, str(x), str(y), 'click', '1', exe='xdotool')
+
+    click(78, 61)
+    click(540, 104)
+    click(420, 144)  # first localized entry sorted by name, Flat
+    check(config_file.read_bytes() == before, 'Settings stages changes until Save')
+    click(864, 652)
+    for _ in range(60):
+        if config_file.read_bytes() != before:
+            break
+        time.sleep(.05)
+    check(run('--default', https) == flat and run('--default', http) == other,
+          'Settings applies chosen browser to one scheme only')
+    check('application/x-keep=keep.desktop;' in config_file.read_text(), 'Settings preserves unrelated defaults')
+finally:
+    process.terminate()
+    process.wait(timeout=4)
+
+desktop(apps/'org.test.Service.desktop', 'D-Bus service', 'recorder fallback %U', ['x-scheme-handler/demo'],
+        'DBusActivatable=true\nActions=New;\n[Desktop Action New]\nName=New\nExec=recorder fallback\n')
+run('--set', 'org.test.Service.desktop', 'x-scheme-handler/demo')
+run('--', sys.executable, root/'tests/live/application_bus.py', opener, exe='dbus-run-session')
+check(not log.exists(), 'D-Bus Activate, Open and ActivateAction reach running application once')
+run('demo:fallback')
+check(record() == ['fallback', 'demo:fallback'], 'D-Bus unavailable falls back to native Exec')
+
+desktop(apps/'unsafe.desktop', 'Unsafe', 'sh -c %u', ['x-scheme-handler/unsafe'])
+desktop(apps/'indirect.desktop', 'Loop', 'env xdg-open %u', ['x-scheme-handler/indirect'])
+for scheme in ['unsafe', 'indirect']:
+    run('--set', scheme + '.desktop', 'x-scheme-handler/' + scheme, fail=True)
+check(not log.exists(), 'interpreter and indirect opener rejected')
+# A desktop file is never a shell program, including during autostart.
+auto = config / 'autostart'
+auto.mkdir()
+desktop(auto/'start.desktop', 'Startup', 'recorder start ; touch BAD %c')
+run('--autostart', 'start.desktop')
+check(record() == ['start', ';', 'touch', 'BAD', 'Startup'] and not (home/'BAD').exists(),
+      'autostart content is literal argv')
+desktop(apps/'invalid.desktop', 'Bad field', 'recorder %Z %u')
+run('--launch', 'invalid.desktop', fail=True)
+check(not log.exists(), 'unknown Exec field code rejected')
+config_file.write_text('corrupted association file\n')
+run('--set', native, https, fail=True)
+check(config_file.read_text() == 'corrupted association file\n', 'refuse malformed preferences without overwrite')
+print(count, 'application integration checks passed')

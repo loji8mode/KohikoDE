@@ -8,6 +8,7 @@
 #include "Process.h"
 #include "Utils.h"
 
+#include <Imlib2.h>
 #include <X11/Xatom.h>
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
@@ -33,7 +34,6 @@ constexpr int kWindowDefaultHeight = 680;
 constexpr int kWindowMinWidth      = 560;
 constexpr int kWindowMinHeight     = 420;
 
-constexpr int kSidebarWidth     = 190;
 constexpr int kTopBarHeight     = 46;
 constexpr int kBottomBarHeight  = 54;
 constexpr int kRowPaddingX      = 18;
@@ -50,7 +50,6 @@ constexpr int kRawBlockMaxLines = 10;
 
 constexpr int kStructuredRowH        = 30; // one rule per row, plus a little breathing room
 constexpr int kStructuredRowGap      = 6;
-constexpr int kStructuredActionW     = 108; // WindowRule's click-to-cycle action button
 constexpr int kStructuredRemoveW     = 24;  // the "x" remove button, every row
 constexpr int kStructuredWorkspaceW  = 56;  // narrow - just a couple of digits
 constexpr int kStructuredWorkspaceLabelW = 104; // a window rule's "Workspace" cell: wide enough for its own placeholder
@@ -314,6 +313,7 @@ void SettingsWindow::BuildFields()
     static const std::vector<std::pair<std::string, bool>> kOrder =
     {
         {"General", false},
+        {"Default Applications", false},
         {"Appearance", false},
         {"Launcher", false},
         {"Bar", false},
@@ -609,6 +609,12 @@ void SettingsWindow::HandleKeyPress(
             cleanTyped += c;
     }
 
+    if (keysym == XK_Escape && DefaultsVisible() && m_expandedHandler >= 0)
+    {
+        m_expandedHandler = -1;
+        Redraw();
+        return;
+    }
     if (keysym == XK_Tab)
     {
         // Cycles focus forward: search -> fields/raw blocks in this
@@ -695,6 +701,9 @@ void SettingsWindow::HandleButtonPress(
             m_selectedCategory = static_cast<int>(i);
             m_searchText.clear();
             m_searchCaret = 0;
+            m_expandedHandler = -1;
+            m_statusMessage.clear();
+            if (DefaultsVisible()) LoadDefaults();
             m_scrollOffset = 0;
             ClearFocus();
             Redraw();
@@ -709,6 +718,36 @@ void SettingsWindow::HandleButtonPress(
         m_searchFocused = true;
         m_searchCaret = m_searchText.size();
         Redraw();
+        return;
+    }
+
+    if (DefaultsVisible())
+    {
+        if (m_saveButtonRect.Contains(click)) { SaveDefaults(); return; }
+        if (m_resetButtonRect.Contains(click))
+        {
+            m_selectedHandlers.clear();
+            LoadDefaults();
+            m_expandedHandler = -1;
+            ShowStatus("Reloaded application preferences.");
+            return;
+        }
+        if (!m_contentRect.Contains(click)) return;
+        for (auto hit : m_appHits)
+        {
+            if (!hit.rect.Contains(click)) continue;
+            if (hit.option < 0)
+                m_expandedHandler = m_expandedHandler == hit.row ? -1 : hit.row;
+            else
+            {
+                m_selectedHandlers[hit.row] = m_defaults[hit.row].handlers[hit.option].id;
+                m_expandedHandler = -1;
+                m_statusMessage = "Click Save to apply your choice.";
+            }
+            ClearFocus();
+            Redraw();
+            return;
+        }
         return;
     }
 
@@ -1795,6 +1834,105 @@ bool SettingsWindow::AnyDirty() const
 
 // --- commands -----------------------------------------------------------------
 
+bool SettingsWindow::DefaultsVisible() const
+{
+    return m_searchText.empty() && m_categories[m_selectedCategory].name == "Default Applications";
+}
+
+void SettingsWindow::LoadDefaults()
+{
+    // A pending selection survives navigation. Reload explicitly discards it.
+    for (size_t i = 0; i < m_selectedHandlers.size(); ++i)
+        if (m_selectedHandlers[i] != m_defaults[i].current) return;
+    try
+    {
+        m_defaults = Applications::Preferences();
+        m_selectedHandlers.clear();
+        for (auto& row : m_defaults) m_selectedHandlers.push_back(row.current);
+    }
+    catch (const std::exception& error) { m_statusMessage = error.what(); }
+}
+
+void SettingsWindow::SaveDefaults()
+{
+    try
+    {
+        for (size_t i = 0; i < m_defaults.size(); ++i)
+        {
+            auto& row = m_defaults[i];
+            if (row.current == m_selectedHandlers[i]) continue;
+            Applications::SetDefault(m_selectedHandlers[i], row.types);
+            row.current = m_selectedHandlers[i];
+        }
+        m_expandedHandler = -1;
+        ShowStatus("Saved application preferences.");
+    }
+    catch (const std::exception& error) { ShowStatus(error.what()); }
+}
+
+void SettingsWindow::DrawDefaults(int x, int& y, int width)
+{
+    m_appHits.clear();
+    DrawText(x, y + m_boldFont.Ascent(), "Default Applications", m_accentPixel);
+    y += 32;
+    int labelWidth = std::clamp(width / 3, 160, 240);
+    auto draw = [&](const Rect& box, std::string text, const std::string& icon, bool active) {
+        XSetForeground(m_display, m_gc, m_fieldPixel);
+        XFillRectangle(m_display, m_window, m_gc, box.x, box.y, box.width, box.height);
+        XSetForeground(m_display, m_gc, active ? m_accentPixel : m_borderPixel);
+        XDrawRectangle(m_display, m_window, m_gc, box.x, box.y, box.width - 1, box.height - 1);
+        if (!icon.empty() && box.y >= m_contentRect.y && box.Bottom() <= m_contentRect.Bottom())
+        {
+            if (auto image = imlib_load_image(icon.c_str()))
+            {
+                imlib_context_set_display(m_display);
+                imlib_context_set_visual(DefaultVisual(m_display, m_screen));
+                imlib_context_set_colormap(DefaultColormap(m_display, m_screen));
+                imlib_context_set_drawable(m_window);
+                imlib_context_set_image(image);
+                imlib_render_image_on_drawable_at_size(box.x + 7, box.y + 6, 18, 18);
+                imlib_free_image();
+            }
+        }
+        while (!text.empty() && m_font.TextWidth(text) > box.width - 60)
+            text.resize(Utils::Utf8PrevBoundary(text, text.size()));
+        DrawText(box.x + 32, box.y + 15 + m_font.Ascent() / 2, text, m_foregroundPixel);
+    };
+    for (int i = 0; i < static_cast<int>(m_defaults.size()); ++i)
+    {
+        auto& row = m_defaults[i];
+        auto& id = m_selectedHandlers[i];
+        bool dirty = id != row.current;
+        DrawText(x, y + 15 + m_font.Ascent() / 2, row.label, dirty ? m_accentPixel : m_foregroundPixel);
+        Rect box{x + labelWidth, y, width - labelWidth, 30};
+        std::string name = row.handlers.empty() ? "No compatible application" : "Choose application";
+        std::string icon;
+        for (const auto& option : row.handlers)
+            if (option.id == id) { name = option.name; icon = option.icon; }
+        draw(box, name, icon, dirty || i == m_expandedHandler);
+        if (!row.handlers.empty())
+        {
+            int right = box.Right() - 15, mid = box.y + 14;
+            int dy = i == m_expandedHandler ? -4 : 4;
+            XSetForeground(m_display, m_gc, m_mutedPixel);
+            XDrawLine(m_display, m_window, m_gc, right - 4, mid, right, mid + dy);
+            XDrawLine(m_display, m_window, m_gc, right, mid + dy, right + 4, mid);
+            m_appHits.push_back({box, i, -1});
+        }
+        y += 40;
+        if (i != m_expandedHandler) continue;
+        for (int j = 0; j < static_cast<int>(row.handlers.size()); ++j)
+        {
+            auto& option = row.handlers[j];
+            Rect item{x + 12, y, width - 12, 30};
+            draw(item, option.name + "   " + option.id, option.icon, id == option.id);
+            m_appHits.push_back({item, i, j});
+            y += 34;
+        }
+        y += 6;
+    }
+}
+
 void SettingsWindow::Save()
 {
     // A chooser or editor may have saved new rules since this window
@@ -2114,7 +2252,7 @@ void SettingsWindow::Redraw()
 void SettingsWindow::LayoutAndDrawSidebar(
     int& outWidth)
 {
-    int width = std::clamp(m_geometry.width / 5, 140, 220);
+    int width = std::clamp(m_geometry.width / 5, 176, 220);
     outWidth = width;
 
     m_sidebarRect = Rect{0, 0, width, m_geometry.height};
@@ -2125,7 +2263,7 @@ void SettingsWindow::LayoutAndDrawSidebar(
     m_categoryRects.clear();
 
     int y = 12;
-    int rowH = 34;
+    int rowH = std::min(34, (m_geometry.height - 18) / static_cast<int>(m_categories.size()));
 
     for (std::size_t i = 0; i < m_categories.size(); ++i)
     {
@@ -2192,6 +2330,7 @@ void SettingsWindow::LayoutAndDrawContent(
     int width = std::max(100, m_contentRect.width - kRowPaddingX * 2);
     int y = m_contentRect.y - m_scrollOffset + 12;
 
+    if (DefaultsVisible()) DrawDefaults(x, y, width);
     bool searching = !m_searchText.empty();
     std::string lastGroup;
     std::string lastCategory;
@@ -2708,12 +2847,12 @@ void SettingsWindow::LayoutAndDrawBottomBar()
     bx -= buttonW + gap;
     m_resetButtonRect = Rect{bx, by, buttonW, buttonH};
 
-    DrawButton(m_resetButtonRect, "Reset", true, false);
+    DrawButton(m_resetButtonRect, DefaultsVisible() ? "Reload" : "Reset", true, false);
     DrawButton(m_saveButtonRect, "Save", true, true);
 
     std::string status = m_statusMessage;
 
-    if (status.empty() && AnyDirty())
+    if (status.empty() && !DefaultsVisible() && AnyDirty())
         status = "Unsaved changes.";
 
     if (!status.empty())

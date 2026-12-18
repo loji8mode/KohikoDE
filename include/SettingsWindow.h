@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Applications.h"
 #include "ConfigSchema.h"
 #include "ConfigWriter.h"
 #include "Font.h"
@@ -281,6 +282,10 @@ private:
     // a change actually applied. Fields with a validation error are
     // left exactly as typed (and still flagged) rather than being
     // silently dropped or blocking the fields that *did* validate.
+    bool DefaultsVisible() const;
+    void LoadDefaults();
+    void SaveDefaults();
+    void DrawDefaults(int x, int& y, int width);
     void Save();
     void ResetVisibleToDefault();
     void ReloadRunningKohiko() const;
@@ -341,6 +346,11 @@ private:
 
     // --- content -----------------------------------------------------------------
 
+    struct AppHit { Rect rect; int row; int option; };
+    std::vector<Applications::Choice> m_defaults;
+    std::vector<std::string> m_selectedHandlers;
+    std::vector<AppHit> m_appHits;
+    int m_expandedHandler = -1;
     std::vector<Category> m_categories;
     std::vector<Field> m_fields;
     std::vector<RawBlockPanel> m_rawBlocks;
