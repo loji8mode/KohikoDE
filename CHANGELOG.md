@@ -1,5 +1,15 @@
 # KohikoDE Unified changelog
 
+## Version 0.23.4
+
+Release date: 2026-12-19
+
+- Publish launcher results independently from the file scan and refresh open views after app changes.
+- Search localized and original names, desktop IDs and keywords with Unicode folding and stronger exact-match priority.
+- Resolve layered icon themes and physical sizes. Rasterize visible icons off the X11 thread with bounded caching and live invalidation.
+- Reuse a backing pixmap, clip text, preserve icon aspect and restore only the blinking caret. Keep navigation within visible rows.
+- Exercise one-time and remembered file choices through the existing Open With interface.
+
 ## Version 0.23.3
 
 Release date: 2026-12-18

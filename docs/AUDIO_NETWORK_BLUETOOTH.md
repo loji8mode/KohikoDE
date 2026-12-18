@@ -720,11 +720,8 @@ layer underneath them are exactly as they were.
    Imlib2 SVG-loading risk, actually fixed this time](#the-imlib2-svg-loading-risk-actually-fixed-this-time):
    `.svg`/`.svgz` icons no longer go through Imlib2 at all, so the
    question of whether that specific crash reproduces on Arch's own
-   `imlib2` package is now moot for this path. It is **not** moot for
-   `Launcher.cpp`'s own, separate Imlib2 usage for app icons
-   (`DrawIcon()`), which still goes through Imlib2 for SVGs and was
-   deliberately left untouched (unrelated WM functionality, not part
-   of what was reported) - checking that one is still open.
+   `imlib2` package is now moot for this path. Since 0.23.4 the launcher also uses
+   librsvg and Cairo for SVG images. See the [launcher report](STAGE-4.md).
 
 ## Tray mouse contract and slow operations
 

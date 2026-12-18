@@ -1137,41 +1137,11 @@ slot. A dialog remains accessible over its expanded parent.
 
 ## The launcher (Super+D)
 
-`Super+D` opens a small centered input box - about a twelfth of the
-screen's area, wide rather than square, so it reads as "a line to type
-into" rather than a dialog. It opens with the cursor already in the field;
-type a command, press `Enter`, and it runs (via the same `/bin/sh -c`
-mechanism as `exec.*=` entries) and the box closes itself. `Escape` cancels
-without running anything, and clicking anywhere outside the box also
-dismisses it.
+Press `Super+D` to focus the search field on the current monitor. Type an application name, keyword, generic name, executable or desktop ID. Both the original name and the translation for your locale work. Use the arrow keys or Page Up and Page Down to select a result. The mouse wheel scrolls the list. Click a row to select it. Enter opens the selection. Ctrl+U clears the query. Escape or a click outside closes the launcher.
 
-This replaced the earlier default of shelling out to `dmenu_run` - it's
-Kohiko's own window, drawn the same plain-Xlib way as the bar, with no
-external launcher binary required. If you'd rather use dmenu, rofi, or
-similar instead, the general `exec.<name>=` + `bind=... exec <name>`
-mechanism is still there for it; see the commented-out example in
-`config/default.conf`.
+With no local result, the existing configured web fallback can offer a search. When no row is selected and the application index is ready, a literal command can run through your shell. Only type commands you trust. Desktop launches use an application ID. The launcher keeps ordinary keyboard focus while global shortcuts remain available.
 
-It also stays raised above everything else for as long as it's open -
-including a program that opens *while* it's up. The launcher deliberately
-never uses an `XGrabKeyboard` (see its own header comment for why), so it
-depends entirely on actually holding X input focus, on top, to be usable
-at all; Kohiko re-raises it after every single window-stacking change for
-exactly that reason, the same way `Super+N`'s notepad below does.
-
-The application list (from `/usr/share/applications/*.desktop`,
-`~/.local/share/applications/*.desktop`, and anywhere else
-`$XDG_DATA_DIRS` points) and the file index (from `$HOME`) are both
-cached in memory rather than re-scanned on every `Super+D` - walking
-your entire home directory on every keystroke would make the launcher
-feel slow. The application list watches those directories automatically
-(via `inotify(7)`, no polling) and refreshes itself the moment a
-`.desktop` file is installed, edited, or removed - install something new
-and it just shows up, no restart or manual action needed. The file index
-doesn't watch `$HOME` the same way (that would mean a watch per
-subdirectory, for comparatively little benefit); `Super+Shift+D` or
-`kohikoctl reloadlauncher` refreshes both immediately, live, if you ever
-need to force it.
+Application metadata loads in the background before the home-file scan finishes. An open view picks up application installs, changes and removals. Icons follow the GTK 3 theme and the size of your configured font. A four-square placeholder appears for unavailable images. Use `Super+Shift+D` or `kohikoctl reloadlauncher` to refresh both indexes and invalidate cached icons. Home file changes require a manual refresh or a new session.
 
 ### Opening links and files
 

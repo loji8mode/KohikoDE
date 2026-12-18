@@ -733,7 +733,7 @@ systems:
   shipped) - **a "no-op" that the *caller* must have its own fallback
   for, not `UiIconCache` itself** (0.20.8): a system with no icon
   theme configured falls back to the bare `hicolor` theme (see
-  `IconResolver::DetectSystemThemeName()`), which typically ships no
+  `IconResolver::Initialize()`), which typically ships no
   actual status/panel icons, and `UiIconCache::Get()` returning false
   in that case is normal, not a bug to fix there - see
   `TrayIconClient::DrawText()` and each of the three tray tools' own
@@ -744,11 +744,10 @@ systems:
   *not* through Imlib2's own bundled SVG loader, after real testing
   found that bridge unreliable under repeated use - see
   `docs/AUDIO_NETWORK_BLUETOOTH.md`'s "Icon loading" and "Real
-  regressions fixed (0.20.2)" sections for the full investigation
-  before assuming any SVG-sourced icon load is side-effect-free
-  through any *other* Imlib2 call site this project has (namely
-  `Launcher.cpp`'s own, separate, not-yet-migrated one - see its
-  `DrawIcon()`); text goes through `Font` (Xft/fontconfig, with the
+  regressions fixed (0.20.2)" sections for the full investigation.
+  The 0.23.4 launcher also renders SVG through librsvg and Cairo. Its
+  asynchronous icon path is described in the [launcher report](STAGE-4.md).
+  UI text goes through `Font` (Xft/fontconfig, with the
   same per-character fallback the WM's own `Bar` uses).
 
 Resizing recreates the backing pixmap at the new size

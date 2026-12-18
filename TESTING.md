@@ -1,8 +1,8 @@
-# Validation record · 0.23.3 · 2026-12-18
+# Validation record · 0.23.4 · 2026-12-19
 
 ## Reproduce
 
-Use Arch Linux with the full dependencies listed in README.md, plus Xvfb, xvfb-run, xauth, XTEST, xdotool, xprop, xwininfo, Python with python-xlib, D-Bus and GObject bindings, dbus-daemon, dbus-run-session, shared-mime-info, xdg-utils, PipeWire, pipewire-pulse, WirePlumber and pactl. Run from the source root. Use a disposable test account, no live display and isolated profile directories. Keep the suites serial since several tests assign their own Xvfb display numbers and temporary paths.
+Use Arch Linux with the full dependencies listed in README.md, plus Xvfb, xvfb-run, xauth, XTEST, xdotool, xprop, xwininfo, Python with python-xlib and Pillow, D-Bus and GObject bindings, dbus-daemon, dbus-run-session, shared-mime-info, xdg-utils, PipeWire, pipewire-pulse, WirePlumber and pactl. Run from the source root. Use a disposable test account, no live display and isolated profile directories. Keep the suites serial since several tests assign their own Xvfb display numbers and temporary paths.
 
 ```sh
 make -j3 all
@@ -20,11 +20,32 @@ cmake --build build-cmake -j3
     export DBUS_SESSION_BUS_ADDRESS="unix:path=$sandbox/no-bus"
     mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR"
     make -j3 test
-    xvfb-run -a -n 880 ctest --test-dir build-cmake --output-on-failure --timeout 120
+    xvfb-run -a ctest --test-dir build-cmake --output-on-failure --timeout 120
 )
 ```
 
 The Make recipe starts individual Xvfb instances for live tests. CTest also uses an outer Xvfb for standalone X clients. For a focused run after Make has built the helpers, use `sh tests/test_mode_switch_live.sh`, `sh tests/test_adaptive_live.sh`, `sh tests/test_window_rules_live.sh`, `sh tests/test_native_startup_live.sh` or `make clipboard-test` in the same isolated environment. Inspect logs for skips even on success. Never point a live test at an existing graphical login.
+
+## Stage 4 · 0.23.4
+
+Use the same disposable environment. The launcher frame and benchmark wrappers create their own Xvfb without a compositor. Use the wrappers so input goes only to the test display. Do not run these jobs concurrently with the full suites. Keep GdkPixbuf XPM support available for the legacy fixture.
+
+```sh
+make -j3 build/test_iconresolver build/test_launcherscoring
+./build/test_iconresolver
+./build/test_launcherscoring
+sh tests/test_launcher_frames.sh
+sh tests/test_launcher_live.sh
+sh tests/test_applications.sh
+bash tests/test_install_arch.sh
+sh tests/benchmark_launcher.sh ./kohiko 7 > launcher.jsonl
+```
+
+The benchmark writes one JSON row per WM lifetime. Compare optimized builds from 22676fa and 0.23.4 with the same harness. Alternate versions, leave the machine otherwise idle and keep debug and sanitizer builds out of the comparison. The first frame sample requires real X input focus and a nonuniform result region. A known PNG colour is sampled separately. XTEST events followed by launcher IPC observations measure typing, navigation and wheel response. The WM includes the launcher. Do not add their RSS figures together.
+
+For sanitizer coverage, use the Clang flags below, build the WM, opener, Settings, test_iconresolver, test_launcherscoring and test_appindex. Run those three unit binaries plus the frame, live launcher and application scripts against their sanitizer targets. The frame script takes the WM as its first argument. See the [launcher report](docs/STAGE-4.md) for results, test fixture corrections and physical checks.
+
+Make and all 52 CTest cases passed on 18 December. CTest took 177.75 seconds. The 20 frame checks, 31 launcher checks, 51 integration checks and 25 mock installer cases passed. Clang ASan and UBSan passed the focused Stage 4 targets with leak detection disabled. Xvfb lacked the named connector for one monitor-specific subcase. Release benchmarks and archive verification continued on 19 December.
 
 ## Stage 3 · 0.23.3
 

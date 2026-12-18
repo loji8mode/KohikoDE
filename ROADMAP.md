@@ -18,11 +18,11 @@ Implemented geometry-based floating order, shared focus and input targeting, mod
 
 ## Stage 3 · System integration · 0.23.3
 
-Implemented shared XDG and Flatpak discovery, cache invalidation, MIME and URI dispatch, Default Applications, Open With, X11 session environment propagation and portal backend selection. See the [technical report](docs/STAGE-3.md). Native and sandboxed application checks on a separate real session are still needed.
+Implemented shared XDG and Flatpak discovery, cache invalidation, MIME and URI dispatch, Default Applications, Open With, X11 session environment propagation and portal backend selection. See the [technical report](docs/STAGE-3.md). The user reports that all eight Stage 3 physical checks passed, including Telegram and Discord links in Zen.
 
 ## Stage 4 · Launcher design and rendering
 
-Pending. Review search, keyboard navigation, theme inheritance, scalable and raster icons, accessibility, high-density displays and redraw costs before changing the launcher UI.
+Implemented in 0.23.4. The launcher shares the Stage 3 inventory, uses Unicode search, loads visible icons asynchronously, and buffers X11 drawing. See the [launcher report](docs/STAGE-4.md). Physical GPU, scaling, monitor and real-profile checks remain open.
 
 ## Stage 5 · Application integration follow-up
 

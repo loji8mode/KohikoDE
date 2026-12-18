@@ -1,6 +1,6 @@
 # KohikoDE Unified
 
-**Current version: 0.23.3**
+**Current version: 0.23.4**
 
 KohikoDE is an X11 desktop for Arch Linux with a single BSP window manager and two placement modes. It includes a panel, XEmbed tray, launcher, notepad, lock screen, clipboard keeper and native Settings, Audio, Network and Bluetooth apps.
 
@@ -58,6 +58,12 @@ Each list row gives the key, field, effective choice, confidence and sample coun
 
 The recent model counts the last choice per live window per field. Predictions need at least three agreeing observations and 70% of the recency-weighted evidence. A manual `set` explicitly establishes a preference that can change with subsequent observations. Explicit rules and session placement retain their priority over predictions. See [architecture](ARCHITECTURE.md) for context and limits.
 
+## Launcher
+
+Press **Super+D** and type a name, translated name, keyword, generic name, desktop ID or executable. An exact name outranks a prefix even for a frequently launched alternative. Up and Down select a row. Page Up and Page Down move by the number of visible rows. The mouse wheel scrolls and a click selects. Enter accepts the visible selection. Escape closes the launcher. Ctrl+U clears the query. The web prefixes, command fallback and containing-folder shortcuts are still available.
+
+Application changes update the open view. Use **Super+Shift+D** or `kohikoctl reloadlauncher` to request a fresh home-file scan and reset launcher icon caches. The launcher follows `general.font` for row and icon sizing and reads the GTK 3 icon theme from the XDG configuration directory. A four-square placeholder remains when no usable image exists. See the [Stage 4 report](docs/STAGE-4.md) for measurements and the physical checklist.
+
 ## Default Applications and Open With
 
 Open **Kohiko Settings → Default Applications**. Expand a row to see compatible applications and their desktop IDs. Choose one and click **Save** on this page. **Reload** discards pending handler choices and reads the current associations. A missing handler leaves the row unavailable. Browser schemes, HTML documents and individual media formats are independent. For Zen Browser choose its installed entry for both web schemes. The installer makes no browser selection.
@@ -84,11 +90,11 @@ Use `--` before leading dashes and `./` before a local name resembling a URI. Qu
 
 The installed `kohiko-session` wrapper publishes the X11 environment, includes Flatpak exports and adds a private `xdg-open` bridge to the session PATH when the normal opener is the system utility or missing. Custom PATH openers take precedence. There is no replacement in `/usr/bin`. Applications using an absolute executable path or their own portal bypass this bridge. Start through the wrapper to get the complete environment. The [Stage 3 report](docs/STAGE-3.md) describes the scope, checks, limitations and rollback.
 
-New profiles use `launcher.file_manager=default` for the containing folder of a launcher file result. Existing commands are preserved. To follow the directory handler in an older profile, change that field to `default` and reload. A launcher window opened before an application change picks up the refreshed results on the next query or reopen.
+New profiles use `launcher.file_manager=default` for the containing folder of a launcher file result. Existing commands are preserved. To follow the directory handler in an older profile, change that field to `default` and reload. The external GTK portal's **Open With** window has Cancel and Open. To choose a persistent default use **Default Applications** or the explicit `--remember` command above. An application can still request a chooser through the portal.
 
 ## Build and stage on Arch
 
-Use a C++20 compiler, Make and pkgconf. The core needs libx11, libxft, fontconfig, imlib2, PAM and GLib with gio-unix-2.0. Use shared-mime-info and xdg-utils for desktop integration. Install libxrandr and libxss for output management and idle detection. D-Bus, libpipewire and librsvg enable all six device app and tray targets. The clipboard keeper uses libXfixes when available. Use a working X11 installation, fonts, NetworkManager, BlueZ and PipeWire with a session manager for hardware integration.
+Use a C++20 compiler, Make and pkgconf. The core needs libx11, libxft, fontconfig, imlib2, PAM, GLib with gio-unix-2.0, librsvg with GdkPixbuf and Cairo with cairo-xlib. Use shared-mime-info and xdg-utils for desktop integration. Install libxrandr and libxss for output management and idle detection. D-Bus and libpipewire also enable all six device app and tray targets. The clipboard keeper uses libXfixes when available. Use a working X11 installation, fonts, NetworkManager, BlueZ and PipeWire with a session manager for hardware integration.
 
 ```sh
 make -j3 all
