@@ -283,6 +283,12 @@ def dialogs():
     expect('second axis completes maximize', lambda: geom(owner) == work_area)
     dialog = create('Dialog', 390, 210, parent=owner, hints=[modal])
     expect('modal accessible above max', lambda: ordered(tile, owner, dialog) and focused(dialog))
+    message(tile, '_NET_ACTIVE_WINDOW', 2)
+    # Use a subsequent PropertyNotify as a barrier on the WM connection.
+    dialog.set_wm_name('AfterActivation')
+    d.sync()
+    expect('covered tile activation respects modal of maximized owner',
+           lambda: client(dialog).get('title') == 'AfterActivation' and focused(dialog))
     click(100, 170)
     round_trip()
     expect('modal survives parent click and workspace return', lambda: focused(dialog) and ordered(owner, dialog))

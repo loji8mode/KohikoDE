@@ -167,8 +167,11 @@ ManagedWindow* WindowManager::FocusTarget(ManagedWindow* requested)
                 if (p == requested)
                     return higher;
         }
+        // The first covering client may have a modal descendant above
+        // it. Resolve that owner's focus too. The second pass stops at
+        // this client before it can encounter another covering client.
         if (higher->IsFullscreen() || higher->Maximized())
-            return higher;
+            return FocusTarget(higher);
     }
     return requested;
 }
