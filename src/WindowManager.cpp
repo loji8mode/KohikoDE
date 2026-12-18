@@ -858,7 +858,7 @@ void WindowManager::SyncFocusToPointer()
     ManagedWindow* window = WindowAt(pointer);
 
     if (window && !window->Focused())
-        Focus(window->Id());
+        Focus(window->Id(), false);
 }
 
 void WindowManager::HandleFocusIn(const XFocusChangeEvent& event)
@@ -1539,7 +1539,8 @@ void WindowManager::EndFloatingResize(ManagedWindow* window, const Point& cursor
     m_connection.MoveResizeWindow(window->Id(), rect);
     window->SetGeometry(rect);
     window->SetFloatingGeometry(rect);
-    if (rect.width != m_resizeStartRect.width || rect.height != m_resizeStartRect.height)
+    if ((cursor.x != m_resizeStartCursor.x || cursor.y != m_resizeStartCursor.y) &&
+        (rect.width != m_resizeStartRect.width || rect.height != m_resizeStartRect.height))
     {
         auto size = WindowPreferences::Dimensions(rect);
         m_placement.Observe(*window, {{"size", size}, {"dimensions", size}});

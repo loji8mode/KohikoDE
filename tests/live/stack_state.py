@@ -395,9 +395,59 @@ def learn():
     mode('Rules')
 
 
+def relative_placement():
+    mode('Adaptive')
+    peer = create('Peer')
+    for _ in range(3):
+        w = create('TileChoice')
+        expect('tile opens to right while uncertain', lambda: geom(w)[0] > geom(peer)[0])
+        dispatch('move', 'left')
+        expect('intentional swap to left', lambda: geom(w)[0] < geom(peer)[0])
+        destroy(w)
+    w = create('TileChoice')
+    expect('relative tile preference places in left slot', lambda: geom(w)[0] < geom(peer)[0])
+    pref = client(w)['preferenceKey']
+    expect('single-axis tile evidence', lambda: 'tile-x left' in ipc('preferences', 'list', pref)
+           and 'tile-y' not in ipc('preferences', 'list', pref))
+    destroy(w)
+    destroy(peer)
+    w = create('TileChoice')
+    expect('no peer leaves whole workspace intact', lambda: geom(w) == work_area)
+    destroy(w)
+    for _ in range(3):
+        w = create('Moving')
+        dispatch('movetoworkspace', '3')
+        expect('intentional workspace transfer', lambda: client(w)['workspace'] == 3)
+        destroy(w)
+    w = create('Moving', mapped=False)
+    expect('workspace prediction without floating inference',
+           lambda: client(w)['workspace'] == 3 and not client(w)['floating'])
+    pref = client(w)['preferenceKey']
+    baseline = ipc('preferences', 'list', pref)
+    dispatch('workspace', '3')
+    mode('Rules')
+    mode('Adaptive')
+    expect('reveal and reload do not train', lambda: ipc('preferences', 'list', pref) == baseline)
+    destroy(w)
+    dispatch('workspace', '1')
+    mode('Rules')
+
+
+def close_mid_drag():
+    tile = create('DragBase')
+    w = create('Float', role='drag')
+    drag((960, 540), (910, 530), during=lambda: destroy(w))
+    expect('closing client mid-drag leaves safe focus', lambda: focused(tile))
+    drag((950, 500), (990, 540))
+    destroy(tile)
+    expect('closing during snap-back leaves WM responsive', lambda: ipc('activewindow') == 'null')
+
+
 if len(sys.argv) > 3:
     restarted()
     learn()
+    relative_placement()
+    close_mid_drag()
     print(checks, 'post-restart checks passed')
     sys.exit(0)
 

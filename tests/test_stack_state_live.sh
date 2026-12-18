@@ -1,9 +1,10 @@
 #!/bin/sh
 set -eu
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 KOHIKO_BIN=${1:-$ROOT/kohiko}
 KOHIKOCTL=${2:-$ROOT/kohikoctl}
-TEST_CLIENT=$KOHIKO_BIN
+export TEST_CLIENT="$KOHIKO_BIN"
+# shellcheck source=tests/live/common.sh
 . "$ROOT/tests/live/common.sh"
 live_require Xvfb python3
 python3 -c 'from Xlib.ext import xtest' || { echo 'SKIP: python-xlib unavailable'; exit 0; }
