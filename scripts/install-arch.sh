@@ -93,7 +93,7 @@ for tool in g++ make pkg-config nproc sudo; do
     command -v "$tool" >/dev/null || dependency_error "missing command: $tool"
 done
 pkg-config --print-errors --exists x11 imlib2 xft fontconfig xrandr xscrnsaver \
-    gio-unix-2.0 dbus-1 libpipewire-0.3 librsvg-2.0 ||
+    gio-unix-2.0 dbus-1 libpipewire-0.3 librsvg-2.0 cairo-xlib ||
     dependency_error "pkg-config cannot find the build modules listed above."
 
 if ! command -v flameshot >/dev/null; then

@@ -130,6 +130,7 @@ void EventLoop::Run()
 
         int ipcFd = m_windowManager.Ipc().ListenFd();
         int inhibitFd = m_windowManager.SleepInhibitor().Fd();
+        int launcherFd = m_windowManager.LauncherView().ReadyFd();
         int appDirFd = m_windowManager.AppWatcher().Fd();
         int lockBridgeFd = m_windowManager.LockBridge().Fd();
         int wallpaperFd = m_windowManager.Wallpaper().Fd();
@@ -154,6 +155,12 @@ void EventLoop::Run()
 
             if (inhibitFd > maxFd)
                 maxFd = inhibitFd;
+        }
+
+        if (launcherFd >= 0 && launcherFd < FD_SETSIZE)
+        {
+            FD_SET(launcherFd, &readSet);
+            if (launcherFd > maxFd) maxFd = launcherFd;
         }
 
         if (appDirFd >= 0)
@@ -247,6 +254,9 @@ void EventLoop::Run()
 
         if (inhibitFd >= 0 && FD_ISSET(inhibitFd, &readSet))
             m_windowManager.SleepInhibitor().Dispatch();
+
+        if (launcherFd >= 0 && launcherFd < FD_SETSIZE && FD_ISSET(launcherFd, &readSet))
+            m_windowManager.LauncherView().OnReady();
 
         if (appDirFd >= 0 && FD_ISSET(appDirFd, &readSet))
             m_windowManager.HandleAppDirChanged();

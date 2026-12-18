@@ -141,7 +141,7 @@ $(info Skipping kohiko-audio/kohiko-network/kohiko-bluetooth and their tray widg
 endif
 
 kohiko: $(OBJ)
-	$(CXX) $(CXXFLAGS) $(OBJ) -o $@ $(LIBS)
+	$(CXX) $(CXXFLAGS) $(OBJ) -o $@ $(LIBS) $(RSVG_LIBS) $(shell pkg-config --libs cairo-xlib)
 
 build/%.o: src/%.cpp | build
 	$(CXX) $(CXXFLAGS) $(DEPFLAGS) $(INCLUDES) -c $< -o $@
@@ -297,6 +297,7 @@ test: all build/test_appindex build/test_placementhabits build/test_clipboard_li
 	sh tests/test_zen_chooser_dialog_live.sh
 	bash tests/test_install_arch.sh
 	sh tests/test_applications.sh
+	sh tests/test_launcher_frames.sh
 	sh tests/test_version_consistency.sh
 	sh tests/test_launcher_live.sh
 	sh tests/test_taskbar_click_live.sh

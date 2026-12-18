@@ -40,6 +40,11 @@ void EventDispatcher::Dispatch(
             m_windowManager.HandleMapRequest(event.xmaprequest);
             break;
 
+        case ConfigureNotify:
+            if (event.xconfigure.window == m_windowManager.LauncherWindowId())
+                m_windowManager.LauncherView().Resize(event.xconfigure.width, event.xconfigure.height);
+            break;
+
         case ConfigureRequest:
             m_windowManager.HandleConfigureRequest(event.xconfigurerequest);
             break;

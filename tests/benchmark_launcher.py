@@ -44,6 +44,10 @@ def run(wm, root):
     config.write_text('workspace.count=4\nauto_start_programs=\nbind=SUPER+D launcher_toggle\nlauncher.internet_search=false\n')
     icons=path('icons')
     apps=path('data/applications')
+    # Mask only in the disposable higher-priority profile. PrepareDesktop
+    # also appends the system Flatpak export prefix on hosts that have it.
+    for entry in Path('/var/lib/flatpak/exports/share/applications').glob('*.desktop'):
+        (apps/entry.name).write_text('[Desktop Entry]\nHidden=true\n')
     for i in range(48):
         Image.new('RGB',(96,96),(240,40,70)).save(icons/f'{i}.png')
     for i in range(500):
@@ -84,7 +88,7 @@ def run(wm, root):
             time.sleep(.25)
             before=rss()
             first=measure()
-            assert ipc()['matches']>=500,ipc()
+            assert ipc()['matches']==500,ipc()
             close()
             warm=[]
             for _ in range(12):
@@ -138,6 +142,7 @@ def run(wm, root):
             if p.poll() is None:
                 p.terminate()
                 p.wait(5)
-for _ in range(int(sys.argv[2])):
-    with tempfile.TemporaryDirectory() as tmp:
-        print(json.dumps(run(sys.argv[1],Path(tmp))),flush=True)
+if __name__ == "__main__":
+    for _ in range(int(sys.argv[2])):
+        with tempfile.TemporaryDirectory() as tmp:
+            print(json.dumps(run(sys.argv[1],Path(tmp))),flush=True)

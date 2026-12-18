@@ -93,6 +93,7 @@ int main()
     {
         auto app = MakeApp("Калькулятор");
         app.originalName = "Calculator";
+        app.comment = "Customize appearance and fonts";
         app.desktopId = "org.Example.Math";
         app.keywords = {"Straße", "Café"};
         std::vector<IndexedApp> items{app};
@@ -102,6 +103,8 @@ int main()
         };
         Check(matches("кАЛЬКУЛЯТОР"), "localized mixed-case Cyrillic");
         Check(matches("calculator"), "original name retained alongside translation");
+        Check(matches("org.Example.Math.desktop"), "full desktop file ID");
+        Check(!matches("zen"), "ignore scattered letters in long comments");
         Check(matches("EXAMPLE.math"), "desktop identifier");
         Check(matches("STRASSE"), "Unicode case-fold expansion");
         Check(matches("Cafe\u0301"), "canonical accents");

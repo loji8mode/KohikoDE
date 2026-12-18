@@ -398,6 +398,14 @@ constexpr float kCommentWeight = 0.22f;
 constexpr int kSecondaryFieldBonus = 18;
 constexpr int kMaxSecondaryBonus = 70;
 
+// Descriptions and categories can be paragraphs long. Scattered letters
+// in this metadata obscure real name matches, especially for short queries.
+int Metadata(const std::string& query, const std::string& field)
+{
+    if (field.find(query) == std::string::npos) return kNoMatch;
+    return BestFieldMatch(query, field);
+}
+
 int BestOf(
     const std::string& queryLower,
     const std::vector<std::string>& fieldsLower)
@@ -406,7 +414,7 @@ int BestOf(
 
     for (const auto& field : fieldsLower)
     {
-        int candidate = BestFieldMatch(queryLower, field);
+        int candidate = Metadata(queryLower, field);
 
         if (candidate > best)
             best = candidate;
@@ -448,8 +456,12 @@ int ScoreApp(
     int nameScore = BestFieldMatch(queryLower, app.nameLower);
     nameScore = std::max(nameScore, BestFieldMatch(queryLower, app.originalLower));
     // Keep ranking bands disjoint even with maximum history and popularity.
-    if (nameScore >= 820)
-        return (nameScore == 1000 ? 4000 : 2500) + nameScore + bonusTotal - lengthPenalty;
+    if (nameScore == 1000) return 5000 + bonusTotal - lengthPenalty;
+    if (queryLower == app.idLower || (queryLower.ends_with(".desktop") &&
+        !app.idLower.empty() && queryLower.size() == app.idLower.size() + 8 && queryLower.starts_with(app.idLower)))
+        return 4100 + bonusTotal;
+
+    if (nameScore >= 820) return 2500 + nameScore + bonusTotal - lengthPenalty;
     nameScore = std::max(nameScore, AcronymMatch(queryLower, app.nameHumpInitials));
     nameScore = std::max(nameScore, CamelCaseMatch(queryLower, app.nameHumpInitials));
 
@@ -463,13 +475,13 @@ int ScoreApp(
     {
         WeightedField{nameScore, kNameWeight},
         WeightedField{SubstringMatch(queryLower, app.idLower), 0.70f},
-        WeightedField{BestFieldMatch(queryLower, app.genericNameLower), kGenericNameWeight},
+        WeightedField{Metadata(queryLower, app.genericNameLower), kGenericNameWeight},
         WeightedField{BestOf(queryLower, app.keywordsLower), kKeywordWeight},
-        WeightedField{BestFieldMatch(queryLower, app.execLower), kExecWeight},
+        WeightedField{Metadata(queryLower, app.execLower), kExecWeight},
         WeightedField{BestOf(queryLower, app.categoriesLower), kCategoryWeight},
     };
 
-    int commentScore = BestFieldMatch(queryLower, app.commentLower);
+    int commentScore = Metadata(queryLower, app.commentLower);
 
     int bestWeighted = kNoMatch;
     int matchedFieldCount = 0;
@@ -500,7 +512,7 @@ int ScoreApp(
         kMaxSecondaryBonus,
         (matchedFieldCount - 1) * kSecondaryFieldBonus);
 
-    return bestWeighted + secondaryBonus + bonusTotal - lengthPenalty;
+    return std::max(0, bestWeighted + secondaryBonus + bonusTotal - lengthPenalty);
 }
 
 }

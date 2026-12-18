@@ -99,6 +99,7 @@ public:
     // this method instead of something EventLoop calls directly on
     // the watcher object itself.
     AppDirWatcher& AppWatcher();
+    Launcher& LauncherView() { return m_launcher; }
 
     // Called by EventLoop once AppWatcher().Fd() is readable - drains
     // the pending events and, if anything actually changed, re-scans

@@ -57,7 +57,7 @@ pkg_check_modules(PipeWire IMPORTED_TARGET libpipewire-0.3)
 # exists instead of going through Imlib2's own SVG loader), used by
 # UiIconCache.cpp and so, like DBus/PipeWire above, folded into the
 # same KOHIKO_DESKTOP_APPS_AVAILABLE check below.
-pkg_check_modules(Rsvg IMPORTED_TARGET librsvg-2.0)
+pkg_check_modules(Rsvg REQUIRED IMPORTED_TARGET librsvg-2.0 cairo-xlib)
 
 # --- kohiko: the window manager ------------------------------------------------
 
@@ -107,7 +107,7 @@ list(REMOVE_ITEM KOHIKO_SOURCES
 
 add_executable(kohiko ${KOHIKO_SOURCES})
 target_include_directories(kohiko PRIVATE ${CMAKE_SOURCE_DIR}/include ${X11_INCLUDE_DIR})
-target_link_libraries(kohiko PRIVATE PkgConfig::Gio ${X11_LIBRARIES} PkgConfig::Xft PkgConfig::Imlib2 ${PAM_LIBRARY})
+target_link_libraries(kohiko PRIVATE PkgConfig::Rsvg PkgConfig::Gio ${X11_LIBRARIES} PkgConfig::Xft PkgConfig::Imlib2 ${PAM_LIBRARY})
 target_compile_options(kohiko PRIVATE -Wall -Wextra)
 
 # Multi-monitor geometry via XRandr, enabled only if it's actually
@@ -846,6 +846,7 @@ add_test(
 # tests/test_zen_chooser_dialog_live.sh (the real dialog driven with real
 # key events) needs the x11_input helper, which only the Makefile builds
 # (build/x11_input); run it through `make test`.
+add_test(NAME LauncherFrames COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_launcher_frames.sh $<TARGET_FILE:kohiko>)
 add_test(NAME ApplicationsLive COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_applications.sh
     $<TARGET_FILE:kohiko-open> $<TARGET_FILE:kohiko-settings>)
 add_test(

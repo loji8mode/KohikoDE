@@ -5,6 +5,7 @@
 #include "AppIndex.h"
 #include "Font.h"
 #include "HistoryStore.h"
+#include "LauncherIcons.h"
 #include "Types.h"
 
 #include <X11/Xlib.h>
@@ -59,31 +60,8 @@ struct LaunchRequest
     bool IsEmpty() const { return kind == Kind::Nothing; }
 };
 
-// Kohiko's native Super+D launcher, replacing the old
-// `exec.launcher=dmenu_run` default: a small centered input box that
-// "instantly opens, cursor already in the input field, type, Enter,
-// program starts, launcher closes" - no results list, no external
-// process, no toolkit. Rendered the same way as Bar: plain Xlib
-// shapes plus Xft text (see Font.h), for the same "own bar, no
-// toolkit" reason.
-//
-// Deliberately never uses an active keyboard grab (XGrabKeyboard) -
-// WindowManager just gives it ordinary X input focus and, while it's
-// open, routes every KeyPress to it directly (see
-// WindowManager::HandleModalKeyPress). That keeps this feature from
-// ever being the reason Kohiko's global hotkeys stop responding - the
-// exact failure mode the Super+Q hardening in WindowManager::Manage()
-// guards against.
-//
-// Search architecture: the actual application list lives in
-// AppIndex.h/LauncherScoring.h (parsing, deduplication, icon
-// resolution, ranking - all pure, X11-free code, independently
-// testable - see tests/test_launcherscoring.cpp). Launcher itself is
-// just the X11 front end: it owns the in-memory index, rebuilds it on
-// a background thread so opening/typing never blocks on the
-// filesystem, and turns each keystroke's ranked results into rows on
-// screen.
-
+// Native Super+D launcher. The WM owns focus and all X resources.
+// Worker threads publish metadata and immutable icon rasters via eventfd.
 struct FileEntry
 {
     std::string name;
@@ -159,6 +137,15 @@ public:
     );
 
     void HandleExpose();
+    void Resize(int width, int height);
+    int ReadyFd() const { return m_icons.Fd(); }
+    void OnReady();
+    int VisibleRows() const;
+    unsigned Decodes() const { return m_icons.Decodes(); }
+    std::string SelectedLabel() const
+    {
+        return m_selectedIndex < m_matches.size() ? m_matches[m_selectedIndex].label : "";
+    }
     void HandleButtonPress(const XButtonEvent& event);
     // Called on Kohiko's ~1s idle heartbeat while open, to blink the
     // caret - cheap enough not to need a dedicated timer.
@@ -184,7 +171,12 @@ private:
         const Rect& monitorGeometry
     ) const;
 
-    void Redraw();
+    void Redraw(bool present = true);
+    void Present();
+    void KeepVisible();
+    int IconSize() const;
+    int RowHeight() const;
+    int Header() const;
     void UpdateMatches();
 
     // Appends a "Search <engine> for '<query>'" row to m_matches when
@@ -219,26 +211,6 @@ private:
         bool includeFiles
     );
 
-    // Returns the icon scaled to a 20x20 Pixmap and, via maskOut, the
-    // 1-bit shape mask that goes with it (see the .cpp for why both
-    // are needed to avoid a black box around every icon). Low-level -
-    // always decodes/rasterizes; callers want ResolveIconPixmap()
-    // below instead, which caches this by path.
-    Pixmap LoadIcon(
-        const std::string& path,
-        Pixmap& maskOut);
-
-    // LoadIcon(), but only once per distinct `iconPath` - every
-    // subsequent call (whether for the same application redrawn again,
-    // or a different application that happens to share an icon)
-    // reuses the cached Pixmap/mask instead of re-decoding the file.
-    // Empty `iconPath` (e.g. an Internet-search row, or an app whose
-    // icon genuinely couldn't be resolved) returns {0, 0} - Redraw()
-    // just skips drawing an icon for that row.
-    Pixmap ResolveIconPixmap(
-        const std::string& iconPath,
-        Pixmap& maskOut);
-
 private:
 
     XConnection& m_connection;
@@ -247,6 +219,13 @@ private:
     GC m_gc = nullptr;
     Font m_font;
     XftDraw* m_xftDraw = nullptr;
+    Pixmap m_frame = 0;
+    int m_frameWidth = 0, m_frameHeight = 0;
+    int m_caretX = 0;
+    LauncherIcons m_icons;
+    bool m_indexChanged = false;
+    std::atomic<bool> m_appsReady{false};
+    std::atomic<bool> m_stopping{false};
 
     XIM m_xim = nullptr;
     XIC m_xic = nullptr;
@@ -261,7 +240,6 @@ private:
     unsigned long m_backgroundPixel = 0;
     unsigned long m_foregroundPixel = 0;
     unsigned long m_borderPixel = 0;
-    unsigned long m_placeholderPixel = 0;
 
     // --- search index - written only by m_buildThread, read only from
     // inside UpdateMatches() while holding m_indexMutex. Nothing else
@@ -272,9 +250,6 @@ private:
     std::mutex m_indexMutex;
     std::vector<IndexedApp> m_index;
     std::vector<FileEntry> m_files;
-    std::string m_folderIconPath; // resolved once per rebuild, for FileEntry rows
-    std::string m_fileIconPath;
-
     std::thread m_buildThread;
     bool m_building = false;
     bool m_pendingBuild = false;
@@ -284,14 +259,6 @@ private:
     bool m_indexRequested = false; // Configure() only kicks off the first background build once
 
     HistoryStore m_history;
-
-    // Resolved Pixmap/mask for a given icon path, shared by
-    // application, folder and generic-file icons alike - most systems
-    // have far fewer distinct icon files than distinct applications
-    // (many apps fall back to the same generic icon), so keying by
-    // path here also naturally deduplicates that decoding work.
-    std::unordered_map<std::string, Pixmap> m_iconCache;
-    std::unordered_map<std::string, Pixmap> m_iconMaskCache;
 
     enum class MatchType
     {
@@ -312,7 +279,7 @@ private:
         std::string command;     // Application/Internet - what SelectedCommand() returns
         std::string path;        // File - what SelectedPath() returns
         std::string desktopId;   // Application - what gets passed to HistoryStore::RecordLaunch()
-        std::string iconPath;    // resolved icon path, or "" for no icon
+        std::string icon;        // raw desktop name or absolute path
         bool isDirectory = false;
         int score = 0;
         bool priority = false;   // Internet only - a recognized smart prefix always sorts first
@@ -332,7 +299,6 @@ private:
     bool m_showHiddenApps = false;
     bool m_strictFiltering = true;
 
-    int VisibleRows() const;
 };
 
 }
