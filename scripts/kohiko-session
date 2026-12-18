@@ -41,6 +41,39 @@ set -u
 
 KOHIKO_BIN="${KOHIKO_BIN:-kohiko}"
 
+# Set up the desktop once, before any WM restart or autostart. Preserve
+# supplied desktop names, data search order and custom xdg-open shims.
+export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-Kohiko}"
+export XDG_SESSION_DESKTOP="${XDG_SESSION_DESKTOP:-Kohiko}"
+export XDG_SESSION_TYPE="${XDG_SESSION_TYPE:-x11}"
+export DESKTOP_SESSION="${DESKTOP_SESSION:-kohiko}"
+export XDG_DATA_DIRS="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+for data in "${XDG_DATA_HOME:-$HOME/.local/share}/flatpak/exports/share" /var/lib/flatpak/exports/share; do
+    case ":$XDG_DATA_DIRS:" in
+        *":$data:"*|*":$data/:"*) ;;
+        *) XDG_DATA_DIRS="$XDG_DATA_DIRS:$data" ;;
+    esac
+done
+session_dir=$(CDPATH='' cd -P -- "$(dirname -- "$0")" && pwd)
+bridge="$session_dir/../libexec/kohiko"
+case "$(command -v xdg-open || :)" in
+    /usr/bin/xdg-open|/bin/xdg-open|'')
+        if [ -x "$bridge/xdg-open" ] && [ -x "$session_dir/kohiko-open" ]; then
+            export PATH="$bridge:$PATH"
+        fi ;;
+esac
+
+# Import just the session variables. Never pass arbitrary environment
+# contents to the user's activation bus or start background services.
+if [ -n "${DISPLAY:-}" ] && { [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || [ -S "${XDG_RUNTIME_DIR:-}/bus" ]; }; then
+    if command -v dbus-update-activation-environment >/dev/null 2>&1; then
+        dbus-update-activation-environment --systemd DISPLAY XAUTHORITY PATH \
+            XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE DESKTOP_SESSION \
+            XDG_DATA_HOME XDG_DATA_DIRS XDG_CONFIG_HOME XDG_CONFIG_DIRS XDG_CACHE_HOME XDG_STATE_HOME \
+            || echo "kohiko-session: could not publish desktop environment to activation services" >&2
+    fi
+fi
+
 # At most this many restarts within a single burst before giving up
 # and letting the session fail - see IsWithinBurstLimit() below for
 # exactly what resets a "burst".

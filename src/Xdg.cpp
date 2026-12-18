@@ -1,6 +1,7 @@
 #include "Xdg.h"
 
 #include <cstdlib>
+#include <algorithm>
 #include <system_error>
 
 namespace Kohiko::Xdg
@@ -65,9 +66,35 @@ std::vector<fs::path> DataDirs()
     if (raw.empty())
         raw = "/usr/local/share/:/usr/share/";
 
-    return SplitPathList(raw);
+    auto paths = SplitPathList(raw);
+    std::vector<fs::path> result;
+    for (auto path : paths)
+    {
+        if (!path.is_absolute()) continue;
+        path = path.lexically_normal();
+        if (path.filename().empty() && path != "/") path = path.parent_path();
+        if (std::find(result.begin(), result.end(), path) == result.end()) result.push_back(path);
+    }
+    return result;
 }
 
+}
+
+// Run before GLib caches its data directories or any workers start.
+// The session wrapper exports the same defaults to third-party clients.
+void PrepareDesktop()
+{
+    if (EnvOrEmpty("XDG_CURRENT_DESKTOP").empty()) setenv("XDG_CURRENT_DESKTOP", "Kohiko", 1);
+    auto paths = DataDirs();
+    fs::path user = EnvOrEmpty("XDG_DATA_HOME");
+    if (!user.is_absolute()) user = Home() / ".local/share";
+    for (auto path : {user / "flatpak/exports/share", fs::path("/var/lib/flatpak/exports/share")})
+        if (path.is_absolute() && std::find(paths.begin(), paths.end(), path) == paths.end())
+            paths.push_back(path);
+    std::string dirs;
+    for (auto& path : paths)
+        dirs += (dirs.empty() ? "" : ":") + path.string();
+    setenv("XDG_DATA_DIRS", dirs.c_str(), 1);
 }
 
 std::filesystem::path Home()

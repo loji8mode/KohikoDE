@@ -14,6 +14,7 @@ namespace Kohiko::Xdg
 
 // $HOME, or "" if genuinely unset (callers should treat that as "no
 // per-user paths are available" rather than guessing one).
+void PrepareDesktop();
 std::filesystem::path Home();
 
 // $XDG_CACHE_HOME/kohiko, falling back to ~/.cache/kohiko. Created
