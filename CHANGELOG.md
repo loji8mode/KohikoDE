@@ -1,5 +1,12 @@
 # KohikoDE Unified changelog
 
+## Version 0.23.1
+
+Release date: 2026-12-18
+
+- Removed package transactions from the Arch installer after a server-only Xorg upgrade disrupted graphical input. Dependencies are provisioned separately. Run `scripts/install-arch.sh --check` for a read-only report.
+- Added local dependency, Xorg and build checks before installation, plus mocked installer tests in Make and CTest. See [the incident report](docs/INSTALLATION-INCIDENT.md).
+
 ## Version 0.23.0
 
 Release date: 2026-12-18

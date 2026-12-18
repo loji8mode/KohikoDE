@@ -1,6 +1,6 @@
 # KohikoDE Unified
 
-**Current version: 0.23.0**
+**Current version: 0.23.1**
 
 KohikoDE is an X11 desktop for Arch Linux with a single BSP window manager and two placement modes. It includes a panel, XEmbed tray, launcher, notepad, lock screen, clipboard keeper and native Settings, Audio, Network and Bluetooth apps.
 
@@ -38,9 +38,30 @@ A complete build includes 11 binaries plus the session script. Check the staged 
 
 ## Install and start
 
+**Do not run the 0.23.0 Arch installer.** It could upgrade Xorg in isolation. See the [input failure investigation](docs/INSTALLATION-INCIDENT.md). A working desktop needs no reinstall for this correction.
+
+### Arch preflight
+
+Run `scripts/install-arch.sh --check` as a normal user. It only queries local dependencies. It does not build, request elevation, refresh repositories or change packages, profiles or services. If a check fails, review the reported packages separately during planned full-system Arch maintenance. Avoid partial upgrades. Confirm keyboard and pointer operation on a test system before deploying.
+
+The helper checks for a full desktop build and a standard Arch Xorg/libinput session. It needs the following installed packages plus sudo and nproc.
+
+```text
+gcc make pkgconf libx11 imlib2 libxft fontconfig pam libxrandr libxss
+dbus libpipewire pipewire librsvg ttf-dejavu
+xorg-server xorg-server-common xf86-input-libinput libinput
+```
+
+Flameshot is optional for the default screenshot shortcut. The optional Bluetooth user setup needs bluez, bluez-tools, bt-agent and systemctl. For a smaller build or a different input stack, review the build targets separately. The standalone Make and CMake targets do not run the Arch checks.
+
+### Deployment
+
 Stage first. The install uses the existing Kohiko names and paths, including absolute XDG autostart, X session, pixmap and service paths. A different CMake prefix alone cannot isolate them. Use a disposable Arch system or a separate test installation. Keep the prior build, a copy of every existing file the stage would replace, and a copy of the config and data directories. Record which staged paths were previously absent. Use your package manager for package-owned files.
 
-On that target, from the verified build, run `sudo make install`. For a fresh user, seed the config once as that user.
+On that target choose one installation method.
+
+- **Arch helper** — Run `scripts/install-arch.sh` as the login user. It repeats the local checks, builds and runs `sudo make install`. It creates missing config and `~/.xinitrc` files. With the Bluetooth prerequisites present, it attempts to enable the user pairing service and suppress the competing Blueman autostart for that user. The helper never installs dependencies.
+- **Manual** — Run `sudo make install` from the verified build. For a fresh user, seed the config once as that user with the commands below.
 
 ```sh
 mkdir -p "$HOME/.config/kohiko"

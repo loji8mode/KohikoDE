@@ -6,6 +6,10 @@ This sequence is a proposed order for the work after unification. Keep each chan
 
 Implemented in 0.23.0. See TESTING.md for the Xvfb checks, real-session gates and retained limitations. Keep one mode selector and one desktop. The first hardware validation should use a separate test login, matching data backups and a rollback plan.
 
+### Installation correction · 0.23.1
+
+The [Xorg incident](docs/INSTALLATION-INCIDENT.md) led to a local-only Arch dependency check and mocked transaction tests. Keep package provisioning outside KohikoDE. Verify physical keyboard and mouse at graphical login on a separate test target before rollout.
+
 ## Stage 2 · Floating stacking and transients
 
 Start with `tests/test_floating_stacking_live.sh`, `WindowManager::Arrange`, `NoteRaised`, `RestackTileBelowFloating`, focus and workspace transitions. Record the actual X stack before hiding a workspace, on return, after drag cancellation and after a mode switch. Reproduce a small overlapping utility disappearing behind a larger float. Specify where explicit focus, parent and child relations, fullscreen, scratchpad and modal overlays take priority. Exercise multiple workspaces per output, separate outputs and hotplug. Preserve intentional user raises. Test pixels in the overlap alongside XQueryTree and focus checks.

@@ -431,15 +431,16 @@ clean and blueman-applet was the actual remaining source.
 two contexts each one actually belongs to (see `scripts/install-arch.sh`'s
 own comments for the full reasoning) -
 
-- *System-wide, needs root* (`sudo pacman -S bluez bluez-tools`, then
-  `sudo make install`/`cmake --install`): the two packages, and
-  `systemd/kohiko-bt-agent.service` installed to
+- *System-wide* — Provision `bluez` and `bluez-tools` separately.
+  The Make and CMake install targets put the unit definition
+  `systemd/kohiko-bt-agent.service` in
   `/usr/lib/systemd/user/kohiko-bt-agent.service` - the same
   well-known location third-party packages like Blueman ship their
   own user units in. Installing the unit *definition* here does not
   enable it for anyone - that's the next step, and it deliberately
   isn't done here.
-- *Per-user, no root* (`scripts/install-arch.sh`, run as the actual
+- *Per-user, no root* — Only when the Bluetooth packages, bt-agent and
+  systemctl are available (`scripts/install-arch.sh`, run as the actual
   logged-in user - never from a root-context package hook, which
   `systemctl --user` cannot reliably target since it belongs to a
   specific user's own systemd session): `systemctl --user enable --now
@@ -453,7 +454,7 @@ own comments for the full reasoning) -
   `Hidden` - this is exactly what makes the override work, unmodified,
   through Kohiko's own existing `WindowManager::CollectXdgAutostartEntries()`)
   - so it never touches the file Blueman's own package owns, and a
-    `pacman -Syu` upgrade of `blueman` can't restore anything. Both
+    system upgrade of `blueman` can't restore anything. Both
     steps are idempotent: re-running `install-arch.sh` (a reinstall or
     upgrade) neither duplicates nor corrupts either one, and the
     autostart override is only ever regenerated if it's still exactly

@@ -956,13 +956,14 @@ own "Advanced Settings" link, rather than being dropped.
   handle the PIN/passkey/confirmation exchange, or it has nothing to
   ask. That's `bt-agent` (from `bluez-tools`) - a genuine, minimal,
   headless agent with no GUI, no tray icon, and no notifications of
-  its own, installed and enabled automatically by
-  [`scripts/install-arch.sh`](#arch-linux-one-command-install) as
+  its own. Provision the Bluetooth packages separately. With BlueZ,
+  bluez-tools, bt-agent and systemctl available, the
+  [Arch installer](../README.md#arch-preflight) tries to enable
   `kohiko-bt-agent.service`, a `systemd --user` unit. This
   deliberately isn't `blueman-applet`'s own pairing-agent plugin: that
   plugin is hard-coupled, in Blueman's own source, to Blueman's own
   tray icon plugin, so there's no supported way to get one without the
-  other - `install-arch.sh` suppresses `blueman-applet`'s autostart
+  other. During Bluetooth setup the script suppresses `blueman-applet`'s autostart
   entirely (a `~/.config/autostart/blueman.desktop` override, not a
   change to the system copy Blueman's own package owns) so
   `kohiko-bluetooth` is the only Bluetooth UI, while `bt-agent` takes

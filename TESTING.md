@@ -1,4 +1,4 @@
-# Validation record · 0.23.0 · 2026-12-18
+# Validation record · 0.23.1 · 2026-12-18
 
 ## Reproduce
 
@@ -25,6 +25,19 @@ cmake --build build-cmake -j3
 
 The Make recipe starts individual Xvfb instances for live tests. CTest also uses an outer Xvfb for standalone X clients. For a focused run after Make has built the helpers, use `sh tests/test_mode_switch_live.sh`, `sh tests/test_adaptive_live.sh`, `sh tests/test_window_rules_live.sh`, `sh tests/test_native_startup_live.sh` or `make clipboard-test` in the same isolated environment. Inspect logs for skips even on success. Never point a live test at an existing graphical login.
 
+## Arch installer regression · 0.23.1
+
+Run `bash tests/test_install_arch.sh` for the focused test or `ctest --test-dir build-cmake -R '^InstallArch$' --output-on-failure` after configuring. It also runs in `make test`. The fixture copies the install and uninstall scripts to a temporary project. Each scenario runs with a clean environment, isolated home and restricted PATH. Package commands, privilege escalation, builds and service operations are simulated. The test needs no Arch package manager or desktop session.
+
+- The negative control models a newer server candidate under the old sync flags. The successful default path must install KohikoDE through the mock without any package transaction. Repeating it preserves existing session and config files. The uninstall case forbids even a package query.
+- Error paths cover missing dependencies, query failures, invalid responses, broken dependency metadata, missing package files, missing build modules and build failure. Check-only mode cannot build, elevate, set up services or write the profile. Invalid arguments must stop safely.
+- The incident fixture uses 26.1.0-1 with common 21.1.26-1 and driver 1.5.0-1. Separate cases isolate a split server/common set and mismatched input ABIs in both directions. The rebuilt driver fixture verifies that the script accepts a newer coherent set. These are simulations of installer decisions.
+- A separate run of the original script from commit `22957b4` with a recording replacement for sudo and pacman reproduced the exact command from the affected host's transaction log. The corrected `--check` passed against the recovered local database with transactions, make, sudo and systemctl blocked. See the [incident investigation](docs/INSTALLATION-INCIDENT.md).
+
+**Results on 2026-12-18** — Both builds, the Make suite and all 48 CTest cases passed (163.80 seconds for CTest). The final installer fixture passed 24 checks independently and within CTest, including the negative control and removal. ShellCheck passed on the scripts and installer test. Both DESTDIR stages contained the same 37 paths and reported version 0.23.1. The Make wallpaper rendering subcase needed the outer display supplied by CTest. The monitor subcase requiring an output named `default` skipped on Xvfb.
+
+Do not reproduce a partial upgrade on a working machine. Xvfb has no physical keyboard or pointer. A disposable test target with a recovery console is needed for end-to-end graphical login, VT switching and physical keyboard and mouse checks.
+
 ## Baselines before unification
 
 Both source ZIPs were hashed, extracted to separate scratch trees, and built with GCC, C++20, Make, -O2, three jobs and ccache. Both full builds succeeded. Only placement and migration baselines were run before unification. No original source ZIP was changed.
@@ -41,7 +54,7 @@ The Rules baseline expected deletion of Adaptive data. Unified replaces that exp
 62c36f1888a98a6ede40aee406c69012b1ac8311bf853258139f686b846dce38  kohiko_0_21_13_adaptive.zip
 ```
 
-## Unified results
+## Unified results · 0.23.0
 
 - Make full build and `make -j3 test` passed. Separate Ninja/CMake build and **47 of 47 CTest cases passed** in 165.67 seconds. Both DESTDIR installs produced the same 37 paths, including 11 executables and the session wrapper. No system installation or real login was performed.
 - Migration passed 45 checks. A separate run against copies of both unmodified source defaults verified the original bytes as a prefix, exact backups, correct mode and an idempotent second run. A malformed profile with a huge workspace count, negative bar height, malformed border size, NaN/infinite percentages and invalid mode, monitor and window directives reached ready, opened the notepad and quit. A blocked backup leaves the original intact.
