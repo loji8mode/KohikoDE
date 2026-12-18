@@ -55,7 +55,7 @@ bool UiIconCache::Get(const std::string& iconName, int size, Pixmap& outPixmap, 
         return outPixmap != None;
     }
 
-    std::string path = m_resolver.Resolve(iconName);
+    std::string path = m_resolver.Resolve(iconName, size);
     if (path.empty())
     {
         m_cache[key] = {}; // negative-cache: don't re-hit the resolver/filesystem for this name+size again

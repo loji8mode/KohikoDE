@@ -130,6 +130,34 @@ int main()
         Check(result.empty(), "resolves to nothing, rather than some incorrect match");
     }
 
+    auto exports = tempDir / "flatpak/exports/share";
+    auto system = tempDir / "system";
+    setenv("XDG_DATA_DIRS", (exports.string() + ":" + system.string()).c_str(), 1);
+    auto hicolor = system / "icons/hicolor";
+    std::filesystem::create_directories(hicolor);
+    std::ofstream(hicolor / "index.theme") <<
+        "[Icon Theme]\nDirectories=24/apps\nScaledDirectories=24@2/apps\n"
+        "[24/apps]\nSize=24\nType=Fixed\n[24@2/apps]\nSize=24\nScale=2\nType=Fixed\n";
+    auto child = xdgDataHome / "icons/Child";
+    std::filesystem::create_directories(child);
+    std::ofstream(child / "index.theme") <<
+        "[Icon Theme]\nDirectories=16/apps\nInherits=TestTheme,Child\n[16/apps]\nSize=16\nType=Fixed\n";
+    auto native = hicolor / "24/apps/example.png";
+    auto scaled = exports / "icons/hicolor/24@2/apps/example.svg";
+    auto local = xdgDataHome / "icons/hicolor/24/apps/example.xpm";
+    for (auto file : {native, scaled, local, child / "16/apps/bluetooth-active.png",
+                      exports / "pixmaps/bundle.png"}) WriteFile(file);
+    IconResolver resolver("Child");
+    Check(resolver.Resolve("example", 24) == local, "user hicolor overlay without index wins");
+    Check(resolver.Resolve("example", 48) == scaled, "Flatpak scaled export at physical size");
+    Check(resolver.Resolve("bluetooth-active", 24).starts_with(child.string()), "child beats exact parent");
+    Check(resolver.Resolve("network-wireless-signal-excellent").starts_with(themeBase.string()), "inherit symbolic");
+    Check(resolver.Resolve("bundle.png").ends_with("pixmaps/bundle.png"), "custom pixmaps and extension");
+    Check(resolver.Resolve(native.string()) == native, "absolute native icon");
+    Check(resolver.Resolve(child.string()).empty(), "directory is not an icon");
+    Check(resolver.Resolve("../example").empty(), "reject relative traversal");
+    std::filesystem::remove(local);
+    Check(IconResolver("Child").Resolve("example", 24) == native, "removed overlay reveals native icon");
     std::printf("\nALL %d CHECKS PASSED.\n", g_pass);
     std::filesystem::remove_all(tempDir);
     return 0;
