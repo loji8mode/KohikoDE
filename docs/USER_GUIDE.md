@@ -1173,6 +1173,12 @@ subdirectory, for comparatively little benefit); `Super+Shift+D` or
 `kohikoctl reloadlauncher` refreshes both immediately, live, if you ever
 need to force it.
 
+### Opening links and files
+
+In Settings open **Default Applications**. Choose a handler and use the page's Save button. Set both HTTP and HTTPS if you want the same browser for each. Reload discards staged edits. Use `kohiko-open --list PATH` to see compatible desktop IDs, localized names and icon paths. See [Open With](../README.md#default-applications-and-open-with) for one-time selection, per-type defaults and registered URI schemes.
+
+The launcher passes pasted URIs to their registered handlers and sends web searches to the configured browser. File search keeps its containing-folder behavior. Set `launcher.file_manager=default` to follow the directory preference. The launcher hides disabled desktop IDs even when you opt in to showing NoDisplay entries.
+
 ### While the Launcher is open
 
 - **Your shortcuts still work.** A key that is one of your configured

@@ -52,10 +52,22 @@ Workspace moves, successful mode changes, completed floating drags and resizes, 
 
 `window_preferences` uses an atomic private file with at most 512 identities. Unknown formats disable writes. The v2 class store accepts up to 4,096 classes and an 8 MiB input file, preserving an oversized original. Historic data keeps its existing format and migration backup. Neither store creates a `windowrule`.
 
+## Session and application integration · 0.23.3
+
+The session wrapper prepares the X11 identity, preserves explicit environment choices and appends missing Flatpak export roots. It publishes an allowlist to D-Bus and systemd user activation once, before the supervised WM loop. Only the wrapper changes PATH to include the private bridge. Direct WM, Settings and opener invocations also normalize desktop and data roots before GLib caches them.
+
+`AppIndex::Catalog` is the shared application inventory. It considers user data first, then ordered absolute data directories. Lexical relative paths preserve the desktop ID of symlinked Flatpak exports. The first ID claims precedence before visibility checks, so a Hidden entry masks the lower copy. Internal history keys retain their old suffix-free spelling. CLI and MIME APIs take the complete ID. NoDisplay filters launcher views independently of MIME eligibility.
+
+The version 4 atomic snapshot in `$XDG_CACHE_HOME/kohiko/app_index.cache` holds metadata, MIME declarations and resolved icon paths. It records locale, desktop, executable search path and source stamps. A metadata edit reuses the other entries. Changed directories trigger a fresh file inventory with reuse of unchanged records. Inotify watches nested directories and ancestors of missing roots. Successive events coalesce on the launcher worker. Application changes leave the home-file index alone. Each user of the snapshot applies its own visibility filters. No process treats cached Exec text as an executable command.
+
+`LaunchRequest` separates desktop IDs, URIs, containing folders and manually entered commands. Only explicit user commands keep the original shell semantics. XDG autostart resolves the original entry by ID after deduplication. `kohiko-open` revalidates desktop entries, uses GIO for MIME recognition, native default lookup and argument expansion, and calls org.freedesktop.Application for D-Bus activation. Multiple targets are grouped by handler. Each application receives one or more requests as its field codes require. Invalid handlers report errors. A short-lived inherited dispatch chain bounds indirect wrapper loops.
+
+Settings and the CLI share the same compatibility and default editor. The editor rereads user configuration, changes only selected keys, preserves fallback IDs and writes private temporary files before atomic replacement. Existing desktop-specific user keys keep precedence. Edits are atomic per file. A selection affecting multiple preference files is not a cross-file transaction.
+
 ## Extension points and costs
 
 - Keep stacking order in the WM. Route changes through the shared stack and focus resolver. Test the actual X tree as well as IPC state.
-- `Xdg`, `DesktopEntry`, `AppIndex`, `AppDirWatcher`, `IconResolver` and `LauncherScoring` separate discovery, invalidation, resolution and ranking from launcher drawing. Desktop-file indexing is the place to extend Flatpak discovery and deduplication.
+- `Xdg`, `DesktopEntry`, `AppIndex`, `AppDirWatcher`, `IconResolver` and `LauncherScoring` separate discovery, invalidation, resolution and ranking from launcher drawing. Use this inventory for future selectors.
 - Device apps share `UiWindow`, widgets, theme, SVG and icon caches, popup and scroll primitives. Settings and the chooser retain custom Xft editors. `BarLayout` separates hit testing from `Bar`. Keep device work outside UI callbacks via `OperationWorker` and `DBusOperationQueue`.
 - `kohikoctl clients` and `monitors` expose separate XIDs, workspaces, monitor IDs and rectangles. These are metadata for future capture selection. There is no capture backend or portal provider in Stage 1. PipeWire currently serves audio.
 - No new daemon, timer or mode polling. The existing idle WM tick is one second. Adaptive rewrites the sorted habit file synchronously on observations. IPC has bounded synchronous client waits. Profile those paths before batching writes or changing the event model.

@@ -1,5 +1,14 @@
 # KohikoDE Unified changelog
 
+## Version 0.23.3
+
+Release date: 2026-12-18
+
+- Share desktop ID discovery, localized metadata, Flatpak exports, icons and incremental cache refresh between the launcher, Settings and Open With.
+- Add Default Applications and `kohiko-open` for MIME types, external links, explicit handler selection, registered actions and D-Bus activation.
+- Publish the X11 session environment to activation services and route ordinary session calls to xdg-open through a private bridge. Preserve explicit user defaults and custom openers.
+- Keep Arch dependency checks local and test the separation of build and install targets.
+
 ## Version 0.23.2
 
 Release date: 2026-12-18

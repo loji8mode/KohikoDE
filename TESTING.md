@@ -1,8 +1,8 @@
-# Validation record · 0.23.2 · 2026-12-18
+# Validation record · 0.23.3 · 2026-12-18
 
 ## Reproduce
 
-Use Arch Linux with the full dependencies listed in README.md, plus Xvfb, xvfb-run, xauth, XTEST, xdotool, xprop, xwininfo, Python with python-xlib, D-Bus and GObject bindings, dbus-daemon, PipeWire, pipewire-pulse, WirePlumber and pactl. Run from the source root. Use a disposable test account, no live display and isolated profile directories. Keep the suites serial since several tests assign their own Xvfb display numbers and temporary paths.
+Use Arch Linux with the full dependencies listed in README.md, plus Xvfb, xvfb-run, xauth, XTEST, xdotool, xprop, xwininfo, Python with python-xlib, D-Bus and GObject bindings, dbus-daemon, dbus-run-session, shared-mime-info, xdg-utils, PipeWire, pipewire-pulse, WirePlumber and pactl. Run from the source root. Use a disposable test account, no live display and isolated profile directories. Keep the suites serial since several tests assign their own Xvfb display numbers and temporary paths.
 
 ```sh
 make -j3 all
@@ -10,7 +10,8 @@ cmake -S . -B build-cmake -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DE
 cmake --build build-cmake -j3
 (
     set -eu
-    sandbox=$(mktemp -d)
+    sandbox=$(mktemp -d /tmp/k3.XXXXXX)
+    export TMPDIR="$sandbox" DESTDIR="$sandbox/stage"
     trap 'rm -rf "$sandbox"' EXIT
     unset DISPLAY WAYLAND_DISPLAY XAUTHORITY KOHIKO_CONFIG_PATH KOHIKO_STATE_DIR XDG_SESSION_ID
     export HOME="$sandbox/home" XDG_RUNTIME_DIR="$sandbox/run"
@@ -24,6 +25,43 @@ cmake --build build-cmake -j3
 ```
 
 The Make recipe starts individual Xvfb instances for live tests. CTest also uses an outer Xvfb for standalone X clients. For a focused run after Make has built the helpers, use `sh tests/test_mode_switch_live.sh`, `sh tests/test_adaptive_live.sh`, `sh tests/test_window_rules_live.sh`, `sh tests/test_native_startup_live.sh` or `make clipboard-test` in the same isolated environment. Inspect logs for skips even on success. Never point a live test at an existing graphical login.
+
+## Stage 3 · 0.23.3
+
+The [integration report](docs/STAGE-3.md) covers the 0.23.2 failures, benchmark method and results, deployment, rollback and hardware checklist. The first index fixture in commit `3485e03` reproduced seven failures before the production changes. Link that revision's fixture with its Make objects for AppIndex, DesktopEntry, IniFile, Utils, IconResolver and Xdg to repeat the comparison.
+
+The Make suite and 51 CTest cases passed. Check the log for the real private audio graph. The first run with a long temporary directory skipped audio setup in CTest and exhausted the clipboard Unix socket path in Make. The final runs use short runtime paths. Make skipped one wallpaper rendering subcase without a display. CTest's outer display exercised it. Xvfb supplied a single output without the name `default`, so the connector-specific subcase skipped.
+
+For the focused checks, run inside the disposable environment above, after building all targets. Use the shell wrapper for ApplicationsLive. It creates its own Xvfb, passes isolated XDG roots to the clients and uses dbus-run-session for the test service. The session activation importer is a recorder. Desktop handlers are local recording programs. The Flatpak test verifies the exported entry, handler selection and forwarding arguments. It does not start a real sandbox.
+
+```sh
+make -j3 build/test_appindex build/test_appdirwatcher build/test_desktopentry
+./build/test_appindex
+./build/test_appdirwatcher
+./build/test_desktopentry
+sh tests/test_applications.sh
+bash tests/test_install_arch.sh
+```
+
+The catalog passed 13 checks, the watcher 15 and the desktop parser 27. All 48 application integration checks and 25 installer checks passed. The installer fixture uses package and privilege mocks and a forced dry run for separate build and staging targets. The staged Make and CMake file lists matched across 40 files.
+
+The following sanitizer runs also passed. Use Make's X11 helpers and IPC client with the instrumented WM. Leak checking is excluded. See the prior environment limitation below.
+
+```sh
+cmake -S . -B build-san -G Ninja -DCMAKE_CXX_COMPILER=clang++ \
+    -DCMAKE_BUILD_TYPE=Debug \
+    -DCMAKE_CXX_FLAGS_DEBUG='-O0 -g1 -fno-omit-frame-pointer -fsanitize=address,undefined'
+cmake --build build-san -j3 --target kohiko kohiko-open kohiko-settings kohiko-clipboard \
+    test_appindex test_appdirwatcher test_desktopentry
+export ASAN_OPTIONS=detect_leaks=0:halt_on_error=1
+export UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1
+build-san/test_appindex
+build-san/test_appdirwatcher
+build-san/test_desktopentry
+sh tests/test_applications.sh "$PWD/build-san/kohiko-open" "$PWD/build-san/kohiko-settings"
+sh tests/test_launcher_live.sh "$PWD/build-san/kohiko" "$PWD/kohikoctl" "$PWD/build/x11_test_client"
+KOHIKO_CLIPBOARD_BINARY="$PWD/build-san/kohiko-clipboard" xvfb-run -a sh tests/test_clipboard_keeper_xvfb.sh
+```
 
 ## Stage 2 · 0.23.2
 

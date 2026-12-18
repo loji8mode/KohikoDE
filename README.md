@@ -1,6 +1,6 @@
 # KohikoDE Unified
 
-**Current version: 0.23.2**
+**Current version: 0.23.3**
 
 KohikoDE is an X11 desktop for Arch Linux with a single BSP window manager and two placement modes. It includes a panel, XEmbed tray, launcher, notepad, lock screen, clipboard keeper and native Settings, Audio, Network and Bluetooth apps.
 
@@ -58,9 +58,37 @@ Each list row gives the key, field, effective choice, confidence and sample coun
 
 The recent model counts the last choice per live window per field. Predictions need at least three agreeing observations and 70% of the recency-weighted evidence. A manual `set` explicitly establishes a preference that can change with subsequent observations. Explicit rules and session placement retain their priority over predictions. See [architecture](ARCHITECTURE.md) for context and limits.
 
+## Default Applications and Open With
+
+Open **Kohiko Settings → Default Applications**. Expand a row to see compatible applications and their desktop IDs. Choose one and click **Save** on this page. **Reload** discards pending handler choices and reads the current associations. A missing handler leaves the row unavailable. Browser schemes, HTML documents and individual media formats are independent. For Zen Browser choose its installed entry for both web schemes. The installer makes no browser selection.
+
+`kohiko-open` accepts files, directories and URIs. Open With results are tab-separated desktop ID, localized name and resolved icon path. Use the desktop ID exactly as listed, including `.desktop`. These examples use a placeholder ID.
+
+```sh
+kohiko-open --default x-scheme-handler/https
+kohiko-open --list-type x-scheme-handler/http
+kohiko-open --list "./Annual report.pdf"
+kohiko-open -- "./Annual report.pdf" "./Budget.xlsx"
+kohiko-open 'https://example.org/a path?q=one&lang=uk'
+kohiko-open --with org.example.Reader.desktop -- "./Annual report.pdf"
+```
+
+The following commands deliberately change user preferences. `--remember` applies to the types of the opened files. `--set` can change several compatible types together. `--launch ID` starts a registered application and `--action ID ACTION` requests a named desktop action.
+
+```sh
+kohiko-open --with org.example.Reader.desktop --remember -- example.pdf
+kohiko-open --set org.example.Browser.desktop x-scheme-handler/http x-scheme-handler/https
+```
+
+Use `--` before leading dashes and `./` before a local name resembling a URI. Quote shell arguments as usual. A rejected request reports a reason on stderr. Use `xdg-mime query default x-scheme-handler/https` to compare your XDG preference with the effective handler. Generic xdg-utils and GIO can disagree about implicit defaults.
+
+The installed `kohiko-session` wrapper publishes the X11 environment, includes Flatpak exports and adds a private `xdg-open` bridge to the session PATH when the normal opener is the system utility or missing. Custom PATH openers take precedence. There is no replacement in `/usr/bin`. Applications using an absolute executable path or their own portal bypass this bridge. Start through the wrapper to get the complete environment. The [Stage 3 report](docs/STAGE-3.md) describes the scope, checks, limitations and rollback.
+
+New profiles use `launcher.file_manager=default` for the containing folder of a launcher file result. Existing commands are preserved. To follow the directory handler in an older profile, change that field to `default` and reload. A launcher window opened before an application change picks up the refreshed results on the next query or reopen.
+
 ## Build and stage on Arch
 
-Use a C++20 compiler, Make and pkgconf. The core needs libx11, libxft, fontconfig, imlib2 and PAM. Install libxrandr and libxss for output management and idle detection. D-Bus, libpipewire and librsvg enable all six device app and tray targets. The clipboard keeper uses libXfixes when available. Use a working X11 installation, fonts, NetworkManager, BlueZ and PipeWire with a session manager for hardware integration.
+Use a C++20 compiler, Make and pkgconf. The core needs libx11, libxft, fontconfig, imlib2, PAM and GLib with gio-unix-2.0. Use shared-mime-info and xdg-utils for desktop integration. Install libxrandr and libxss for output management and idle detection. D-Bus, libpipewire and librsvg enable all six device app and tray targets. The clipboard keeper uses libXfixes when available. Use a working X11 installation, fonts, NetworkManager, BlueZ and PipeWire with a session manager for hardware integration.
 
 ```sh
 make -j3 all
@@ -70,7 +98,7 @@ make DESTDIR="$stage" install
 find "$stage" -type f | sort
 ```
 
-A complete build includes 11 binaries plus the session script. Check the staged bin directory because missing optional packages can omit native apps. CMake is also supported with `cmake -S . -B build-cmake -G Ninja` and `cmake --build build-cmake -j3`. Use separate Make and CMake build directories. See [testing](TESTING.md) before trying a session.
+A complete build includes 12 binaries plus the session script and private opener bridge. Check the staged bin directory because missing optional packages can omit native apps. CMake is also supported with `cmake -S . -B build-cmake -G Ninja` and `cmake --build build-cmake -j3`. Use separate Make and CMake build directories. See [testing](TESTING.md) before trying a session.
 
 ## Install and start
 
@@ -84,7 +112,7 @@ The helper checks for a full desktop build and a standard Arch Xorg/libinput ses
 
 ```text
 gcc make pkgconf libx11 imlib2 libxft fontconfig pam libxrandr libxss
-dbus libpipewire pipewire librsvg ttf-dejavu
+dbus glib2 shared-mime-info xdg-utils libpipewire pipewire librsvg ttf-dejavu
 xorg-server xorg-server-common xf86-input-libinput libinput
 ```
 
@@ -112,6 +140,6 @@ Review the sample workspace launches, terminal, browser, wallpaper and shortcuts
 - Startup adds missing schema values after a backup. It keeps existing values, comments, repeated lines and unknown directives. The active new setting wins. Without it, a true legacy `general.adaptive_placement` selects Adaptive. Missing, false or unrecognised values select Rules. A profile with no identifying flag cannot be distinguished from Rules. Choose Adaptive explicitly in that case. An absent file stays absent until a Settings save. Use the sample for default shortcuts.
 - Before migration the current file is copied to `kohiko.conf.bak`. Earlier snapshots are retained with numbered suffixes. A failed backup stops migration. Native app preferences under the XDG config directory remain separate. The WM uses `$XDG_DATA_HOME/kohiko` or `~/.local/share/kohiko` for state by default. Adaptive reads `placement_habits` and backs up headerless records as `placement_habits.v1.bak` before conversion. Rules leaves this file alone.
 - To undo a mode change, select the other mode and save. To undo a migration, exit the session first. Inspect the snapshots and restore the intended file. `kohikoctl restore-config` overwrites the current config with the latest .bak. A unified restart migrates missing settings again.
-- For a full rollback, include both `window_preferences` and `placement_habits` in the state backup. Log out, restore the previous installation from its package or recorded file backup, remove only newly introduced paths from the staging manifest and restore the matching config and state snapshots. **The original Rules release deletes Adaptive history on startup.** Preserve a separate copy before booting it. Do not rely on uninstall to recover overwritten files.
+- Record the original user mimeapps.list and any desktop-specific overrides before editing defaults. For a full rollback, include both `window_preferences` and `placement_habits` in the state backup. Log out, restore the previous installation from its package or recorded file backup, remove only newly introduced paths from the staging manifest and restore the matching config and state snapshots. **The original Rules release deletes Adaptive history on startup.** Preserve a separate copy before booting it. Do not rely on uninstall to recover overwritten files.
 
 See the [feature guide](docs/USER_GUIDE.md), [clipboard guide](docs/CLIPBOARD_KEEPER.md), [architecture](ARCHITECTURE.md), [roadmap](ROADMAP.md), [test record](TESTING.md) and [changelog](CHANGELOG.md). The original MIT license and attribution are in [LICENSE](LICENSE).

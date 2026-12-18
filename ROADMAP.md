@@ -14,19 +14,19 @@ The user confirmed working physical keyboard and mouse after installing 0.23.1 a
 
 ## Stage 2 · Window management and placement · 0.23.2
 
-Implemented geometry-based floating order, shared focus and input targeting, modal and transient handling, reversible per-axis maximization, fullscreen and iconification. Added persistent manual floating sizes, independent Adaptive preferences, scoped editing and automated restart tests. See [validation](TESTING.md) and the [Stage 2 report](docs/STAGE-2.md). Physical multi-output, hardware input and GPU testing remain release checks on a separate test system. Stage 3 has not started.
+Implemented geometry-based floating order, shared focus and input targeting, modal and transient handling, reversible per-axis maximization, fullscreen and iconification. Added persistent manual floating sizes, independent Adaptive preferences, scoped editing and automated restart tests. See [validation](TESTING.md) and the [Stage 2 report](docs/STAGE-2.md). Physical multi-output, hardware input and GPU testing remain release checks on a separate test system.
 
-## Stage 3 · Application inventory and launcher
+## Stage 3 · System integration · 0.23.3
 
-Measure startup to first usable search, cold and warm, plus idle wakeups. Expand Xdg, DesktopEntry, AppIndex and AppDirWatcher into the common inventory for Settings and the launcher. Cover user installs, XDG paths, Flatpak exports, desktop ID precedence, duplicates and install/remove bursts. Keep indexing and icon decoding off input callbacks. Design asynchronous refresh with cancellation, stale-result rejection and bounded caches. Test theme inheritance, hicolor, missing icons, SVG/raster variants and scale changes before polishing launcher drawing.
+Implemented shared XDG and Flatpak discovery, cache invalidation, MIME and URI dispatch, Default Applications, Open With, X11 session environment propagation and portal backend selection. See the [technical report](docs/STAGE-3.md). Native and sandboxed application checks on a separate real session are still needed.
 
-## Stage 4 · Native editing and shared controls
+## Stage 4 · Launcher design and rendering
 
-Extend UiWidget, UiWindow and popup primitives. Build accessible editable fields with selection, caret navigation, clipboard operations, UTF-8 input and keyboard focus traversal. Add application selectors, palette controls and a color picker. Adopt them incrementally in Settings, Network, Audio and Bluetooth, retaining device workers and interaction during slow operations. Align tray and popup interaction. Verify shutdown with operations outstanding and no background idle redraw loop.
+Pending. Review search, keyboard navigation, theme inheritance, scalable and raster icons, accessibility, high-density displays and redraw costs before changing the launcher UI.
 
-## Stage 5 · Application integration
+## Stage 5 · Application integration follow-up
 
-Consume the Stage 3 inventory. Respect user MIME defaults, desktop IDs, URI handlers and the default browser. Test external URL, file and directory opening, escaping, missing handlers, installation changes and per-user overrides. Never move package-managed desktop entries. Check cross-source autostart identities for different Flatpak IDs, command arguments and intentional multiple instances.
+Review real third-party applications, native editing, keyboard focus traversal, clipboard operations and reusable UI controls. Check cross-source autostart identities and intentional multiple instances. Keep device workers and event handling responsive.
 
 ## Stage 6 · Panel and power
 
