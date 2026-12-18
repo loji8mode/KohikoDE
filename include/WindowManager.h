@@ -239,16 +239,7 @@ public:
 
     ManagedWindow* WindowAt(const Point& point);
 
-    // The topmost *floating* window whose rect contains `point`, if
-    // any - checked by MouseManager before WindowAt() (which only ever
-    // hit-tests the tiled BSP tree) so a Super+LMB press actually picks
-    // up a floating window sitting visually on top of a tile, instead
-    // of grabbing the tile underneath it. Prefers the currently-focused
-    // window if it's a match (the most likely thing the user meant to
-    // grab); otherwise approximates "topmost" by the same iteration
-    // order ArrangeMonitor() raises floating windows in, since nothing
-    // here tracks real X11 stacking order beyond that.
-    ManagedWindow* FloatingWindowAt(const Point& point) const;
+    ManagedWindow* BeginPointerAction(const XButtonEvent& event);
 
     void SwapWindows(ManagedWindow* first, ManagedWindow* second);
     void ResizeWindow(ManagedWindow* window, int dx, int dy);
@@ -384,7 +375,7 @@ private:
     // fallback heuristic.
     bool IsAnyVisibleWindowFullscreen() const;
 
-    void Focus(WindowID id);
+    void Focus(WindowID id, bool record = true);
 
     // Focuses the front visible window on `monitor`'s active
     // workspace, or clears X input focus entirely if it has none -
@@ -903,17 +894,14 @@ private:
     // A no-op when neither is open.
     void RaiseModalWindows();
 
-    // Floating-tier stacking (see ManagedWindow::SetRaiseSerial()).
-    // NoteRaised() gives a floating window the next "last raised"
-    // ticket; it is called wherever a floating window is deliberately
-    // brought to the front (focus, a drag/resize starting, it opening).
-    // RestackTileBelowFloating() puts a tiled window that was raised
-    // only to be carried across the screen back *under* the lowest
-    // window of the floating/fullscreen/scratchpad tier on its
-    // workspace - one StackBelow, no round trip, and no floating
-    // window is touched.
-    void NoteRaised(ManagedWindow* window);
-    void RestackTileBelowFloating(ManagedWindow* tile);
+    void Restack();
+    ManagedWindow* FocusTarget(ManagedWindow* requested);
+    void ReconcileFocus();
+    void SetTransientParent(ManagedWindow* window, WindowID parent);
+    void ApplyState(ManagedWindow* window, const std::vector<Atom>& states, bool initial = false);
+    void ChangeState(ManagedWindow* window, long action, Atom first, Atom second = None);
+    void CancelInteraction(ManagedWindow* window);
+    std::vector<WindowID> m_stack; // visible clients, bottom to top
 
     std::string DumpClientsJson() const;
     std::string DumpMonitorsJson() const;

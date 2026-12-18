@@ -103,14 +103,9 @@ public:
 
     void Lower(::Window window);
 
-    // Puts `window` directly below `sibling` in the X stacking order -
-    // one ConfigureWindow request, no round trip, and every other
-    // window keeps its relative position. This is how a tile that was
-    // raised only so it could be carried over other windows (see
-    // WindowManager::BeginSwapDrag()) is put back under the floating
-    // tier afterwards without touching - or reordering - any floating
-    // window.
-    void StackBelow(::Window window, ::Window sibling);
+    void Restack(const std::vector<::Window>& bottomToTop);
+    ::Window CurrentFocus() const;
+    void DiscardPointerPress();
 
     void SetInputFocus(::Window window);
 
@@ -164,23 +159,9 @@ public:
     // just closed).
     void SetActiveWindow(const XAtoms& atoms, ::Window window);
 
-    // True if `window` already carries _NET_WM_STATE_FULLSCREEN in its
-    // _NET_WM_STATE property. Some toolkits set this directly (via
-    // XChangeProperty) before ever mapping the window, rather than
-    // sending a ClientMessage - the ClientMessage form of this request
-    // is only meaningful for an already-mapped window, per the EWMH
-    // spec, so a pre-map fullscreen request has to be read back this
-    // way instead. WindowManager::Manage() checks this once, at map
-    // time; WindowManager::HandleClientMessage() handles the
-    // after-map ClientMessage form.
-    bool HasNetWmStateFullscreen(::Window window, const XAtoms& atoms);
-
-    // Keeps the window's own _NET_WM_STATE property honest after
-    // Kohiko changes its fullscreen state (whether that came from the
-    // client's own request, `windowrule=fullscreen`, or Super+F) - a
-    // handful of apps re-check this after asking, and every one of
-    // them is entitled to see it reflect reality either way.
-    void SetNetWmState(const XAtoms& atoms, ::Window window, bool fullscreen);
+    std::vector<Atom> ReadStates(const XAtoms& atoms, ::Window window);
+    void WriteStates(const XAtoms& atoms, ::Window window, const std::vector<Atom>& states);
+    void SetIconic(const XAtoms& atoms, ::Window window, bool iconic);
 
     // The size a client itself would prefer, read from WM_NORMAL_HINTS
     // (PSize/USize, falling back to PBaseSize) - what a floating

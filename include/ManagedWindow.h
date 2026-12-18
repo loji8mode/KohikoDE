@@ -140,18 +140,26 @@ public:
     // surfaced it) leave permanent dead space once closed.
     bool OccupiesTreeSlot() const;
 
-    // Where this window sits among the *floating* windows, as a
-    // monotonically increasing "last raised" ticket (0 = not part of
-    // the floating tier right now). WindowManager is the only writer.
-    // It exists because X11 has no cheap way to ask "which of these two
-    // windows is higher" without a synchronous XQueryTree round trip,
-    // and because re-raising the floating windows in whatever order the
-    // repository happens to iterate them (what ArrangeMonitor() used to
-    // do) silently reshuffled windows the user had arranged - a plain
-    // workspace round trip swapped two overlapping floating windows.
-    // Restacking by this ticket instead keeps their relative order
-    // stable and makes "most recently focused/raised is on top" the
-    // rule rather than an accident of hash-table order.
+    // Presentation is independent of the retained BSP leaf / floating rect.
+    struct Presentation
+    {
+        bool vertical = false;
+        bool horizontal = false;
+        bool above = false;
+        bool modal = false;
+        bool minimized = false;
+        bool operator==(const Presentation&) const = default;
+    };
+    const Presentation& Hints() const { return m_hints; }
+    void SetHints(Presentation hints) { m_hints = hints; }
+    bool Maximized() const { return m_hints.vertical && m_hints.horizontal; }
+    bool Expanded() const { return m_hints.vertical || m_hints.horizontal; }
+    int DisplayBorder() const { return IsFullscreen() || Expanded() ? 0 : BorderWidth(); }
+    WindowID Parent() const { return m_parent; }
+    void SetParent(WindowID parent) { m_parent = parent; }
+
+    // Stable history across workspace changes. Automatic focus recovery
+    // does not change the tie breaker between equal-sized clients.
     void SetRaiseSerial(
         unsigned long serial
     );
@@ -226,6 +234,8 @@ private:
     WindowState m_state = WindowState::Tiled;
     WindowState m_previousState = WindowState::Tiled;
 
+    Presentation m_hints;
+    WindowID m_parent = None;
     unsigned long m_raiseSerial = 0;
 
     int m_borderWidth = 0;

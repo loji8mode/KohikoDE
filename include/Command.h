@@ -14,6 +14,7 @@ enum class CommandType
     Close,
     ToggleFloating,
     ToggleFullscreen,
+    ToggleMaximize,
     ScratchpadToggle,
     Workspace,
     MoveToWorkspace,

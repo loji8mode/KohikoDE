@@ -266,13 +266,27 @@ void XConnection::Lower(::Window window)
     XLowerWindow(m_display, window);
 }
 
-void XConnection::StackBelow(::Window window, ::Window sibling)
+void XConnection::Restack(const std::vector<::Window>& bottomToTop)
 {
-    XWindowChanges changes{};
-    changes.sibling = sibling;
-    changes.stack_mode = Below;
+    if (bottomToTop.empty())
+        return;
+    std::vector<::Window> order(bottomToTop.rbegin(), bottomToTop.rend());
+    XRaiseWindow(m_display, order.front());
+    if (order.size() > 1)
+        XRestackWindows(m_display, order.data(), static_cast<int>(order.size()));
+}
 
-    XConfigureWindow(m_display, window, CWSibling | CWStackMode, &changes);
+::Window XConnection::CurrentFocus() const
+{
+    ::Window id;
+    int revert;
+    XGetInputFocus(m_display, &id, &revert);
+    return id;
+}
+
+void XConnection::DiscardPointerPress()
+{
+    XAllowEvents(m_display, AsyncPointer, CurrentTime);
 }
 
 void XConnection::SetInputFocus(::Window window)
@@ -391,6 +405,12 @@ void XConnection::SetRootMarker(const char* name, unsigned long value)
         atoms.NET_WM_NAME,
         atoms.NET_WM_STATE,
         atoms.NET_WM_STATE_FULLSCREEN,
+        atoms.NET_WM_STATE_MAXIMIZED_VERT,
+        atoms.NET_WM_STATE_MAXIMIZED_HORZ,
+        atoms.NET_WM_STATE_MODAL,
+        atoms.NET_WM_STATE_ABOVE,
+        atoms.NET_WM_STATE_HIDDEN,
+
         atoms.NET_CURRENT_DESKTOP,
         atoms.NET_WM_DESKTOP,
         atoms.NET_WM_WINDOW_TYPE,
@@ -442,57 +462,36 @@ void XConnection::SetActiveWindow(const XAtoms& atoms, ::Window window)
         reinterpret_cast<unsigned char*>(&window), 1);
 }
 
-bool XConnection::HasNetWmStateFullscreen(::Window window, const XAtoms& atoms)
+std::vector<Atom> XConnection::ReadStates(const XAtoms& atoms, ::Window window)
 {
-    Atom actualType;
-    int actualFormat = 0;
-    unsigned long itemCount = 0;
-    unsigned long bytesLeft = 0;
+    Atom type;
+    int format;
+    unsigned long count, remaining;
     unsigned char* data = nullptr;
-
-    bool fullscreen = false;
-
-    if (XGetWindowProperty(
-            m_display, window, atoms.NET_WM_STATE, 0, 16, False,
-            XA_ATOM, &actualType, &actualFormat, &itemCount, &bytesLeft, &data
-        ) == Success && data)
+    std::vector<Atom> result;
+    if (XGetWindowProperty(m_display, window, atoms.NET_WM_STATE, 0, 4096, False,
+            XA_ATOM, &type, &format, &count, &remaining, &data) == Success &&
+        data && type == XA_ATOM && format == 32)
     {
-        Atom* states = reinterpret_cast<Atom*>(data);
-
-        for (unsigned long i = 0; i < itemCount; ++i)
-        {
-            if (states[i] == atoms.NET_WM_STATE_FULLSCREEN)
-            {
-                fullscreen = true;
-                break;
-            }
-        }
-
-        XFree(data);
+        auto* first = reinterpret_cast<Atom*>(data);
+        result.assign(first, first + count);
     }
-
-    return fullscreen;
+    if (data)
+        XFree(data);
+    return result;
 }
 
-void XConnection::SetNetWmState(const XAtoms& atoms, ::Window window, bool fullscreen)
+void XConnection::WriteStates(const XAtoms& atoms, ::Window window, const std::vector<Atom>& states)
 {
-    // Kohiko only ever tracks one EWMH state itself (fullscreen), so
-    // this is a plain replace rather than a read-modify-write against
-    // whatever else a client might have listed there - matching the
-    // same "here's exactly what we implement" scope as the rest of
-    // Kohiko's EWMH support (see InitializeEwmhSupport()).
-    if (fullscreen)
-    {
-        Atom value = atoms.NET_WM_STATE_FULLSCREEN;
+    XChangeProperty(m_display, window, atoms.NET_WM_STATE, XA_ATOM, 32, PropModeReplace,
+                    reinterpret_cast<const unsigned char*>(states.data()), states.size());
+}
 
-        XChangeProperty(
-            m_display, window, atoms.NET_WM_STATE, XA_ATOM, 32,
-            PropModeReplace, reinterpret_cast<unsigned char*>(&value), 1);
-    }
-    else
-    {
-        XDeleteProperty(m_display, window, atoms.NET_WM_STATE);
-    }
+void XConnection::SetIconic(const XAtoms& atoms, ::Window window, bool iconic)
+{
+    const long values[] = {iconic ? IconicState : NormalState, None};
+    XChangeProperty(m_display, window, atoms.WM_STATE, atoms.WM_STATE, 32, PropModeReplace,
+                    reinterpret_cast<const unsigned char*>(values), 2);
 }
 
 bool XConnection::GetPreferredSize(::Window window, int& width, int& height)

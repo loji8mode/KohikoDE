@@ -814,6 +814,8 @@ add_executable(test_placementhabits tests/test_placementhabits.cpp src/Placement
     src/Xdg.cpp src/BSPTree.cpp src/BSPLeaf.cpp src/BSPSplit.cpp src/ManagedWindow.cpp src/LayoutEngine.cpp)
 target_include_directories(test_placementhabits PRIVATE ${CMAKE_SOURCE_DIR}/include)
 add_test(NAME PlacementHabitStore COMMAND test_placementhabits)
+add_test(NAME StackStateLive COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_stack_state_live.sh
+    $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl>)
 add_test(NAME ModeSwitchLive COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_mode_switch_live.sh
     $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl> $<TARGET_FILE:x11_test_client> $<TARGET_FILE:kohiko-settings>)
 add_test(NAME AdaptiveLive COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_adaptive_live.sh

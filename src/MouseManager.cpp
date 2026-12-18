@@ -2,6 +2,7 @@
 
 #include "Config.h"
 #include "KeyCombo.h"
+#include "ManagedWindow.h"
 #include "Utils.h"
 #include "WindowManager.h"
 #include "XConnection.h"
@@ -55,69 +56,42 @@ void MouseManager::Configure(
     }
 }
 
-void MouseManager::HandlePress(
-    const XButtonEvent& event)
+void MouseManager::Cancel(ManagedWindow* window)
 {
+    if (window != m_dragWindow)
+        return;
+    if (m_mode == DragMode::Resize || m_mode == DragMode::FloatingResize)
+        m_windowManager.SetResizingCursor(false);
+    m_mode = DragMode::Idle;
+    m_dragWindow = nullptr;
+}
+
+void MouseManager::HandlePress(const XButtonEvent& event)
+{
+    const bool move = Matches(m_swapBinding, event.state, event.button);
+    if (m_dragWindow || (!move && !Matches(m_resizeBinding, event.state, event.button)))
+        return;
+    m_dragWindow = m_windowManager.BeginPointerAction(event);
+    if (!m_dragWindow)
+        return;
+
     Point point{event.x_root, event.y_root};
-
-    if (Matches(m_swapBinding, event.state, event.button))
+    m_lastX = point.x;
+    m_lastY = point.y;
+    if (move)
     {
-        m_lastX = event.x_root;
-        m_lastY = event.y_root;
-
-        // A floating window sits visually on top of whatever tile
-        // happens to be underneath it - check for one first so
-        // grabbing it picks *it* up (to move it) rather than the tile
-        // beneath (to swap it), which is all WindowAt()'s tree hit-test
-        // alone would ever find.
-        ManagedWindow* floating = m_windowManager.FloatingWindowAt(point);
-
-        if (floating)
-        {
-            m_dragWindow = floating;
-            m_mode = DragMode::Move;
+        m_mode = m_dragWindow->IsFloating() ? DragMode::Move : DragMode::Swap;
+        if (m_mode == DragMode::Move)
             m_windowManager.BeginFloatingDrag(m_dragWindow, point);
-            return;
-        }
-
-        m_dragWindow = m_windowManager.WindowAt(point);
-
-        if (!m_dragWindow)
-            return; // nothing under the cursor to pick up
-
-        m_mode = DragMode::Swap;
-        m_windowManager.BeginSwapDrag(m_dragWindow, point);
-        return;
+        else
+            m_windowManager.BeginSwapDrag(m_dragWindow, point);
     }
-
-    if (Matches(m_resizeBinding, event.state, event.button))
+    else
     {
-        m_lastX = event.x_root;
-        m_lastY = event.y_root;
-
-        // Same "check for a floating window on top first" reasoning as
-        // the swap/move binding above - grabbing near a floating
-        // window's edge should resize *it*, not the tile sitting
-        // underneath it.
-        ManagedWindow* floating = m_windowManager.FloatingWindowAt(point);
-
-        if (floating)
-        {
-            m_dragWindow = floating;
-            m_mode = DragMode::FloatingResize;
-            m_windowManager.SetResizingCursor(true);
-            m_windowManager.BeginFloatingResize(m_dragWindow, point);
-            return;
-        }
-
-        m_dragWindow = m_windowManager.WindowAt(point);
-
-        if (!m_dragWindow)
-            return;
-
-        m_mode = DragMode::Resize;
         m_windowManager.SetResizingCursor(true);
-        return;
+        m_mode = m_dragWindow->IsFloating() ? DragMode::FloatingResize : DragMode::Resize;
+        if (m_mode == DragMode::FloatingResize)
+            m_windowManager.BeginFloatingResize(m_dragWindow, point);
     }
 }
 

@@ -13,6 +13,8 @@ auto_start_programs=
 general.window_management_mode=Rules
 general.focus_follows_mouse=false
 general.bar_height=26
+bind=SUPER+M maximize
+bind=SUPER+SHIFT+2 movetoworkspace 2
 windowrule=app:Float mode:floating'
 live_start_wm
 python3 "$ROOT/tests/live/stack_state.py" "$KOHIKOCTL" "$CONF" || { cat "$WORKDIR/kohiko.log"; exit 1; }

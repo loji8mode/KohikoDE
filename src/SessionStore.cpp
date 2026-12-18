@@ -190,11 +190,11 @@ void SessionStore::Save(
         const std::string& monitorName = monitor ? monitor->Name() : std::string();
 
         auto neighborIt = neighborOf.find(window->Id());
-        bool hasNeighbor = window->IsTiled() && neighborIt != neighborOf.end();
+        bool hasNeighbor = window->OccupiesTreeSlot() && neighborIt != neighborOf.end();
 
         file << static_cast<unsigned long>(window->Id()) << ' '
              << window->Workspace() << ' '
-             << (window->IsFloating() ? 1 : 0) << ' '
+             << (!window->OccupiesTreeSlot() ? 1 : 0) << ' '
              << (window->IsFullscreen() ? 1 : 0) << ' '
              << window->FloatingGeometry().x << ' '
              << window->FloatingGeometry().y << ' '

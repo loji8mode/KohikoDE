@@ -41,6 +41,8 @@ void LayoutEngine::Calculate(
 {
     // The slot rect: contiguous, gap-free, used for hit-testing and
     // directional neighbor search.
+    if (!node->HasVisibleLeaf())
+        return;
     node->SetGeometry(area);
 
     if (node->IsLeaf())
@@ -70,6 +72,12 @@ void LayoutEngine::Calculate(
 
     Rect first;
     Rect second;
+    if (!split->Left()->HasVisibleLeaf() || !split->Right()->HasVisibleLeaf())
+    {
+        Calculate(split->Left()->HasVisibleLeaf() ? split->Left() : split->Right(),
+                  area, innerGap, borderWidth, bounds);
+        return;
+    }
     split->Subdivide(area, innerGap, first, second);
 
     Calculate(split->Left(),  first,  innerGap, borderWidth, bounds);
@@ -81,12 +89,19 @@ int LayoutEngine::CountLeaves(BSPNode* node) const
     if (!node)
         return 0;
 
+    int count;
     if (node->IsLeaf())
-        return 1;
-
-    auto* split = static_cast<BSPSplit*>(node);
-
-    return CountLeaves(split->Left()) + CountLeaves(split->Right());
+    {
+        auto* window = static_cast<BSPLeaf*>(node)->Window();
+        count = window && !window->Hints().minimized ? 1 : 0;
+    }
+    else
+    {
+        auto* split = static_cast<BSPSplit*>(node);
+        count = CountLeaves(split->Left()) + CountLeaves(split->Right());
+    }
+    node->SetHasVisibleLeaf(count != 0);
+    return count;
 }
 
 }

@@ -58,6 +58,8 @@ public:
 
     // Reads mouse.swap / mouse.resize and grabs each one (with
     // NumLock/CapsLock variants) on the root window.
+    void Cancel(ManagedWindow* window);
+
     void Configure(
         const Config& config
     );

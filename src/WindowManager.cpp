@@ -16,6 +16,7 @@
 #include "Xdg.h"
 
 #include <X11/Xatom.h>
+#include <X11/Xutil.h>
 
 #include <algorithm>
 #include <cstdlib>
@@ -81,7 +82,7 @@ void WindowManager::Initialize()
     // see HandleMonitorTopologyChanged()/RelocateOrphanedFloatingWindows()
     // for what "relocate affected windows safely" means here.
     m_monitors.SetBeforeMonitorRemovedCallback(
-        [this](Monitor&)
+        [](Monitor&)
         {
             // Nothing needs the about-to-be-destroyed Monitor object
             // itself - Workspace objects (and therefore every window
@@ -528,7 +529,7 @@ void WindowManager::CheckIdleTimeoutLock()
 bool WindowManager::IsAnyVisibleWindowFullscreen() const
 {
     for (ManagedWindow* window : m_repository.All())
-        if (window->IsFullscreen() && IsWorkspaceVisible(window->Workspace()))
+        if (window->IsFullscreen() && !window->Hints().minimized && IsWorkspaceVisible(window->Workspace()))
             return true;
 
     return false;
@@ -595,6 +596,12 @@ void WindowManager::InitializeNotificationCenter()
 
 void WindowManager::HandleMapRequest(const XMapRequestEvent& event)
 {
+    if (auto* window = m_repository.Get(event.window))
+    {
+        if (window->Hints().minimized)
+            ChangeState(window, 0, m_atoms.NET_WM_STATE_HIDDEN);
+        return;
+    }
     Manage(event.window);
 }
 
@@ -602,7 +609,7 @@ void WindowManager::HandleConfigureRequest(const XConfigureRequestEvent& event)
 {
     ManagedWindow* window = m_repository.Get(event.window);
 
-    if (!window || window->IsFloating())
+    if (!window || (window->IsFloating() && !window->Expanded()))
     {
         // Start from whatever this window's geometry actually is right
         // now (falling back to the request itself if it isn't managed
@@ -643,21 +650,27 @@ void WindowManager::HandleConfigureRequest(const XConfigureRequestEvent& event)
         changes.sibling = event.above;
         changes.stack_mode = event.detail;
 
-        m_connection.ConfigureWindowRaw(event.window, changes, static_cast<unsigned int>(event.value_mask));
-
-        if (window)
+        if (!window)
+            m_connection.ConfigureWindowRaw(event.window, changes, static_cast<unsigned int>(event.value_mask));
+        else if (clamped != window->Geometry())
         {
+            // A toolkit's CWStackMode must not bypass the shared ordering.
             window->SetGeometry(clamped);
             window->SetFloatingGeometry(clamped);
+            m_connection.MoveResizeWindow(window->Id(), clamped);
+            Restack();
         }
-
+        else
+            m_connection.SendConfigureNotify(event.window, clamped, window->DisplayBorder());
         return;
     }
 
     // Tiled: we own the geometry - acknowledge with what it actually
     // is so the client doesn't sit waiting for a reply.
     const Rect& actual = window->Geometry();
-    m_connection.SendConfigureNotify(event.window, actual, window->BorderWidth());
+    m_connection.SendConfigureNotify(event.window, actual, window->DisplayBorder());
+    if (window->Expanded() || window->IsFullscreen())
+        return;
 
     // A client that just asked for something *other* than what it's
     // actually getting - TLauncher re-asserting its own preferred size
@@ -842,8 +855,7 @@ void WindowManager::SyncFocusToPointer()
     if (!m_config.GetBool("general.focus_follows_mouse", true))
         return;
 
-    ManagedWindow* floating = FloatingWindowAt(pointer);
-    ManagedWindow* window = floating ? floating : WindowAt(pointer);
+    ManagedWindow* window = WindowAt(pointer);
 
     if (window && !window->Focused())
         Focus(window->Id());
@@ -851,25 +863,27 @@ void WindowManager::SyncFocusToPointer()
 
 void WindowManager::HandleFocusIn(const XFocusChangeEvent& event)
 {
-    if (!m_launcher.IsOpen() && !m_notepad.IsOpen())
+    if (event.mode != NotifyNormal || m_lockScreen.IsLocked())
         return;
-
-    ::Window modalWindow =
-        m_launcher.IsOpen() ? m_launcher.WindowId() : m_notepad.WindowId();
-
-    if (event.window == modalWindow)
+    if (m_launcher.IsOpen() || m_notepad.IsOpen() || m_powerMenu.IsOpen())
+    {
+        WindowID modal = m_launcher.IsOpen() ? m_launcher.WindowId() :
+                         m_notepad.IsOpen() ? m_notepad.WindowId() : m_powerMenu.WindowId();
+        if (event.window != modal && m_connection.CurrentFocus() == event.window)
+            m_connection.SetInputFocus(modal);
         return;
-
-    // Some apps (a handful of Electron/GTK ones, mostly) call
-    // XSetInputFocus on their own window right after mapping, entirely
-    // independent of whatever the window manager just did - there's
-    // nothing in the X protocol that stops a client from doing this.
-    // Without this, the Launcher/Notepad - which never uses an active
-    // keyboard grab, see Launcher's class comment - would silently
-    // stop receiving keystrokes the moment that happens, with no
-    // visible sign anything had changed and no way to even close it
-    // from the keyboard. Just take focus straight back.
-    m_connection.SetInputFocus(modalWindow);
+    }
+    auto* client = m_repository.Get(event.window);
+    if (!client || client->Focused())
+        return;
+    // Ignore queued FocusIn events superseded by our own more recent
+    // request. Never bounce focus between clients on stale notifications.
+    if (m_connection.CurrentFocus() != event.window)
+        return;
+    if (auto* target = FocusTarget(client))
+        Focus(target->Id());
+    else
+        FocusNextAvailable();
 }
 
 void WindowManager::HandlePropertyNotify(const XPropertyEvent& event)
@@ -879,6 +893,33 @@ void WindowManager::HandlePropertyNotify(const XPropertyEvent& event)
     // but legal) would otherwise leave Kohiko holding the old value
     // forever - and the chooser would then write a rule for a window
     // that no longer exists in that form.
+    if (event.atom == m_atoms.NET_WM_STATE || event.atom == XA_WM_TRANSIENT_FOR)
+    {
+        auto* window = m_repository.Get(event.window);
+        if (!window)
+            return;
+        if (event.atom == XA_WM_TRANSIENT_FOR)
+        {
+            WindowID parent = None;
+            m_connection.GetTransientFor(event.window, parent);
+            SetTransientParent(window, parent);
+            Restack();
+            ReconcileFocus();
+        }
+        else
+        {
+            auto states = m_connection.ReadStates(m_atoms, window->Id());
+            if (std::find(states.begin(), states.end(), m_atoms.NET_WM_STATE_FULLSCREEN) != states.end() &&
+                ResolveWindowRules(RuleIdentityOf(*window)).denyFullscreen)
+            {
+                std::erase(states, m_atoms.NET_WM_STATE_FULLSCREEN);
+                m_connection.WriteStates(m_atoms, window->Id(), states);
+            }
+            ApplyState(window, states);
+        }
+        return;
+    }
+
     if (event.atom == XA_WM_CLASS ||
         event.atom == m_atoms.WM_WINDOW_ROLE ||
         event.atom == m_atoms.NET_WM_WINDOW_TYPE)
@@ -921,8 +962,15 @@ void WindowManager::HandleButtonPressOnClient(const XButtonEvent& event)
     if (m_powerMenu.IsOpen())
         ClosePowerMenu();
 
-    if (m_repository.Contains(event.window))
+    if (auto* client = m_repository.Get(event.window))
+    {
         Focus(event.window);
+        if (!client->Focused())
+        {
+            m_connection.DiscardPointerPress();
+            return;
+        }
+    }
 
     m_connection.AllowReplayPointer();
 }
@@ -985,67 +1033,21 @@ void WindowManager::HandleClientMessage(const XClientMessageEvent& event)
             [dockedIcon](const PendingXEmbedWindow& pending) { return pending.id == dockedIcon; });
     }
 
-    // The standard EWMH way an already-mapped client asks the WM for a
-    // state change - "please make me fullscreen" (flameshot's overlay,
-    // a video player's own fullscreen button/shortcut, a chat client's
-    // media viewer, ...) chief among the ones Kohiko understands.
-    // Message-format details straight from the spec: data.l[0] is the
-    // action (0 remove / 1 add / 2 toggle - the EWMH
-    // _NET_WM_STATE_REMOVE/ADD/TOGGLE constants, which aren't
-    // otherwise exposed as X11 atoms/macros), and data.l[1]/data.l[2]
-    // are up to two state atoms being changed at once; Kohiko only
-    // actually implements one state, so it's enough to check both
-    // slots for it and ignore anything else it doesn't recognise.
-    if (event.message_type != m_atoms.NET_WM_STATE)
+    auto* window = m_repository.Get(event.window);
+    if (!window || event.format != 32)
         return;
-
-    ManagedWindow* window = m_repository.Get(event.window);
-
-    if (!window)
-        return;
-
-    bool concernsFullscreen =
-        static_cast<Atom>(event.data.l[1]) == m_atoms.NET_WM_STATE_FULLSCREEN ||
-        static_cast<Atom>(event.data.l[2]) == m_atoms.NET_WM_STATE_FULLSCREEN;
-
-    if (!concernsFullscreen)
-        return;
-
-    WindowRuleEffect rules = ResolveWindowRules(RuleIdentityOf(*window));
-
-    if (rules.denyFullscreen)
-        return; // this class is configured to never be allowed real fullscreen
-
-    static constexpr long kNetWmStateRemove = 0;
-    static constexpr long kNetWmStateAdd    = 1;
-    static constexpr long kNetWmStateToggle = 2;
-
-    bool shouldBeFullscreen = window->IsFullscreen();
-
-    switch (event.data.l[0])
+    if (event.message_type == m_atoms.NET_WM_STATE)
+        ChangeState(window, event.data.l[0], event.data.l[1], event.data.l[2]);
+    else if (event.message_type == m_atoms.WM_CHANGE_STATE && event.data.l[0] == IconicState)
+        ChangeState(window, 1, m_atoms.NET_WM_STATE_HIDDEN);
+    else if (event.message_type == m_atoms.NET_ACTIVE_WINDOW)
     {
-        case kNetWmStateAdd:    shouldBeFullscreen = true;                    break;
-        case kNetWmStateRemove: shouldBeFullscreen = false;                   break;
-        case kNetWmStateToggle: shouldBeFullscreen = !window->IsFullscreen(); break;
-        default: return;
+        if (window->Hints().minimized)
+            ChangeState(window, 0, m_atoms.NET_WM_STATE_HIDDEN);
+        if (!IsWorkspaceVisible(window->Workspace()))
+            SwitchWorkspace(window->Workspace());
+        Focus(window->Id());
     }
-
-    if (shouldBeFullscreen == window->IsFullscreen())
-        return;
-
-    if (shouldBeFullscreen)
-    {
-        window->SetPreviousState(window->State());
-        window->SetState(WindowState::Fullscreen);
-    }
-    else
-    {
-        window->SetState(window->PreviousState());
-    }
-
-    m_connection.SetNetWmState(m_atoms, window->Id(), shouldBeFullscreen);
-
-    Arrange();
 }
 
 bool WindowManager::IsMonitorEvent(const XEvent& event) const
@@ -1167,6 +1169,11 @@ void WindowManager::Execute(const Command& command)
 
         case CommandType::Close:            CloseFocused();                        break;
         case CommandType::ToggleFloating:   ToggleFloating();                      break;
+        case CommandType::ToggleMaximize:
+            if (auto* w = m_repository.Focused(); w && !w->IsFullscreen())
+                ChangeState(w, w->Maximized() ? 0 : 1, m_atoms.NET_WM_STATE_MAXIMIZED_VERT,
+                            m_atoms.NET_WM_STATE_MAXIMIZED_HORZ);
+            break;
         case CommandType::ToggleFullscreen: ToggleFullscreen();                    break;
         case CommandType::ScratchpadToggle: ToggleScratchpadForFocused();          break;
         case CommandType::Workspace:        SwitchWorkspace(command.intArg);       break;
@@ -1203,65 +1210,6 @@ void WindowManager::Execute(const Command& command)
 
 // --- MouseManager-facing API -------------------------------------------------
 
-ManagedWindow* WindowManager::WindowAt(const Point& point)
-{
-    Monitor* monitor = m_monitors.Containing(point);
-
-    if (!monitor)
-        monitor = &FocusedMonitor();
-
-    Workspace* workspace = monitor->ActiveWorkspace();
-
-    if (!workspace)
-        return nullptr;
-
-    return workspace->Tree().HitTest(point);
-}
-
-ManagedWindow* WindowManager::FloatingWindowAt(const Point& point) const
-{
-    ManagedWindow* focusedMatch = nullptr;
-    ManagedWindow* lastMatch = nullptr;
-
-    // Scans every monitor, not just the focused one - the point being
-    // dragged from could be over any of them, and there's no reason to
-    // assume it's the focused monitor specifically (the mouse just put
-    // the cursor there; UpdateFocusedMonitorFromPointer() will have
-    // already made that monitor the focused one anyway by the time a
-    // press event follows the crossing, but there's no need to depend
-    // on that ordering here).
-    for (const auto& monitor : m_monitors.All())
-    {
-        Workspace* workspace = monitor->ActiveWorkspace();
-
-        if (!workspace)
-            continue;
-
-        for (ManagedWindow* window : m_repository.Visible(workspace->Id()))
-        {
-            if (!window->IsFloating())
-                continue;
-
-            if (!window->Geometry().Contains(point))
-                continue;
-
-            // The topmost of the overlapping floating windows is the one
-            // with the newest raise ticket (see ArrangeMonitor()), which
-            // is what the user sees under the cursor. This used to take
-            // whichever overlapping window the repository listed last -
-            // unrelated to stacking, so grabbing the visible window could
-            // pick the one underneath it.
-            if (!lastMatch || window->RaiseSerial() >= lastMatch->RaiseSerial())
-                lastMatch = window;
-
-            if (window->Focused())
-                focusedMatch = window;
-        }
-    }
-
-    return focusedMatch ? focusedMatch : lastMatch;
-}
-
 void WindowManager::SwapWindows(ManagedWindow* first, ManagedWindow* second)
 {
     if (!first || !second)
@@ -1294,7 +1242,7 @@ void WindowManager::SetResizingCursor(bool resizing)
 
 void WindowManager::BeginSwapDrag(ManagedWindow* window, const Point& cursor)
 {
-    if (!window || !window->IsTiled())
+    if (!window || !window->IsTiled() || window->Expanded())
         return;
 
     m_activeDragWindow = window;
@@ -1305,8 +1253,7 @@ void WindowManager::BeginSwapDrag(ManagedWindow* window, const Point& cursor)
     m_dragOffsetY = cursor.y - geometry.y;
     m_dragCurrentRect = geometry;
 
-    m_connection.Raise(window->Id());
-    RaiseModalWindows();
+    Restack();
     m_cursor.SetDragging(true);
 }
 
@@ -1423,17 +1370,7 @@ void WindowManager::EndSwapDrag(ManagedWindow* window, const Point& cursor)
         // The tree assignment was never touched during the drag, so
         // window->Geometry() still holds the original tiled rect.
         //
-        // BeginSwapDrag() raised this tile above everything so it could
-        // be carried across the screen. The swap branch above ends in
-        // Arrange(), which puts the floating tier back on top; this
-        // branch never called it, so a tile dropped without a target
-        // stayed stacked above every floating window - covering a
-        // floating window it overlapped, whose geometry had not changed
-        // and which only reappeared once something else (any later
-        // Arrange()) restacked it. Put the tile back under the floating
-        // tier directly instead of re-running the whole layout.
-        RestackTileBelowFloating(window);
-
+        Restack();
         m_animator.Start(window, fromRect, window->Geometry(), kSwapAnimationMs);
     }
 }
@@ -1450,9 +1387,7 @@ void WindowManager::BeginFloatingDrag(ManagedWindow* window, const Point& cursor
     m_dragOffsetY = cursor.y - geometry.y;
     m_dragCurrentRect = geometry;
 
-    NoteRaised(window);
-    m_connection.Raise(window->Id());
-    RaiseModalWindows();
+    Restack();
     m_cursor.SetDragging(true);
 }
 
@@ -1468,6 +1403,7 @@ void WindowManager::UpdateFloatingDrag(ManagedWindow* window, const Point& curso
 
     m_connection.MoveWindowTo(window->Id(), m_dragCurrentRect.x, m_dragCurrentRect.y);
     window->SetGeometry(m_dragCurrentRect);
+    Restack();
 
     // Requirement 3: live monitor crossing. Whichever monitor the
     // window's center currently sits over becomes its home immediately,
@@ -1551,9 +1487,7 @@ void WindowManager::BeginFloatingResize(ManagedWindow* window, const Point& curs
     m_resizeFromLeft = cursor.x < center.x;
     m_resizeFromTop  = cursor.y < center.y;
 
-    NoteRaised(window);
-    m_connection.Raise(window->Id());
-    RaiseModalWindows();
+    Restack();
 }
 
 void WindowManager::UpdateFloatingResize(ManagedWindow* window, const Point& cursor)
@@ -1568,6 +1502,7 @@ void WindowManager::UpdateFloatingResize(ManagedWindow* window, const Point& cur
 
     m_connection.MoveResizeWindow(window->Id(), rect);
     window->SetGeometry(rect);
+    Restack();
 }
 
 void WindowManager::EndFloatingResize(ManagedWindow* window, const Point& cursor)
@@ -1846,7 +1781,8 @@ void WindowManager::Manage(WindowID id, bool skipXEmbedCheck, bool adopted)
     // hint pointing at the root/an unmanaged window, and for a hint
     // that hasn't been set at all. Everything below that talks about
     // "the parent" means this, not the raw transientOwner id.
-    ManagedWindow* parent = isTransient ? m_repository.Get(transientOwner) : nullptr;
+    SetTransientParent(window, isTransient ? transientOwner : None);
+    ManagedWindow* parent = m_repository.Get(window->Parent());
 
     WindowRuleEffect rules = ResolveWindowRules(RuleIdentityOf(*window));
     LogWindowRuleMatches(*window);
@@ -2084,17 +2020,16 @@ void WindowManager::Manage(WindowID id, bool skipXEmbedCheck, bool adopted)
     // workspace/float above, since none of these three sources ever
     // actively says "must not be fullscreen" on their own; only
     // denyFullscreen does.
-    bool wantsFullscreen =
-        !rules.denyFullscreen &&
-        (rules.forceFullscreen || (session && session->fullscreen) ||
-         m_connection.HasNetWmStateFullscreen(id, m_atoms));
-
-    if (wantsFullscreen)
-    {
-        window->SetPreviousState(window->State());
-        window->SetState(WindowState::Fullscreen);
-        m_connection.SetNetWmState(m_atoms, id, true);
-    }
+    auto states = m_connection.ReadStates(m_atoms, id);
+    const auto original = states;
+    if (rules.denyFullscreen)
+        std::erase(states, m_atoms.NET_WM_STATE_FULLSCREEN);
+    else if ((rules.forceFullscreen || (session && session->fullscreen)) &&
+             std::find(states.begin(), states.end(), m_atoms.NET_WM_STATE_FULLSCREEN) == states.end())
+        states.push_back(m_atoms.NET_WM_STATE_FULLSCREEN);
+    if (states != original)
+        m_connection.WriteStates(m_atoms, id, states);
+    ApplyState(window, states, true);
 
     // A transient/dialog child was pinned to its parent's workspace
     // (and, via targetMonitor above, its parent's monitor) already -
@@ -2114,13 +2049,8 @@ void WindowManager::Manage(WindowID id, bool skipXEmbedCheck, bool adopted)
     // whatever the user is doing (see the comment on that rule in
     // ResolveWindowRules's caller above); only a transient explicitly
     // follows its parent into view.
-    if (parent)
-    {
-        if (Monitor* visibleOn = MonitorShowing(window->Workspace()))
-            FocusMonitor(*visibleOn);
-        else
-            SwitchWorkspaceOnMonitor(FocusedMonitor(), window->Workspace());
-    }
+    if (parent && !IsWorkspaceVisible(window->Workspace()))
+        SwitchWorkspaceOnMonitor(FocusedMonitor(), window->Workspace());
 
     // A window the fallback above redistributed onto a *different*
     // (background) workspace must stay unmapped and unfocused, exactly
@@ -2147,7 +2077,6 @@ void WindowManager::Manage(WindowID id, bool skipXEmbedCheck, bool adopted)
         // geometry-then-Map site in this file, already does) - Arrange()
         // just needs to run before MapWindow() here too.
         Arrange();
-        m_connection.MapWindow(id);
 
         // A window opened while the Launcher/Notepad is up should
         // still tile in and become visible - just not take keyboard
@@ -2173,19 +2102,7 @@ void WindowManager::Manage(WindowID id, bool skipXEmbedCheck, bool adopted)
         }
         else
         {
-            Focus(id);
-
-            // A newly opened floating window - kohiko-choose-window's
-            // dialog being the case that matters most - must not open
-            // hidden behind another floating window (ArrangeMonitor()
-            // re-raises every floating window in the repository's own,
-            // effectively arbitrary, order each pass, so without this
-            // which one ends up on top is down to hash-table luck).
-            if (window->IsFloating())
-            {
-                m_connection.Raise(id);
-                RaiseModalWindows();
-            }
+            Focus(id, false);
         }
     }
     else
@@ -2231,6 +2148,10 @@ void WindowManager::Unmanage(WindowID id)
     if (!window)
         return;
 
+    CancelInteraction(window);
+    for (auto* child : m_repository.All())
+        if (child->Parent() == id)
+            child->SetParent(None);
     m_placement.Forget(id);
     bool wasFocused = window->Focused();
     int workspace = window->Workspace();
@@ -2252,10 +2173,9 @@ void WindowManager::Unmanage(WindowID id)
 
     RefreshClientList();
 
+    Arrange();
     if (wasFocused)
         FocusNextAvailable();
-
-    Arrange();
 }
 
 void WindowManager::RefreshClientList()
@@ -2269,50 +2189,34 @@ void WindowManager::RefreshClientList()
     m_connection.SetClientList(m_atoms, ids);
 }
 
-void WindowManager::Focus(WindowID id)
+void WindowManager::Focus(WindowID id, bool record)
 {
-    ManagedWindow* window = m_repository.Get(id);
-
+    auto* window = FocusTarget(m_repository.Get(id));
     if (!window)
         return;
-
-    // Keeps "the focused monitor" honest with "the focused window" -
-    // every path that ends up focusing a window (a click, the mouse
-    // entering it, a workspace switch, a Swap drag landing somewhere,
-    // a new window opening, ...) funnels through here, so this is the
-    // one place that needs to know about it rather than every call
-    // site separately remembering to. Skipped for a scratchpad window:
-    // it's reachable from every workspace on every monitor, so its
-    // Workspace() field is just wherever it'll restore to if it's ever
-    // un-scratchpadded, not "where it lives" - MonitorShowing() on
-    // that would be meaningless at best and actively wrong at worst
-    // (jumping focus to some unrelated monitor that stale workspace id
-    // happens to currently be showing). ToggleScratchpadForFocused()
-    // already picks the right monitor for it directly.
     if (!window->IsScratchpad())
-    {
-        if (Monitor* monitor = MonitorShowing(window->Workspace()))
+        if (auto* monitor = MonitorShowing(window->Workspace()))
             m_monitors.SetFocused(monitor);
-    }
-
-    m_repository.ClearFocus();
-    window->SetFocused(true);
-    NoteRaised(window); // a focused floating window comes to the front at the next restack
-
-    m_workspaces.Get(window->Workspace()).Tree().Focus(window);
-
-    m_connection.SetInputFocus(id);
-    m_connection.SetActiveWindow(m_atoms, id);
-
-    RefreshBorderColor(window);
-
-    for (ManagedWindow* other : m_repository.Visible(window->Workspace()))
+    if (record && window->Id() == id)
     {
-        if (other->Id() != id)
-            RefreshBorderColor(other);
+        window->SetRaiseSerial(++m_raiseCounter);
+        if (window->IsFloating() || window->Expanded() || window->IsFullscreen())
+            Restack();
     }
-
-    UpdateAllBars();
+    auto* previous = m_repository.Focused();
+    if (previous != window)
+    {
+        m_repository.ClearFocus();
+        window->SetFocused(true);
+        m_workspaces.Get(window->Workspace()).Tree().Focus(window);
+        m_connection.SetActiveWindow(m_atoms, window->Id());
+        if (previous)
+            RefreshBorderColor(previous);
+        RefreshBorderColor(window);
+        UpdateAllBars();
+    }
+    if (!m_lockScreen.IsLocked() && !m_launcher.IsOpen() && !m_notepad.IsOpen() && !m_powerMenu.IsOpen())
+        m_connection.SetInputFocus(window->Id());
 }
 
 void WindowManager::FocusNextAvailable()
@@ -2327,7 +2231,10 @@ void WindowManager::FocusNextAvailableOn(Monitor& monitor)
 
     if (!visible.empty())
     {
-        Focus(visible.front()->Id());
+        auto* latest = *std::max_element(visible.begin(), visible.end(), [](auto* a, auto* b) {
+            return a->RaiseSerial() < b->RaiseSerial();
+        });
+        Focus(latest->Id(), false);
         return;
     }
 
@@ -2403,11 +2310,12 @@ void WindowManager::Arrange()
     // hiding it" instead of "the client actually went away".
     for (ManagedWindow* window : m_repository.All())
     {
-        if (window->IsScratchpad() || window == m_activeDragWindow)
+        if (window->IsScratchpad())
             continue;
 
-        if (isVisible(window->Workspace()))
+        if (isVisible(window->Workspace()) && !window->Hints().minimized)
             continue;
+        CancelInteraction(window);
 
         XWindowAttributes attrs{};
 
@@ -2421,16 +2329,9 @@ void WindowManager::Arrange()
     for (const auto& monitor : m_monitors.All())
         ArrangeMonitor(*monitor);
 
+    Restack();
+    ReconcileFocus();
     UpdateAllBars();
-
-    // Every Raise() above (a newly-mapped window, a floating window,
-    // a fullscreen window) happened *after* the Launcher/Notepad were
-    // last raised, which - left alone - would leave whichever one is
-    // currently open stacked underneath something else even though it
-    // still holds real input focus. Always give it the last word on
-    // stacking order.
-    RaiseModalWindows();
-
     m_connection.Flush();
 }
 
@@ -2453,91 +2354,31 @@ void WindowManager::ArrangeMonitor(Monitor& monitor)
     if (!workspace->Tree().Empty())
         m_layout.Apply(workspace->Tree().Root(), tilingArea, params);
 
-    ManagedWindow* fullscreenWindow = nullptr;
-    ManagedWindow* focusedFloating = nullptr;
-    std::vector<ManagedWindow*> floatingTier;
-
     for (ManagedWindow* window : m_repository.Visible(workspace->Id()))
     {
-        // Bookkeeping (IPC/`kohikoctl clients` reporting, and Focus()'s
-        // "which monitor does this window's workspace live on"
-        // lookups) - kept current for every visible window on every
-        // pass, not just when a window first lands here.
         window->SetMonitor(monitor.Id());
-
-        if (window == m_activeDragWindow)
-            continue; // being driven directly by the Swap drag right now - don't snap it back
-
+        if (window == m_activeDragWindow || window == m_activeResizeWindow)
+            continue;
+        m_animator.Cancel(window);
+        // The BSP pass always computes the normal leaf. For a float the
+        // equivalent source is its saved rect, never last frame's overlay.
+        Rect rect = window->IsFloating() ? window->FloatingGeometry() : window->Geometry();
+        if (window->Hints().horizontal)
+        {
+            rect.x = tilingArea.x;
+            rect.width = tilingArea.width;
+        }
+        if (window->Hints().vertical)
+        {
+            rect.y = tilingArea.y;
+            rect.height = tilingArea.height;
+        }
         if (window->IsFullscreen())
-        {
-            fullscreenWindow = window;
-            continue;
-        }
-
-        if (window->IsFloating())
-        {
-            m_connection.MoveResizeWindow(window->Id(), window->Geometry());
-            m_connection.SetBorderWidth(window->Id(), window->BorderWidth());
-            m_connection.MapWindow(window->Id());
-
-            // A window that has only just become floating has no
-            // ticket yet (see ManagedWindow::SetRaiseSerial()): it is
-            // the newest member of the tier.
-            if (window->RaiseSerial() == 0)
-                window->SetRaiseSerial(++m_raiseCounter);
-
-            floatingTier.push_back(window);
-
-            if (window->Focused())
-                focusedFloating = window;
-
-            continue;
-        }
-
-        // No longer part of the floating tier (a window that went back
-        // to tiled): forget the ticket so it gets a fresh one if it
-        // ever floats again.
-        window->SetRaiseSerial(0);
-
-        m_connection.MoveResizeWindow(window->Id(), window->Geometry());
-        m_connection.SetBorderWidth(window->Id(), window->BorderWidth());
+            rect = monitor.Geometry();
+        window->SetGeometry(rect);
+        m_connection.SetBorderWidth(window->Id(), window->DisplayBorder());
+        m_connection.MoveResizeWindow(window->Id(), rect);
         m_connection.MapWindow(window->Id());
-    }
-
-    // Every floating window goes back above every tile (mapping a tile
-    // just now - or a swap drag carrying one - may have put it on top),
-    // and the floating windows keep the order they already had: oldest
-    // ticket first, so the most recently raised ends up on top. The
-    // focused floating window is always last, as before, so it can
-    // never end up hidden under another floating one. Previously this
-    // loop raised each floating window in repository order, which
-    // reshuffled overlapping floating windows on every layout change.
-    std::stable_sort(floatingTier.begin(), floatingTier.end(),
-        [focusedFloating](const ManagedWindow* a, const ManagedWindow* b)
-        {
-            if ((a == focusedFloating) != (b == focusedFloating))
-                return b == focusedFloating;
-
-            return a->RaiseSerial() < b->RaiseSerial();
-        });
-
-    for (ManagedWindow* window : floatingTier)
-        m_connection.Raise(window->Id());
-
-    if (fullscreenWindow)
-    {
-        const Rect& full = monitor.Geometry();
-
-        m_connection.MoveResizeWindow(fullscreenWindow->Id(), full);
-        m_connection.SetBorderWidth(fullscreenWindow->Id(), 0);
-        m_connection.MapWindow(fullscreenWindow->Id());
-        m_connection.Raise(fullscreenWindow->Id());
-
-        // Keep bookkeeping (IPC/`kohikoctl clients` reporting) in sync
-        // with what's actually on screen - the tree still computed a
-        // tiled-slot rect for this leaf above, but that's not where
-        // the window really is right now.
-        fullscreenWindow->SetGeometry(full);
     }
 }
 
@@ -2700,44 +2541,7 @@ bool WindowManager::IsWorkspaceVisible(int workspaceId) const
 void WindowManager::FocusMonitor(Monitor& monitor)
 {
     m_monitors.SetFocused(&monitor);
-
-    Workspace* workspace = monitor.ActiveWorkspace();
-    auto visible = workspace ? m_repository.Visible(workspace->Id()) : std::vector<ManagedWindow*>{};
-
-    if (!visible.empty())
-    {
-        Focus(visible.front()->Id());
-        return;
-    }
-
-    // A shown scratchpad window is a global overlay, not tied to any
-    // one workspace - WindowRepository::Visible() deliberately excludes
-    // it (see its own comment) so it never gets counted as "the"
-    // window for a workspace it isn't really on. But while it's the
-    // only thing actually on screen for this monitor, it still needs
-    // real X input focus, or the very next workspace switch back to
-    // this monitor silently drops focus to nothing: the window stays
-    // visible but unfocused, and every focused-window command
-    // (releasing it via toggle_floating, closing it, typing into it)
-    // quietly stops working until it's hidden and shown again.
-    if (m_scratchpad.HasWindow() && m_scratchpad.IsVisible())
-    {
-        ManagedWindow* scratch = m_repository.Get(m_scratchpad.Window());
-
-        if (scratch && scratch->Monitor() == monitor.Id())
-        {
-            Focus(scratch->Id());
-            return;
-        }
-    }
-
-    // Nothing on this monitor to focus - clear real X input focus
-    // (Focus(id) is never reached to do it for us) while still making
-    // sure every bar reflects current state.
-    m_repository.ClearFocus();
-    m_connection.SetInputFocus(m_connection.Root());
-    m_connection.SetActiveWindow(m_atoms, None);
-    UpdateAllBars();
+    FocusNextAvailableOn(monitor);
 }
 
 void WindowManager::FocusMonitorCommand(const std::string& arg)
@@ -2883,6 +2687,7 @@ void WindowManager::MoveFocusedToWorkspace(int id)
             // onto an already-full workspace does elsewhere: land
             // floating instead, whenever it does eventually un-fullscreen.
             window->SetPreviousState(WindowState::Floating);
+            window->SetFloatingGeometry(CenteredFloatingRect(referenceMonitor, 0.5f, 0.5f));
         }
     }
 
@@ -2896,9 +2701,9 @@ void WindowManager::MoveFocusedToWorkspace(int id)
     // re-home its absolute coordinates into that monitor's space, the
     // same way MoveWindowToMonitor() does for an explicit monitor move,
     // so it doesn't just vanish off both screens.
-    if (!wasTiled && !wasFullscreenTile && window->IsFloating() && shownOn && shownOn != &FocusedMonitor())
+    if (!wasTiled && !wasFullscreenTile && shownOn && shownOn != &FocusedMonitor())
     {
-        Rect relocated = RelocateRectToMonitor(window->Geometry(), FocusedMonitor().WorkArea(), shownOn->WorkArea());
+        Rect relocated = RelocateRectToMonitor(window->FloatingGeometry(), FocusedMonitor().WorkArea(), shownOn->WorkArea());
         window->SetGeometry(relocated);
         window->SetFloatingGeometry(relocated);
     }
@@ -3018,7 +2823,7 @@ void WindowManager::MoveWindowToMonitor(ManagedWindow* window, Monitor& target)
         // docked to the analogous corner) - see
         // RelocateRectToMonitor()'s comment.
         Rect fromArea = sourceMonitor ? sourceMonitor->WorkArea() : target.WorkArea();
-        Rect relocated = RelocateRectToMonitor(window->Geometry(), fromArea, target.WorkArea());
+        Rect relocated = RelocateRectToMonitor(window->FloatingGeometry(), fromArea, target.WorkArea());
 
         window->SetGeometry(relocated);
         window->SetFloatingGeometry(relocated);
@@ -3052,12 +2857,15 @@ void WindowManager::ToggleFloating()
 
     if (!window || window->IsFullscreen())
         return;
+    if (window->Expanded())
+        ChangeState(window, 0, m_atoms.NET_WM_STATE_MAXIMIZED_VERT, m_atoms.NET_WM_STATE_MAXIMIZED_HORZ);
 
     if (window->IsScratchpad())
     {
         // Release it from the scratchpad slot into an ordinary
         // floating window on the focused monitor's current workspace.
         m_scratchpad.Forget(window->Id());
+        window->SetFloatingGeometry(window->Geometry());
         window->SetWorkspace(FocusedWorkspaceId());
         window->SetMonitor(FocusedMonitor().Id());
         window->SetState(WindowState::Floating);
@@ -3108,20 +2916,7 @@ void WindowManager::ToggleFloating()
 
 void WindowManager::ToggleFullscreen()
 {
-    ManagedWindow* window = m_repository.Focused();
-
-    if (!window)
-        return;
-
-    if (window->IsFullscreen())
-        window->SetState(window->PreviousState());
-    else
-    {
-        window->SetPreviousState(window->State());
-        window->SetState(WindowState::Fullscreen);
-    }
-
-    Arrange();
+    ChangeState(m_repository.Focused(), 2, m_atoms.NET_WM_STATE_FULLSCREEN);
 }
 
 void WindowManager::ToggleScratchpadForFocused()
@@ -3183,8 +2978,7 @@ void WindowManager::ToggleScratchpadForFocused()
         m_connection.MoveResizeWindow(window->Id(), geometry);
         m_connection.SetBorderWidth(window->Id(), window->BorderWidth());
         m_connection.MapWindow(window->Id());
-        m_connection.Raise(window->Id());
-        RaiseModalWindows();
+        Restack();
 
         Focus(window->Id());
         UpdateAllBars();
@@ -3194,6 +2988,7 @@ void WindowManager::ToggleScratchpadForFocused()
         window->IgnoreNextUnmap();
         m_connection.UnmapWindow(window->Id());
 
+        Restack();
         if (window->Focused())
             FocusNextAvailable();
 
@@ -3215,7 +3010,7 @@ void WindowManager::FocusDirection(Direction direction)
 {
     ManagedWindow* window = m_repository.Focused();
 
-    if (!window || !window->IsTiled())
+    if (!window || !window->IsTiled() || window->Expanded())
         return;
 
     ManagedWindow* neighbor =
@@ -3229,7 +3024,7 @@ void WindowManager::MoveFocusedDirection(Direction direction)
 {
     ManagedWindow* window = m_repository.Focused();
 
-    if (!window || !window->IsTiled())
+    if (!window || !window->IsTiled() || window->Expanded())
         return;
 
     ManagedWindow* neighbor =
@@ -3269,7 +3064,7 @@ void WindowManager::RotateFocused()
 {
     ManagedWindow* window = m_repository.Focused();
 
-    if (!window || !window->IsTiled())
+    if (!window || !window->IsTiled() || window->Expanded())
         return;
 
     m_workspaces.Get(window->Workspace()).Tree().Rotate(window);
@@ -3284,7 +3079,7 @@ void WindowManager::FlipFocused()
 {
     ManagedWindow* window = m_repository.Focused();
 
-    if (!window || !window->IsTiled())
+    if (!window || !window->IsTiled() || window->Expanded())
         return;
 
     m_workspaces.Get(window->Workspace()).Tree().Flip(window);
@@ -4373,7 +4168,7 @@ void WindowManager::RelocateOrphanedFloatingWindows()
         if (!floatingLike)
             continue; // a tiled (or fullscreen-while-tiled) window's tree ratios adapt to whatever monitor lays it out - nothing to fix
 
-        Point center(window->Geometry().CenterX(), window->Geometry().CenterY());
+        Point center(window->FloatingGeometry().CenterX(), window->FloatingGeometry().CenterY());
 
         if (m_monitors.Containing(center))
             continue; // still lands on some connected monitor - leave it exactly where it was
@@ -4391,9 +4186,9 @@ void WindowManager::RelocateOrphanedFloatingWindows()
         // wouldn't.
         const Rect& workArea = target.WorkArea();
 
-        if (window->Geometry().width <= workArea.width && window->Geometry().height <= workArea.height)
+        if (window->FloatingGeometry().width <= workArea.width && window->FloatingGeometry().height <= workArea.height)
         {
-            Rect resized = window->Geometry();
+            Rect resized = window->FloatingGeometry();
             resized.x = workArea.x + (workArea.width  - resized.width)  / 2;
             resized.y = workArea.y + (workArea.height - resized.height) / 2;
             geometry = resized.ClampedTo(workArea, m_config.GetInt("general.border_size", 2));
@@ -4621,52 +4416,6 @@ void WindowManager::LogWindowRuleMatches(
         Logger::Info(who + " did not match these rules for the same application: " + skipped);
 }
 
-void WindowManager::NoteRaised(ManagedWindow* window)
-{
-    if (window && window->IsFloating())
-        window->SetRaiseSerial(++m_raiseCounter);
-}
-
-void WindowManager::RestackTileBelowFloating(ManagedWindow* tile)
-{
-    if (!tile)
-        return;
-
-    // The lowest window of the tier that must stay above every tile:
-    // the floating windows on this workspace, a fullscreen window, and
-    // the scratchpad if it is showing. Floating windows are compared by
-    // their raise ticket (lowest = lowest in the stack, the invariant
-    // ArrangeMonitor() maintains); a fullscreen window and the
-    // scratchpad are raised after the floating ones, so they only matter
-    // when there is no floating window at all.
-    ManagedWindow* lowest = nullptr;
-    ManagedWindow* topTierOther = nullptr;
-
-    for (ManagedWindow* other : m_repository.Visible(tile->Workspace()))
-    {
-        if (other == tile)
-            continue;
-
-        if (other->IsFloating())
-        {
-            if (!lowest || other->RaiseSerial() < lowest->RaiseSerial())
-                lowest = other;
-        }
-        else if (other->IsFullscreen())
-        {
-            topTierOther = other;
-        }
-    }
-
-    if (!lowest && m_scratchpad.HasWindow() && m_scratchpad.IsVisible())
-        topTierOther = m_repository.Get(m_scratchpad.Window());
-
-    ManagedWindow* anchor = lowest ? lowest : topTierOther;
-
-    if (anchor)
-        m_connection.StackBelow(tile->Id(), anchor->Id());
-}
-
 void WindowManager::RaiseModalWindows()
 {
     // LockScreen first, unconditionally, and returns immediately if
@@ -4735,6 +4484,10 @@ std::string WindowManager::DumpClientsJson() const
             << ",\"width\":" << r.width << ",\"height\":" << r.height << ","
             << "\"floating\":" << Json::Boolean(window->IsFloating()) << ","
             << "\"fullscreen\":" << Json::Boolean(window->IsFullscreen()) << ","
+            << "\"maximized\":" << Json::Boolean(window->Maximized()) << ","
+            << "\"maximizedVert\":" << Json::Boolean(window->Hints().vertical) << ","
+            << "\"maximizedHorz\":" << Json::Boolean(window->Hints().horizontal) << ","
+            << "\"minimized\":" << Json::Boolean(window->Hints().minimized) << ","
             << "\"scratchpad\":" << Json::Boolean(window->IsScratchpad()) << ","
             << "\"focused\":" << Json::Boolean(window->Focused())
             << "}";

@@ -36,6 +36,10 @@ Command Command::Parse(const std::string& text)
     {
         command.type = CommandType::ToggleFloating;
     }
+    else if (action == "maximize" || action == "togglemaximize")
+    {
+        command.type = CommandType::ToggleMaximize;
+    }
     else if (action == "fullscreen" || action == "togglefullscreen")
     {
         command.type = CommandType::ToggleFullscreen;

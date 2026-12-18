@@ -106,6 +106,48 @@ def round_trip():
     dispatch('workspace', '1')
 
 
+def key(name, down):
+    xtest.fake_input(d, X.KeyPress if down else X.KeyRelease,
+                     d.keysym_to_keycode(XK.string_to_keysym(name)))
+
+
+def shortcut(*names):
+    for name in names:
+        key(name, True)
+    for name in reversed(names):
+        key(name, False)
+    d.sync()
+
+
+def drag(start, end, button=1, during=None):
+    xtest.fake_input(d, X.MotionNotify, x=start[0], y=start[1])
+    key('Super_L', True)
+    xtest.fake_input(d, X.ButtonPress, button)
+    xtest.fake_input(d, X.MotionNotify, x=end[0], y=end[1])
+    d.sync()
+    if during:
+        during()
+    xtest.fake_input(d, X.ButtonRelease, button)
+    key('Super_L', False)
+    d.sync()
+
+
+def destroy(w):
+    w.destroy()
+    d.sync()
+    expect('unmanaged after destroy', lambda: not client(w))
+
+
+def mode(name):
+    path = Path(config)
+    lines = path.read_text().splitlines()
+    path.write_text(''.join(('general.window_management_mode=' + name
+                             if line.startswith('general.window_management_mode=') else line)
+                            + '\n' for line in lines))
+    ipc('reload')
+    expect('mode ' + name, lambda: ipc('mode') == name)
+
+
 def stacking():
     large = create('Float', 900, 700, color=0x0000FF)
     small = create('Float', 240, 180)
@@ -114,26 +156,174 @@ def stacking():
     expect('focus exposed large', lambda: focused(large))
     round_trip()
     expect('small remains above large after workspace return', lambda: ordered(large, small))
+    expect('pixel at overlap belongs to red client',
+           lambda: int.from_bytes(root.get_image(960, 540, 1, 1, X.ZPixmap, 0xffffff).data,
+                                  sys.byteorder) & 0xffffff == 0xff0000)
+    mid = create('Float', 620, 460)
+    for i in range(6):
+        mode(('Adaptive', 'Rules')[i % 2])
+        round_trip()
+        expect('triple overlap retains size order', lambda: ordered(large, mid, small))
+    change(large, 1, above)
+    expect('explicit above overrides size', lambda: ordered(mid, small, large))
+    change(large, 0, above)
+    expect('above removed', lambda: ordered(large, mid, small))
+    click(600, 480)
+    expect('large active behind small', lambda: focused(large))
+    before = geom(large)
+    drag((960, 540), (1080, 610))
+    expect('drag targets visible small client',
+           lambda: focused(small) and geom(small)[:2] == (960, 533) and geom(large) == before)
+    small.configure(width=800, height=600)
+    d.sync()
+    expect('resize reverses overlap priority', lambda: ordered(large, small, mid))
+    small.configure(x=0, y=30, width=620, height=460)
+    d.sync()
+    expect('equal area uses last activation', lambda: ordered(mid, small))
+    small.configure(x=670, y=320)
+    d.sync()
+    expect('equal sizes overlap', lambda: geom(small)[:2] == (670, 320) and ordered(mid, small))
+    message(mid, '_NET_ACTIVE_WINDOW', 2)
+    expect('explicit equal-sized activation raises immediately', lambda: focused(mid) and ordered(small, mid))
+    round_trip()
+    expect('equal order survives workspace return', lambda: ordered(small, mid))
+    destroy(mid)
+    expect('close top client', lambda: ordered(large, small) and focused(small))
+    dispatch('togglefloating')
+    expect('float to tile', lambda: not client(small)['floating'] and ordered(small, large))
+    dispatch('togglefloating')
+    expect('tile to float', lambda: ordered(large, small) and client(small)['floating'])
+
+
+work_area = (0, 26, 1920, 1054, 0)
+screen = (0, 0, 1920, 1080, 0)
 
 
 def maximize():
     left, right = create('Left'), create('Right')
+    original = geom(left), geom(right)
     change(left, 1, vert, horz)
     expect('maximization fills work area and activates left',
-           lambda: focused(left) and ordered(right, left) and geom(left) == (0, 26, 1920, 1054, 0))
+           lambda: focused(left) and ordered(right, left) and geom(left) == work_area)
+    expect('both maximize flags', lambda: set(prop(left, state)) == {vert, horz})
+    dispatch('focus', 'next')
+    dispatch('focus', 'right')
+    message(right, '_NET_ACTIVE_WINDOW', 2)
+    right.set_input_focus(X.RevertToPointerRoot, X.CurrentTime)
+    d.sync()
+    expect('blocked activation and direct X focus theft', lambda: focused(left))
+    while d.pending_events():
+        d.next_event()
+    # The passive button grab freezes pointer delivery until the WM replays
+    # the press. A sync on this connection is not a barrier on the WM.
+    def received(kind):
+        while d.pending_events():
+            event = d.next_event()
+            if event.type == kind:
+                assert event.window == left, event
+                return True
+        return False
+    click(1550, 600)
+    expect('actual click delivered to maximized owner', lambda: received(X.ButtonPress))
+    shortcut('a')
+    expect('actual key delivered to maximized owner', lambda: received(X.KeyPress))
+    for _ in range(3):
+        round_trip()
+        expect('workspace preserves activation and maximization',
+               lambda: focused(left) and ordered(right, left) and geom(left) == work_area)
+    dispatch('fullscreen')
+    expect('fullscreen nested over max', lambda: geom(left) == screen and
+           set(prop(left, state)) == {vert, horz, full})
+    change(left, 0, full)
+    expect('leaving fullscreen restores max', lambda: geom(left) == work_area and focused(left))
+    shortcut('Super_L', 'm')
+    expect('key restores exact BSP slots', lambda: (geom(left), geom(right)) == original)
+    shortcut('Super_L', 'm')
+    expect('key re-maximizes', lambda: geom(left) == work_area)
+    def check_carried():
+        expect('drag picks maximized tile across underlying split',
+               lambda: focused(left) and geom(left)[1] == original[0][1] + 50 and geom(right) == original[1])
+    drag((1460, 500), (1400, 550), during=check_carried)
+    expect('drop swaps intended client', lambda: geom(left) == original[1] and focused(left))
+    dispatch('maximize')
+    expect('maximize after swap', lambda: geom(left) == work_area)
+    shortcut('Super_L', 'Shift_L', '2')
+    expect('keyboard transfer follows active XID', lambda: client(left)['workspace'] == 2 and
+           client(right)['workspace'] == 1 and focused(right) and left.get_attributes().map_state == X.IsUnmapped)
+    dispatch('workspace', '2')
+    expect('transferred window retains max', lambda: geom(left) == work_area and focused(left))
+    dispatch('movetoworkspace', '1')
+    dispatch('workspace', '1')
+    expect('return to populated workspace', lambda: focused(left) and ordered(right, left))
+    message(left, 'WM_CHANGE_STATE', 3)
+    expect('iconify releases focus', lambda: focused(right) and left.get_attributes().map_state == X.IsUnmapped
+           and geom(right) == work_area and hidden in prop(left, state) and prop(left, atom('WM_STATE'))[0] == 3)
+    left.map()
+    d.sync()
+    expect('deiconify restores maximization', lambda: focused(left) and ordered(right, left)
+           and geom(left) == work_area and hidden not in prop(left, state))
+    destroy(left)
+    expect('close restores visible focus and whole BSP area', lambda: focused(right) and geom(right) == work_area)
+
+
+def dialogs():
+    tile = create('Base')
+    owner = create('Float', 640, 480)
+    original = geom(owner)
+    extra = atom('_KOHIKO_TEST_UNRELATED')
+    owner.change_property(state, Xatom.ATOM, 32, [extra, vert])
+    d.sync()
+    expect('vertical state independent', lambda: geom(owner) == (original[0], 26, 640, 1054, 0))
+    change(owner, 1, horz)
+    expect('second axis completes maximize', lambda: geom(owner) == work_area)
+    dialog = create('Dialog', 390, 210, parent=owner, hints=[modal])
+    expect('modal accessible above max', lambda: ordered(tile, owner, dialog) and focused(dialog))
+    click(100, 170)
+    round_trip()
+    expect('modal survives parent click and workspace return', lambda: focused(dialog) and ordered(owner, dialog))
+    change(owner, 1, full)
+    expect('modal above fullscreen owner', lambda: geom(owner) == screen and ordered(owner, dialog)
+           and focused(dialog))
+    child = create('Child', 230, 160, parent=dialog)
+    expect('nested transient', lambda: ordered(owner, dialog, child) and focused(child))
+    destroy(child)
+    destroy(dialog)
+    expect('focus returns to fullscreen owner', lambda: focused(owner))
+    change(owner, 0, full)
+    change(owner, 0, vert, horz)
+    expect('exact floating restore, unrelated hint retained',
+           lambda: geom(owner) == original and prop(owner, state) == [extra])
+    change(owner, 1, vert, horz)
+    expect('maximize before move', lambda: geom(owner) == work_area)
+    underlying = geom(tile)
+    drag((1440, 540), (1500, 580))
+    expect('restore and move expanded float only', lambda: focused(owner) and geom(tile) == underlying
+           and geom(owner) != original and geom(owner)[2:] == original[2:] and prop(owner, state) == [extra])
+    dispatch('maximize')
+    drag((1300, 600), (1420, 690), button=3)
+    expect('resize targets maximized float only', lambda: focused(owner) and geom(tile) == underlying
+           and geom(owner)[2:4] == (760, 570))
+    destroy(owner)
+    pre = create('Float', 520, 330, hints=[vert, horz])
+    expect('pre-map request', lambda: geom(pre) == work_area and focused(pre))
+    dispatch('maximize')
+    expect('pre-map restore', lambda: geom(pre)[2:4] == (520, 330))
 
 
 failures = []
-for case in (stacking, maximize):
-    try:
-        case()
-    except AssertionError as error:
-        failures.append(str(error))
-    finally:
-        for c in json.loads(ipc('clients')):
-            d.create_resource_object('window', c['id']).destroy()
-        d.sync()
-        expect('clean up clients', lambda: not json.loads(ipc('clients')))
+for case in (stacking, maximize, dialogs):
+    for policy in ('Rules', 'Adaptive'):
+        mode(policy)
+        try:
+            case()
+        except AssertionError as error:
+            failures.append(f'{case.__name__} {policy}: {error}')
+        finally:
+            for c in json.loads(ipc('clients')):
+                d.create_resource_object('window', c['id']).destroy()
+            d.sync()
+            expect('clean up clients', lambda: not json.loads(ipc('clients')))
+            dispatch('workspace', '1')
 if failures:
     raise AssertionError('\n'.join(failures))
 print(checks, 'checks passed')
