@@ -213,6 +213,7 @@ public:
 private:
     Atom atom(const char* name) { return XInternAtom(display_, name, False); }
     bool listenSocket() {
+        if (socketPath_.empty() || socketPath_.size() >= sizeof(sockaddr_un::sun_path)) return false;
         struct stat st{};
         if (lstat(socketPath_.c_str(), &st) == 0) {
             // Don't unlink an arbitrary pre-existing file or an active server.
@@ -228,7 +229,6 @@ private:
         server_ = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
         if (server_ < 0) return false;
         sockaddr_un sa{}; sa.sun_family = AF_UNIX;
-        if (socketPath_.size() >= sizeof(sa.sun_path)) return false;
         std::strcpy(sa.sun_path, socketPath_.c_str());
         if (bind(server_, (sockaddr*)&sa, sizeof(sa)) != 0) return false;
         socketCreated_ = true;

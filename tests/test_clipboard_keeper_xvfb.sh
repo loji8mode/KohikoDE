@@ -4,7 +4,8 @@ set -eu
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 CLIPBOARD_EXE=${KOHIKO_CLIPBOARD_BINARY:-"$ROOT/kohiko-clipboard"}
 TEST_CLIENT_EXE=${KOHIKO_TEST_CLIENT_BINARY:-"$ROOT/build/test_clipboard_live"}
-TMPDIR_TEST=$(mktemp -d)
+# The clipboard CLI uses AF_UNIX. A long build TMPDIR can exceed sun_path.
+TMPDIR_TEST=$(mktemp -d /tmp/kohiko-clipboard.XXXXXXXX)
 cleanup() {
     [ -z "${owner:-}" ] || kill "$owner" 2>/dev/null || :
     [ -z "${keeper:-}" ] || kill "$keeper" 2>/dev/null || :
