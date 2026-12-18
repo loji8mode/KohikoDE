@@ -39,7 +39,7 @@ echo "==> Checking installed Arch dependencies (local queries only)"
 # Use the actual toolchain dependencies instead of requiring all of base-devel.
 required=(
     gcc make pkgconf libx11 imlib2 libxft fontconfig pam libxrandr libxss
-    dbus libpipewire pipewire librsvg ttf-dejavu
+    dbus glib2 shared-mime-info xdg-utils libpipewire pipewire librsvg ttf-dejavu
     xorg-server xorg-server-common xf86-input-libinput libinput
 )
 # Deptest prints unsatisfied targets with status 127. Treat database and
@@ -93,7 +93,7 @@ for tool in g++ make pkg-config nproc sudo; do
     command -v "$tool" >/dev/null || dependency_error "missing command: $tool"
 done
 pkg-config --print-errors --exists x11 imlib2 xft fontconfig xrandr xscrnsaver \
-    dbus-1 libpipewire-0.3 librsvg-2.0 ||
+    gio-unix-2.0 dbus-1 libpipewire-0.3 librsvg-2.0 ||
     dependency_error "pkg-config cannot find the build modules listed above."
 
 if ! command -v flameshot >/dev/null; then

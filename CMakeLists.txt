@@ -45,6 +45,7 @@ endif()
 # warning) rather than failing the whole project's build if it's
 # missing.
 pkg_check_modules(DBus IMPORTED_TARGET dbus-1)
+pkg_check_modules(Gio REQUIRED IMPORTED_TARGET gio-unix-2.0)
 
 # libpipewire - kohiko-audio's only audio backend (see
 # include/PipeWireClient.h) - also folded into the
@@ -74,6 +75,7 @@ file(GLOB KOHIKO_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/*.cpp)
 # infrastructure, built as their own targets further down) still get
 # the GUI-only exclusion, for the same "lightweight WM binary" reason.
 list(REMOVE_ITEM KOHIKO_SOURCES
+    ${CMAKE_SOURCE_DIR}/src/Applications.cpp
     ${CMAKE_SOURCE_DIR}/src/SettingsWindow.cpp
     ${CMAKE_SOURCE_DIR}/src/WindowRuleDraft.cpp
     ${CMAKE_SOURCE_DIR}/src/ChooseWindowDialog.cpp
@@ -105,7 +107,7 @@ list(REMOVE_ITEM KOHIKO_SOURCES
 
 add_executable(kohiko ${KOHIKO_SOURCES})
 target_include_directories(kohiko PRIVATE ${CMAKE_SOURCE_DIR}/include ${X11_INCLUDE_DIR})
-target_link_libraries(kohiko PRIVATE ${X11_LIBRARIES} PkgConfig::Xft PkgConfig::Imlib2 ${PAM_LIBRARY})
+target_link_libraries(kohiko PRIVATE PkgConfig::Gio ${X11_LIBRARIES} PkgConfig::Xft PkgConfig::Imlib2 ${PAM_LIBRARY})
 target_compile_options(kohiko PRIVATE -Wall -Wextra)
 
 # Multi-monitor geometry via XRandr, enabled only if it's actually
@@ -143,13 +145,15 @@ target_compile_options(kohikoctl PRIVATE -Wall -Wextra)
 
 # --- kohiko-settings: Kohiko Settings' GUI ---------------------------------------
 #
-# A completely ordinary X11 client application, not part of the WM
-# process at all - see include/SettingsWindow.h. Only needs
-# X11/Xft/fontconfig, all of which `kohiko` itself already requires
-# above, so this adds no new dependency to the project as a whole.
-# Installing Kohiko always installs this alongside it (see this
-# file's own install() below) - it's part of Kohiko itself, not a
-# separate package.
+# The selector and opener share GIO integration. Keep the picker UI
+# and default association editor outside the window manager.
+add_library(kohiko-applications STATIC src/Applications.cpp src/AppIndex.cpp src/DesktopEntry.cpp
+    src/IconResolver.cpp src/IniFile.cpp src/Xdg.cpp src/Utils.cpp)
+target_include_directories(kohiko-applications PUBLIC include)
+target_link_libraries(kohiko-applications PUBLIC PkgConfig::Gio)
+target_compile_options(kohiko-applications PRIVATE -Wall -Wextra)
+add_executable(kohiko-open tools/kohiko-open.cpp)
+target_link_libraries(kohiko-open PRIVATE kohiko-applications)
 
 add_executable(kohiko-settings
     tools/kohiko-settings.cpp
@@ -164,7 +168,7 @@ add_executable(kohiko-settings
     src/Logger.cpp
 )
 target_include_directories(kohiko-settings PRIVATE ${CMAKE_SOURCE_DIR}/include ${X11_INCLUDE_DIR})
-target_link_libraries(kohiko-settings PRIVATE ${X11_LIBRARIES} PkgConfig::Xft)
+target_link_libraries(kohiko-settings PRIVATE kohiko-applications PkgConfig::Imlib2 ${X11_LIBRARIES} PkgConfig::Xft)
 target_compile_options(kohiko-settings PRIVATE -Wall -Wextra)
 
 # --- kohiko-choose-window: the explicit per-application window rule chooser ------
@@ -622,6 +626,12 @@ add_executable(test_desktopentry
     src/Utils.cpp
 )
 target_include_directories(test_desktopentry PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_link_libraries(test_desktopentry PRIVATE PkgConfig::Gio)
+add_executable(test_appindex tests/test_appindex.cpp src/AppIndex.cpp src/DesktopEntry.cpp
+    src/IniFile.cpp src/IconResolver.cpp src/Xdg.cpp src/Utils.cpp)
+target_include_directories(test_appindex PRIVATE include)
+target_link_libraries(test_appindex PRIVATE PkgConfig::Gio)
+add_test(NAME AppIndex COMMAND test_appindex)
 add_test(NAME DesktopEntry COMMAND test_desktopentry)
 
 # Pure logic + plain file I/O, no X11 needed - covers the
@@ -835,6 +845,8 @@ add_test(
 # tests/test_zen_chooser_dialog_live.sh (the real dialog driven with real
 # key events) needs the x11_input helper, which only the Makefile builds
 # (build/x11_input); run it through `make test`.
+add_test(NAME ApplicationsLive COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_applications.sh
+    $<TARGET_FILE:kohiko-open> $<TARGET_FILE:kohiko-settings>)
 add_test(
     NAME InstallArch
     COMMAND bash ${CMAKE_SOURCE_DIR}/tests/test_install_arch.sh
@@ -856,7 +868,9 @@ add_test(
 
 # --- install ------------------------------------------------------------------------
 
-install(TARGETS kohiko kohikoctl kohiko-settings kohiko-choose-window kohiko-clipboard RUNTIME DESTINATION bin)
+install(PROGRAMS scripts/xdg-open DESTINATION libexec/kohiko)
+install(FILES desktop/kohiko-portals.conf DESTINATION share/xdg-desktop-portal)
+install(TARGETS kohiko kohiko-open kohikoctl kohiko-settings kohiko-choose-window kohiko-clipboard RUNTIME DESTINATION bin)
 install(FILES desktop/kohiko-clipboard.desktop DESTINATION /etc/xdg/autostart)
 install(FILES config/default.conf DESTINATION share/kohiko)
 file(GLOB WALLPAPER_ASSETS ${CMAKE_SOURCE_DIR}/assets/wallpapers/*.png)

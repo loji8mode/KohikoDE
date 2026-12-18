@@ -21,9 +21,12 @@ CXXFLAGS ?= -std=c++20 -O2 -Wall -Wextra
 DEPFLAGS := -MMD -MP
 
 INCLUDES := -Iinclude
+GIO_FLAGS := $(shell pkg-config --cflags gio-unix-2.0)
+GIO_LIBS := $(shell pkg-config --libs gio-unix-2.0)
+build/Process.o build/DesktopEntry.o build/Applications.o build/kohiko-open-main.o: INCLUDES += $(GIO_FLAGS)
 INCLUDES += $(shell pkg-config --cflags xft fontconfig)
 
-LIBS := -lX11 -lImlib2 -lpam
+LIBS := -lX11 -lImlib2 -lpam $(GIO_LIBS)
 LIBS += $(shell pkg-config --libs xft fontconfig)
 
 # SettingsWindow.cpp exists only for kohiko-settings (its own separate
@@ -51,7 +54,7 @@ DESKTOP_APP_ONLY_SRC := src/PipeWireClient.cpp src/NetworkManagerClient.cpp src/
 # ChooseWindowModel.cpp has no X11 in it but is part of that tool only.
 CHOOSER_SRC := src/ChooseWindowDialog.cpp src/ChooseWindowModel.cpp
 
-GUI_ONLY_SRC := src/SettingsWindow.cpp src/WindowRuleDraft.cpp $(CHOOSER_SRC) $(DESKTOP_SHARED_SRC) $(DESKTOP_APP_ONLY_SRC)
+GUI_ONLY_SRC := src/Applications.cpp src/SettingsWindow.cpp src/WindowRuleDraft.cpp $(CHOOSER_SRC) $(DESKTOP_SHARED_SRC) $(DESKTOP_APP_ONLY_SRC)
 
 SRC := $(filter-out $(GUI_ONLY_SRC),$(wildcard src/*.cpp))
 OBJ := $(patsubst src/%.cpp,build/%.o,$(SRC))
@@ -127,7 +130,9 @@ DESKTOP_COMMON_OBJ := build/Font.o build/Config.o build/IconResolver.o build/Xdg
 
 .PHONY: all clean test install uninstall clipboard-test
 
-all: kohiko kohikoctl kohiko-settings kohiko-choose-window kohiko-clipboard
+INDEX_OBJ := build/AppIndex.o build/DesktopEntry.o build/IniFile.o build/IconResolver.o build/Xdg.o build/Utils.o
+APP_OBJ := $(INDEX_OBJ) build/Applications.o
+all: kohiko kohiko-open kohikoctl kohiko-settings kohiko-choose-window kohiko-clipboard
 
 ifeq ($(KOHIKO_HAVE_PIPEWIRE)-$(KOHIKO_HAVE_DBUS_PKG)-$(KOHIKO_HAVE_LIBRSVG),yes-yes-yes)
 all: kohiko-audio kohiko-network kohiko-bluetooth kohiko-audio-tray kohiko-network-tray kohiko-bluetooth-tray
@@ -156,12 +161,15 @@ clipboard-test: kohiko-clipboard build/test_clipboard_live
 kohikoctl: tools/kohikoctl.cpp src/IpcPath.cpp src/AutologinConfigurator.cpp src/ConsoleAutologinConfigurator.cpp src/Utils.cpp
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@
 
-# A completely ordinary X11 client application (not part of the WM
-# process at all - see include/SettingsWindow.h) - only needs
-# X11/Xft/fontconfig, all of which `kohiko` itself already requires,
-# so this adds no new dependency to the project as a whole.
-kohiko-settings: $(SETTINGS_OBJ) build/kohiko-settings-main.o
-	$(CXX) $(CXXFLAGS) $^ -o $@ -lX11 $(shell pkg-config --libs xft fontconfig)
+# The command-line opener and Settings share one GIO integration layer.
+kohiko-open: $(APP_OBJ) build/kohiko-open-main.o
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(GIO_LIBS)
+
+build/kohiko-open-main.o: tools/kohiko-open.cpp | build
+	$(CXX) $(CXXFLAGS) $(DEPFLAGS) $(INCLUDES) -c $< -o $@
+
+kohiko-settings: $(SETTINGS_OBJ) $(APP_OBJ) build/kohiko-settings-main.o
+	$(CXX) $(CXXFLAGS) $^ -o $@ -lX11 -lImlib2 $(GIO_LIBS) $(shell pkg-config --libs xft fontconfig)
 
 build/kohiko-settings-main.o: tools/kohiko-settings.cpp | build
 	$(CXX) $(CXXFLAGS) $(DEPFLAGS) $(INCLUDES) -c $< -o $@
@@ -256,7 +264,7 @@ ifeq ($(KOHIKO_HAVE_PIPEWIRE)-$(KOHIKO_HAVE_DBUS_PKG)-$(KOHIKO_HAVE_LIBRSVG),yes
     TEST_TRAY_REDRAW := build/tray_redraw_probe
 endif
 
-test: all build/test_placementhabits build/test_clipboard_live build/x11_test_client build/test_bsptree build/test_launcherscoring build/test_windowrule build/test_windowruledraft build/test_windowrulestore build/test_autostartplan build/test_choosewindowmodel build/test_dbusvalue build/test_sessionstore build/test_configmigration build/test_recoverymode build/test_lockrecovery build/test_appdirwatcher build/test_autologinconfigurator build/test_consoleautologinconfigurator build/test_wallpapermanager build/test_desktopentry build/test_iconresolver build/test_eventloop build/test_windowplacementnotice build/test_rect_clamping build/test_notificationlayout build/test_devicenotificationdiff build/test_barlayout build/test_operationworker build/x11_input build/x11_probe build/lock_probe_app build/launch_or_raise_probe $(TEST_NETWORKMANAGERCLIENT) $(TEST_SCROLLHITTEST) $(TEST_NETWORKWINDOW) $(TEST_NETWORKMANAGER_LIVE_HARNESS) $(TEST_BLUETOOTHWINDOW) $(TEST_AUDIO_LIVE_DEPS) $(TEST_TRAY_REDRAW)
+test: all build/test_appindex build/test_placementhabits build/test_clipboard_live build/x11_test_client build/test_bsptree build/test_launcherscoring build/test_windowrule build/test_windowruledraft build/test_windowrulestore build/test_autostartplan build/test_choosewindowmodel build/test_dbusvalue build/test_sessionstore build/test_configmigration build/test_recoverymode build/test_lockrecovery build/test_appdirwatcher build/test_autologinconfigurator build/test_consoleautologinconfigurator build/test_wallpapermanager build/test_desktopentry build/test_iconresolver build/test_eventloop build/test_windowplacementnotice build/test_rect_clamping build/test_notificationlayout build/test_devicenotificationdiff build/test_barlayout build/test_operationworker build/x11_input build/x11_probe build/lock_probe_app build/launch_or_raise_probe $(TEST_NETWORKMANAGERCLIENT) $(TEST_SCROLLHITTEST) $(TEST_NETWORKWINDOW) $(TEST_NETWORKMANAGER_LIVE_HARNESS) $(TEST_BLUETOOTHWINDOW) $(TEST_AUDIO_LIVE_DEPS) $(TEST_TRAY_REDRAW)
 	./build/test_bsptree
 	./build/test_launcherscoring
 	./build/test_windowrule
@@ -273,6 +281,7 @@ test: all build/test_placementhabits build/test_clipboard_live build/x11_test_cl
 	./build/test_autologinconfigurator
 	./build/test_consoleautologinconfigurator
 	./build/test_wallpapermanager
+	./build/test_appindex
 	./build/test_desktopentry
 	./build/test_iconresolver
 	./build/test_eventloop
@@ -287,6 +296,7 @@ test: all build/test_placementhabits build/test_clipboard_live build/x11_test_cl
 	sh tests/test_zen_window_rules_live.sh
 	sh tests/test_zen_chooser_dialog_live.sh
 	bash tests/test_install_arch.sh
+	sh tests/test_applications.sh
 	sh tests/test_version_consistency.sh
 	sh tests/test_launcher_live.sh
 	sh tests/test_taskbar_click_live.sh
@@ -471,8 +481,11 @@ build/test_wallpapermanager: tests/test_wallpapermanager.cpp src/WallpaperManage
 # comment). Redirects XDG_CONFIG_HOME/XDG_CONFIG_DIRS/PATH to
 # throwaway temp locations itself (see the file), same as
 # test_sessionstore redirecting XDG_DATA_HOME.
+build/test_appindex: tests/test_appindex.cpp $(INDEX_OBJ) | build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(GIO_LIBS)
+
 build/test_desktopentry: tests/test_desktopentry.cpp src/DesktopEntry.cpp src/IniFile.cpp src/Xdg.cpp src/Utils.cpp | build
-	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $(GIO_FLAGS) $^ -o $@ $(GIO_LIBS)
 
 # Pure logic + plain file I/O, no X11 needed - covers the
 # "-symbolic" fallback in IconResolver::Resolve() (see IconResolver.h)
@@ -658,8 +671,11 @@ build/test_notificationcenter: tests/test_notificationcenter.cpp $(DESKTOP_COMMO
 # other XDG-compliant one) through completely ordinary desktop-file
 # indexing - nothing is hardcoded into Launcher.cpp/AppIndex.cpp
 # to make that happen.
-install: kohiko kohikoctl kohiko-settings kohiko-choose-window kohiko-clipboard
+install: kohiko kohiko-open kohikoctl kohiko-settings kohiko-choose-window kohiko-clipboard
 	install -Dm755 kohiko $(DESTDIR)/usr/local/bin/kohiko
+	install -Dm755 kohiko-open $(DESTDIR)/usr/local/bin/kohiko-open
+	install -Dm755 scripts/xdg-open $(DESTDIR)/usr/local/libexec/kohiko/xdg-open
+	install -Dm644 desktop/kohiko-portals.conf $(DESTDIR)/usr/local/share/xdg-desktop-portal/kohiko-portals.conf
 	install -Dm755 kohikoctl $(DESTDIR)/usr/local/bin/kohikoctl
 	install -Dm755 kohiko-clipboard $(DESTDIR)/usr/local/bin/kohiko-clipboard
 	install -Dm644 desktop/kohiko-clipboard.desktop $(DESTDIR)/etc/xdg/autostart/kohiko-clipboard.desktop
@@ -744,6 +760,9 @@ endif
 # a bug, and the symmetry makes that easy to spot on review.
 uninstall: uninstall-desktop-apps
 	rm -f $(DESTDIR)/usr/local/bin/kohiko
+	rm -f $(DESTDIR)/usr/local/bin/kohiko-open
+	rm -f $(DESTDIR)/usr/local/libexec/kohiko/xdg-open
+	rm -f $(DESTDIR)/usr/local/share/xdg-desktop-portal/kohiko-portals.conf
 	rm -f $(DESTDIR)/usr/local/bin/kohikoctl
 	rm -f $(DESTDIR)/usr/local/bin/kohiko-clipboard
 	rm -f $(DESTDIR)/etc/xdg/autostart/kohiko-clipboard.desktop
@@ -783,7 +802,7 @@ uninstall-desktop-apps:
 endif
 
 clean:
-	rm -rf build kohiko kohikoctl kohiko-settings kohiko-choose-window kohiko-clipboard \
+	rm -rf build kohiko kohiko-open kohikoctl kohiko-settings kohiko-choose-window kohiko-clipboard \
 		kohiko-audio kohiko-network kohiko-bluetooth \
 		kohiko-audio-tray kohiko-network-tray kohiko-bluetooth-tray
 

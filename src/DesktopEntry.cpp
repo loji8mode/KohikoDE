@@ -1,6 +1,7 @@
 #include "DesktopEntry.h"
 
-#include "IniFile.h"
+#include <glib.h>
+#include <memory>
 #include "Utils.h"
 
 #include <unistd.h>
@@ -16,106 +17,95 @@ namespace
 
 constexpr const char* kGroup = "Desktop Entry";
 
-// Every field code the spec defines - none of them can be usefully
-// substituted here (there's no file/URL list to hand the launched
-// program yet), so they're just stripped, same as the code this
-// replaces already did, just with the full set instead of a partial
-// one.
-std::string StripFieldCodes(
-    std::string exec)
+std::string Take(char* value)
 {
-    static constexpr std::array<const char*, 11> kCodes =
-    {
-        "%f", "%F", "%u", "%U", "%d", "%D",
-        "%n", "%N", "%i", "%c", "%k"
-    };
-
-    for (const char* code : kCodes)
-    {
-        std::size_t pos = exec.find(code);
-
-        if (pos != std::string::npos)
-            exec.erase(pos);
-    }
-
-    while (!exec.empty() &&
-           std::isspace(static_cast<unsigned char>(exec.back())))
-    {
-        exec.pop_back();
-    }
-
-    return exec;
+    std::string text = value ? value : "";
+    g_free(value);
+    return text;
+}
 }
 
+static std::string Program(const std::string& exec)
+{
+    char** argv = nullptr;
+    if (!g_shell_parse_argv(exec.c_str(), nullptr, &argv, nullptr))
+        return {};
+    std::string binary = argv[0];
+    g_strfreev(argv);
+    return binary;
 }
 
 std::string DesktopEntry::ExecBinary() const
 {
-    if (exec.empty())
-        return "";
-
-    std::vector<std::string> tokens = Utils::SplitWhitespace(exec);
-
-    if (tokens.empty())
-        return "";
-
-    std::string token = tokens.front();
-
-    // A quoted program path ("/opt/My App/app" arg) keeps its leading
-    // quote through the whitespace split above - strip it before
-    // taking the basename, or every quoted Exec= dedups as unique.
-    if (token.front() == '"' || token.front() == '\'')
-        token.erase(0, 1);
-
-    return std::filesystem::path(token).filename().string();
+    return std::filesystem::path(Program(exec)).filename().string();
 }
 
-std::optional<DesktopEntry> ParseDesktopFile(
-    const std::filesystem::path& path,
-    int sourcePriority)
+bool ValidDesktopExec(const std::string& exec)
 {
-    IniFile ini;
+    // Unknown field codes are invalid. A literal percent is written %%.
+    int inputs = 0;
+    for (size_t i = 0; i < exec.size(); ++i)
+    {
+        if (exec[i] != '%') continue;
+        if (++i == exec.size() || std::string_view("fFuUick%dDnNvm").find(exec[i]) == std::string_view::npos)
+            return false;
+        if (std::string_view("fFuU").find(exec[i]) != std::string_view::npos && ++inputs > 1)
+            return false;
+    }
+    return true;
+}
 
-    if (!ini.Load(path) || !ini.HasGroup(kGroup))
+std::optional<DesktopEntry> ParseDesktopFile(const std::filesystem::path& path, int priority)
+{
+    std::unique_ptr<GKeyFile, decltype(&g_key_file_unref)> ini(g_key_file_new(), g_key_file_unref);
+    auto* file = ini.get();
+    if (!g_key_file_load_from_file(file, path.c_str(), G_KEY_FILE_NONE, nullptr) ||
+        !g_key_file_has_group(file, kGroup))
         return std::nullopt;
 
+    auto text = [&](const char* key) { return Take(g_key_file_get_string(file, kGroup, key, nullptr)); };
+    auto localized = [&](const char* key) {
+        return Take(g_key_file_get_locale_string(file, kGroup, key, nullptr, nullptr));
+    };
+    auto list = [&](const char* key) {
+        char** values = g_key_file_get_locale_string_list(file, kGroup, key, nullptr, nullptr, nullptr);
+        std::vector<std::string> result;
+        for (int i = 0; values && values[i]; ++i)
+            if (*values[i]) result.emplace_back(values[i]);
+        g_strfreev(values);
+        return result;
+    };
+    auto flag = [&](const char* key) { return g_key_file_get_boolean(file, kGroup, key, nullptr); };
     DesktopEntry entry;
-
     entry.desktopId = path.stem().string();
     entry.sourcePath = path.string();
-    entry.sourcePriority = sourcePriority;
-
-    entry.type = ini.Get(kGroup, "Type", "Application");
-    entry.name = ini.Get(kGroup, "Name");
-    entry.genericName = ini.Get(kGroup, "GenericName");
-    entry.comment = ini.Get(kGroup, "Comment");
-    entry.icon = ini.Get(kGroup, "Icon");
-    entry.startupWMClass = ini.Get(kGroup, "StartupWMClass");
-    entry.tryExec = ini.Get(kGroup, "TryExec");
-
-    entry.exec = StripFieldCodes(ini.Get(kGroup, "Exec"));
-
-    entry.noDisplay = ini.GetBool(kGroup, "NoDisplay", false);
-    entry.hidden = ini.GetBool(kGroup, "Hidden", false);
-    entry.terminal = ini.GetBool(kGroup, "Terminal", false);
-    entry.autostartEnabled = ini.GetBool(kGroup, "X-GNOME-Autostart-enabled", true);
-
-    entry.categories = ini.GetList(kGroup, "Categories");
-    entry.keywords = ini.GetList(kGroup, "Keywords");
-    entry.onlyShowIn = ini.GetList(kGroup, "OnlyShowIn");
-    entry.notShowIn = ini.GetList(kGroup, "NotShowIn");
-
+    entry.sourcePriority = priority;
+    entry.type = text("Type");
+    entry.name = localized("Name");
+    entry.genericName = localized("GenericName");
+    entry.comment = localized("Comment");
+    entry.icon = text("Icon");
+    entry.startupWMClass = text("StartupWMClass");
+    entry.tryExec = text("TryExec");
+    entry.exec = text("Exec");
+    entry.noDisplay = flag("NoDisplay");
+    entry.hidden = flag("Hidden");
+    entry.terminal = flag("Terminal");
+    entry.activatable = flag("DBusActivatable");
+    entry.autostartEnabled = !g_key_file_has_key(file, kGroup, "X-GNOME-Autostart-enabled", nullptr) ||
+                              flag("X-GNOME-Autostart-enabled");
+    entry.categories = list("Categories");
+    entry.keywords = list("Keywords");
+    entry.onlyShowIn = list("OnlyShowIn");
+    entry.notShowIn = list("NotShowIn");
+    entry.mimeTypes = list("MimeType");
     return entry;
 }
 
 namespace
 {
 
-// $XDG_CURRENT_DESKTOP is a colon-separated list (e.g.
-// "ubuntu:GNOME") - Kohiko itself never sets it, so on most Kohiko
-// sessions this comes back empty, which PassesShowIn() below treats
-// as "unknown environment, don't filter by OnlyShowIn/NotShowIn"
-// rather than hiding every entry that specifies either key.
+// The session exports a colon-separated desktop list.
 std::vector<std::string> CurrentDesktopNames()
 {
     const char* raw = std::getenv("XDG_CURRENT_DESKTOP");
@@ -170,36 +160,8 @@ bool PassesShowIn(
 bool TryExecFound(
     const std::string& tryExec)
 {
-    if (tryExec.find('/') != std::string::npos)
-        return ::access(tryExec.c_str(), X_OK) == 0; // absolute (or otherwise slash-containing) path - check directly, no PATH search
-
-    const char* pathEnv = std::getenv("PATH");
-    std::string path = (pathEnv && pathEnv[0] != '\0') ?
-        pathEnv :
-        "/usr/local/bin:/usr/bin:/bin"; // glibc's own confstr(_CS_PATH) fallback for a missing $PATH
-
-    std::size_t pos = 0;
-
-    while (pos <= path.size())
-    {
-        std::size_t end = path.find(':', pos);
-
-        if (end == std::string::npos)
-            end = path.size();
-
-        if (end > pos)
-        {
-            std::filesystem::path candidate =
-                std::filesystem::path(path.substr(pos, end - pos)) / tryExec;
-
-            if (::access(candidate.c_str(), X_OK) == 0)
-                return true;
-        }
-
-        pos = end + 1;
-    }
-
-    return false;
+    if (tryExec.empty()) return false;
+    return !Take(g_find_program_in_path(tryExec.c_str())).empty();
 }
 
 }
@@ -211,11 +173,12 @@ bool ShouldDisplay(
     if (entry.type != "Application")
         return false;
 
-    if (!includeHiddenNoDisplay && (entry.noDisplay || entry.hidden))
+    if (entry.hidden || (entry.noDisplay && !includeHiddenNoDisplay) || entry.name.empty())
         return false;
 
-    if (entry.exec.empty())
-        return false; // nothing to launch - not a real, runnable application
+    if (!ValidDesktopExec(entry.exec) || (!entry.activatable && (entry.exec.empty() || !TryExecFound(Program(entry.exec)))) ||
+        (!entry.tryExec.empty() && !TryExecFound(entry.tryExec)))
+        return false;
 
     if (!PassesShowIn(entry))
         return false;
@@ -232,8 +195,8 @@ bool ShouldAutostart(
     if (entry.hidden)
         return false; // deliberately NOT noDisplay too - see this function's header comment
 
-    if (entry.exec.empty())
-        return false; // nothing to launch
+    if (!ValidDesktopExec(entry.exec) || (entry.exec.empty() && !entry.activatable))
+        return false;
 
     if (!entry.autostartEnabled)
         return false;

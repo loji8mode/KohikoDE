@@ -17,7 +17,7 @@ namespace Kohiko
 
 struct DesktopEntry
 {
-    std::string desktopId;   // filename without ".desktop" (freedesktop's own notion of "the" ID for a given entry)
+    std::string desktopId;   // internal ID without suffix, preserved for launch history
     std::string sourcePath;  // absolute path to the file this was parsed from
 
     // Lower sourcePriority means "found in a directory the user/admin
@@ -31,7 +31,7 @@ struct DesktopEntry
     std::string genericName;
     std::string comment;
 
-    std::string exec;        // Exec=, with %f/%F/%u/%U/... field codes stripped (nothing left to substitute them with here)
+    std::string exec;        // complete Exec template, never shell source
     std::string tryExec;     // TryExec= - a binary that must exist on PATH for this entry to be valid
     std::string icon;        // Icon= - a bare theme icon name, or an absolute path
     std::string startupWMClass;
@@ -45,6 +45,8 @@ struct DesktopEntry
     bool noDisplay = false;
     bool hidden = false;
     bool terminal = false;
+    bool activatable = false;
+    std::vector<std::string> mimeTypes;
 
     // X-GNOME-Autostart-enabled - not part of the formal Desktop Entry
     // Specification, but a de-facto extension the Desktop Application
@@ -60,12 +62,11 @@ struct DesktopEntry
     // which sets this to false).
     bool autostartEnabled = true;
 
-    // First whitespace-separated token of `exec`, with any leading
-    // path stripped - used both for dedup (two desktop files that
-    // Exec the same binary are almost certainly the same app under
-    // two names) and as a fallback search field.
+    // Basename of the parsed executable for launcher search.
     std::string ExecBinary() const;
 };
+
+bool ValidDesktopExec(const std::string& exec);
 
 // Parses a single .desktop file. Returns std::nullopt if the file
 // couldn't be read, or has no [Desktop Entry] group at all (some
@@ -79,9 +80,7 @@ std::optional<DesktopEntry> ParseDesktopFile(
 // makes sense to show given the current desktop environment
 // (OnlyShowIn/NotShowIn against $XDG_CURRENT_DESKTOP), and has
 // something to actually launch. `includeHiddenNoDisplay` mirrors the
-// task's "unless explicitly enabled in configuration" carve-out for
-// Hidden=true/NoDisplay=true (see `launcher.show_hidden=` in
-// default.conf).
+// launcher.show_hidden setting for NoDisplay. Hidden always masks lower entries.
 bool ShouldDisplay(
     const DesktopEntry& entry,
     bool includeHiddenNoDisplay

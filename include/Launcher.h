@@ -47,6 +47,8 @@ struct LaunchRequest
     {
         Nothing,     // nothing selected / nothing to run (not named None: Xlib #defines it)
         Command,     // run `command` through the shell
+        Application,
+        Uri,
         OpenFolder   // open the folder containing `path` in the file manager
     };
 
@@ -170,7 +172,7 @@ public:
     // CommandType::LauncherReload (default bind Super+Shift+D) and
     // the `reloadlauncher` IPC verb, so it happens on demand instead
     // of on every single Open().
-    void ReloadDesktopEntries();
+    void ReloadDesktopEntries(bool includeFiles = true);
 
 private:
 
@@ -199,10 +201,8 @@ private:
         bool priority
     );
 
-    // Joins any previous build (a no-op if it already finished, which
-    // in practice it always has by the time this runs again) and
-    // starts a fresh one on m_buildThread.
-    void StartIndexRebuild();
+    // Coalesce new inotify events while the worker owns a rebuild.
+    void StartIndexRebuild(bool includeFiles = true);
 
     // Runs entirely on m_buildThread: builds/loads the application
     // index and scans $HOME for the file index, then publishes both
@@ -215,7 +215,8 @@ private:
     // never race this thread's reads of them.
     void RebuildIndexAndFiles(
         bool includeHidden,
-        bool strictFiltering
+        bool strictFiltering,
+        bool includeFiles
     );
 
     // Returns the icon scaled to a 20x20 Pixmap and, via maskOut, the
@@ -275,6 +276,11 @@ private:
     std::string m_fileIconPath;
 
     std::thread m_buildThread;
+    bool m_building = false;
+    bool m_pendingBuild = false;
+    bool m_pendingFiles = false;
+    bool m_pendingHidden = false;
+    bool m_pendingStrict = false;
     bool m_indexRequested = false; // Configure() only kicks off the first background build once
 
     HistoryStore m_history;

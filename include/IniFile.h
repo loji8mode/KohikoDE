@@ -7,23 +7,8 @@
 namespace Kohiko
 {
 
-// Minimal reader for the `[Group]\nkey=value` format shared by three
-// unrelated freedesktop file types Kohiko now needs to read:
-//
-//   - .desktop application entries    ([Desktop Entry], [Desktop Action X])
-//   - icon theme index.theme files    ([Icon Theme], [$size directory])
-//   - GTK's settings.ini              ([Settings])
-//
-// Deliberately not a general-purpose INI library: no writing, no
-// nested includes, no interpolation - just "read groups of key=value
-// pairs in file order" - which is all any of the above need. This
-// keeps that one bit of parsing logic in one place instead of
-// duplicated three times (see DesktopEntry.cpp, IconResolver.cpp).
-//
-// Localized keys (`Name[uk]=...`) are stored under their full
-// bracketed key rather than being special-cased - callers that only
-// ever ask for the bare key ("Name") naturally get the C/untranslated
-// value, which is all Kohiko's launcher needs.
+// Minimal reader for icon themes and GTK settings. Desktop entries
+// use GKeyFile to decode localized keys, lists and backslash escapes.
 class IniFile
 {
 public:

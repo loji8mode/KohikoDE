@@ -60,7 +60,9 @@ std::string IconResolver::DetectSystemThemeName()
     {
         IniFile settings;
 
-        if (settings.Load(home / ".config" / "gtk-3.0" / "settings.ini"))
+        auto config = std::getenv("XDG_CONFIG_HOME");
+        fs::path base = config && *config == '/' ? fs::path(config) : home / ".config";
+        if (settings.Load(base / "gtk-3.0" / "settings.ini"))
         {
             std::string theme = settings.Get("Settings", "gtk-icon-theme-name");
 

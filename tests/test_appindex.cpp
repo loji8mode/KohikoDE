@@ -56,8 +56,20 @@ int main()
     auto stamps = AppIndex::CurrentDirStamps();
     AppIndex::SaveCache(apps, stamps);
     check(AppIndex::IsFresh(stamps), "initial cache");
+    std::vector<IndexedApp> cached;
+    std::vector<AppIndex::DirStamp> saved;
+    check(AppIndex::LoadCache(cached, saved) && cached.size() == apps.size() && saved == stamps &&
+          cached.front().sourcePath == apps.front().sourcePath, "cache file round trip");
     write(user / "test.desktop", "Edited", "/bin/echo %U");
     check(!AppIndex::IsFresh(stamps), "in-place edit invalidates cache");
+    apps = AppIndex::Catalog(false, false);
+    check(find("test") != apps.end() && find("test")->name == "Edited", "refresh edited metadata");
+    fs::remove(user / "mask.desktop");
+    apps = AppIndex::Catalog(false, false);
+    check(find("mask") != apps.end(), "removing tombstone exposes lower priority entry");
+    setenv("XDG_CURRENT_DESKTOP", "Other", 1);
+    apps = AppIndex::Catalog(false, false);
+    check(find("invisible") != apps.end(), "cache separated by desktop context");
     fs::remove_all(root);
     return failures != 0;
 }

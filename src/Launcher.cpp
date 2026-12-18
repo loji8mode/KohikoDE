@@ -554,7 +554,13 @@ LaunchRequest Launcher::TakeLaunchRequest()
 
     if (!command.empty())
     {
-        request.kind = LaunchRequest::Kind::Command;
+        if (!m_matches.empty())
+            request.kind = m_matches[m_selectedIndex].type == MatchType::Application
+                ? LaunchRequest::Kind::Application : LaunchRequest::Kind::Uri;
+        else if (command.find("://") != std::string::npos)
+            request.kind = LaunchRequest::Kind::Uri;
+        else
+            request.kind = LaunchRequest::Kind::Command;
         request.command = std::move(command);
     }
 
@@ -930,7 +936,7 @@ void Launcher::UpdateMatches()
             MatchResult match;
             match.type = MatchType::Application;
             match.label = app.name;
-            match.command = app.exec;
+            match.command = app.desktopId;
             match.desktopId = app.desktopId;
             match.iconPath = app.iconPath;
             match.score = score;
@@ -961,7 +967,23 @@ void Launcher::UpdateMatches()
         }
     }
 
-    BuildInternetMatches(!m_matches.empty());
+    // A pasted URI is an open request, including non-web schemes.
+    // It must never reach the raw command or web-search fallback.
+    const auto colon = m_query.find(':');
+    if (colon != std::string::npos && colon > 0 &&
+        std::isalpha(static_cast<unsigned char>(m_query[0])) &&
+        m_query.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+.-") == colon)
+    {
+        MatchResult match;
+        match.type = MatchType::Internet;
+        match.label = m_query;
+        match.command = m_query;
+        match.priority = true;
+        match.score = 1000;
+        m_matches.push_back(std::move(match));
+    }
+    else
+        BuildInternetMatches(!m_matches.empty());
 
     std::sort(
         m_matches.begin(),
@@ -1043,13 +1065,7 @@ void Launcher::AddInternetMatch(
     match.type = MatchType::Internet;
     match.label = "Search " + DisplayNameForEngine(engineId) + " for \"" + queryText + "\"";
 
-    // xdg-open (not a hardcoded browser) - whatever the person has
-    // set as their default handler for http(s) URLs opens it, exactly
-    // like clicking a link anywhere else on their system would.
-    // Wrapped in single quotes (sh disables all expansion inside
-    // them) rather than double - UrlEncode() never leaves a literal
-    // single quote in the URL, so this can't be broken out of.
-    match.command = "xdg-open '" + url + "'";
+    match.command = url;
 
     match.priority = priority;
     match.score = priority ? 1000 : 0;
@@ -1057,50 +1073,43 @@ void Launcher::AddInternetMatch(
     m_matches.push_back(std::move(match));
 }
 
-void Launcher::StartIndexRebuild()
+void Launcher::StartIndexRebuild(bool includeFiles)
 {
-    // In practice this is always already finished by the time a
-    // second rebuild is requested (ReloadDesktopEntries() is a rare,
-    // deliberate action) - join() just makes that a guarantee instead
-    // of an assumption, so there's never more than one thread writing
-    // m_index/m_files at once.
-    if (m_buildThread.joinable())
-        m_buildThread.join();
-
-    // Captured by value rather than read from `this` inside the
-    // thread - see RebuildIndexAndFiles()'s declaration for why.
-    bool includeHidden = m_showHiddenApps;
-    bool strictFiltering = m_strictFiltering;
-
-    m_buildThread = std::thread([this, includeHidden, strictFiltering]()
     {
-        RebuildIndexAndFiles(includeHidden, strictFiltering);
+        std::lock_guard lock(m_indexMutex);
+        m_pendingHidden = m_showHiddenApps;
+        m_pendingStrict = m_strictFiltering;
+        m_pendingFiles |= includeFiles;
+        m_pendingBuild = true;
+        if (m_building) return;
+        m_building = true;
+    }
+    if (m_buildThread.joinable()) m_buildThread.join();
+    m_buildThread = std::thread([this]() {
+        std::unique_lock lock(m_indexMutex);
+        while (m_pendingBuild)
+        {
+            bool hidden = m_pendingHidden, strict = m_pendingStrict, files = m_pendingFiles;
+            m_pendingBuild = m_pendingFiles = false;
+            lock.unlock();
+            RebuildIndexAndFiles(hidden, strict, files);
+            lock.lock();
+        }
+        m_building = false;
     });
 }
 
-void Launcher::RebuildIndexAndFiles(
-    bool includeHidden,
-    bool strictFiltering)
+void Launcher::RebuildIndexAndFiles(bool includeHidden, bool strictFiltering, bool includeFiles)
 {
-    std::vector<IndexedApp> apps;
-    std::vector<AppIndex::DirStamp> stamps;
-
-    // APPLICATION INDEX: only actually re-scan/re-parse every .desktop
-    // file when the cache is missing or one of the application
-    // directories has changed since it was written - otherwise this
-    // is just reading one small flat file.
-    if (AppIndex::LoadCache(apps, stamps) && AppIndex::IsFresh(stamps))
-    {
-        // cache hit - nothing to rescan
-    }
-    else
-    {
-        apps = AppIndex::Build(includeHidden, strictFiltering);
-        AppIndex::SaveCache(apps, AppIndex::CurrentDirStamps());
-    }
-
+    auto apps = AppIndex::Catalog(includeHidden, strictFiltering);
     Scoring::PrepareForSearch(apps);
 
+    if (!includeFiles)
+    {
+        std::lock_guard lock(m_indexMutex);
+        m_index = std::move(apps);
+        return;
+    }
     std::vector<FileEntry> files = ScanHomeFiles();
 
     // A short-lived resolver is enough here - it's only ever asked
@@ -1208,7 +1217,7 @@ int Launcher::VisibleRows() const
     return (m_geometry.height - startY - 10) / lineHeight;
 }
 
-void Launcher::ReloadDesktopEntries()
+void Launcher::ReloadDesktopEntries(bool includeFiles)
 {
     // Runs on the background thread, same as the initial build - the
     // currently-open (if any) result list keeps showing today's data
@@ -1217,7 +1226,7 @@ void Launcher::ReloadDesktopEntries()
     // published by then. Simpler and just as correct as trying to
     // force an immediate redraw the moment the background thread
     // finishes, which would mean touching X11 from that thread.
-    StartIndexRebuild();
+    StartIndexRebuild(includeFiles);
     UpdateMatches();
 }
 

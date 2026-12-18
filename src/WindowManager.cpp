@@ -215,7 +215,7 @@ void WindowManager::Initialize()
      m_fileManager =
     m_config.GetString(
         "launcher.file_manager",
-        "pcmanfm");
+        "default");
 
     m_ipc.Start(
         IpcSocketPath(),
@@ -384,7 +384,7 @@ AppDirWatcher& WindowManager::AppWatcher()
 void WindowManager::HandleAppDirChanged()
 {
     if (m_appDirWatcher.Poll())
-        m_launcher.ReloadDesktopEntries();
+        m_launcher.ReloadDesktopEntries(false);
 }
 
 SessionLockBridge& WindowManager::LockBridge()
@@ -3172,7 +3172,7 @@ void WindowManager::ReloadConfig()
     m_fileManager =
         m_config.GetString(
             "launcher.file_manager",
-            "pcmanfm");
+            "default");
 
     // Re-applying layouts is harmless (setxkbmap just sets the same
     // thing again) so someone editing `keyboard.layouts` sees it take
@@ -3338,7 +3338,9 @@ void WindowManager::RunAutostart()
 
     for (const AutostartItem& item : plan.launch)
     {
-        pid_t pid = Process::Spawn(item.command, m_connection.DisplayName());
+        pid_t pid = item.source == AutostartItem::Source::Xdg
+            ? Process::SpawnArgs({"kohiko-open", "--autostart", item.desktopId + ".desktop"}, m_connection.DisplayName())
+            : Process::Spawn(item.command, m_connection.DisplayName());
 
         if (pid <= 0)
             continue;
@@ -3554,11 +3556,18 @@ void WindowManager::SubmitLaunch(const LaunchRequest& request)
         {
             std::string folder = fs::path(request.path).parent_path().string();
 
-            Process::Spawn(
-                m_fileManager + " \"" + folder + "\"",
-                m_connection.DisplayName());
+            if (m_fileManager.empty() || m_fileManager == "xdg-open" || m_fileManager == "default")
+                Process::SpawnArgs({"kohiko-open", "--", folder}, m_connection.DisplayName());
+            else
+                Process::SpawnWithPath(m_fileManager, folder, m_connection.DisplayName());
             break;
         }
+        case LaunchRequest::Kind::Application:
+            Process::SpawnArgs({"kohiko-open", "--launch", request.command + ".desktop"}, m_connection.DisplayName());
+            break;
+        case LaunchRequest::Kind::Uri:
+            Process::SpawnArgs({"kohiko-open", "--", request.command}, m_connection.DisplayName());
+            break;
 
         case LaunchRequest::Kind::Command:
             // The workspace this application's window opens on is NOT

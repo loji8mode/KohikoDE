@@ -4,16 +4,9 @@
 #include <string>
 #include <vector>
 
-// Builds and caches the launcher's application list: scans every
-// freedesktop applications directory, parses each .desktop file,
-// drops the ones that shouldn't show up in a launcher, merges in
-// AppStream metadata where it exists, resolves icons, and collapses
-// duplicates down to one entry per real application.
-//
-// Plain data + free functions rather than a class - there's no
-// meaningful state to encapsulate between calls (Launcher already
-// owns the resulting std::vector<IndexedApp> and the mutex guarding
-// it), just a build step and a cache load/save step.
+// Shared XDG desktop inventory. One record per winning desktop ID,
+// including registered NoDisplay handlers for explicit MIME selection.
+// Keep launcher scoring fields out of the persistent cache.
 namespace Kohiko
 {
 
@@ -23,7 +16,11 @@ struct IndexedApp
     std::string name;
     std::string genericName;
     std::string comment;
-    std::string exec;          // cleaned - ready to hand straight to Process::Spawn
+    std::string exec;          // metadata only, launch by desktop ID
+    std::string sourcePath;
+    std::vector<std::string> mimeTypes;
+    bool noDisplay = false;
+    bool helper = false;
     std::string icon;          // raw Icon= value, kept for debugging/cache purposes
     std::string iconPath;      // resolved absolute path - "" if it couldn't be found anywhere
     std::string startupWMClass;
@@ -47,19 +44,19 @@ struct IndexedApp
 namespace AppIndex
 {
 
-// One application directory's modification time, used to tell
-// whether anything has changed since the cache was last written.
+// A directory or file stamp. The first record identifies the environment.
 struct DirStamp
 {
     std::string path;
     std::filesystem::file_time_type mtime;
+    bool operator==(const DirStamp&) const = default;
 };
 
 // The real work: scans Xdg::ApplicationDirs(), parses every
 // .desktop file, filters, deduplicates, merges AppStream metadata and
 // resolves icons via IconResolver. Pure filesystem/string work (never
 // touches X11/Imlib2) - safe to run on a background thread, which is
-// exactly how Launcher uses it (see Launcher::RebuildIndexAsync()).
+// exactly how Launcher uses it (see Launcher::RebuildIndexAndFiles()).
 //
 // `includeHiddenNoDisplay` mirrors `launcher.show_hidden=`;
 // `strictFiltering` mirrors `launcher.strict_filtering=` and enables
@@ -69,6 +66,12 @@ std::vector<IndexedApp> Build(
     bool includeHiddenNoDisplay,
     bool strictFiltering
 );
+
+// The shared on-disk snapshot includes NoDisplay handlers. Filter it
+// for menus only after loading. Reuse unchanged metadata and icon paths.
+std::vector<IndexedApp> Catalog(bool includeNoDisplay, bool strictFiltering);
+std::vector<IndexedApp> Refresh(const std::vector<IndexedApp>& previous,
+    const std::vector<DirStamp>& old, bool includeNoDisplay, bool strictFiltering);
 
 // A stamp for every directory Build() would scan, as of right now.
 std::vector<DirStamp> CurrentDirStamps();

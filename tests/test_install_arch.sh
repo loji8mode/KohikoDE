@@ -30,7 +30,7 @@ case $tool in
                 if [[ $CASE == optional_error ]]; then exit 1; fi
                 if [[ $CASE == optional ]]; then echo bluez-tools; exit 127; fi ;;
             '-T '*)
-                for pkg in gcc make pkgconf libx11 pam xorg-server xorg-server-common xf86-input-libinput libinput; do
+                for pkg in glib2 shared-mime-info xdg-utils gcc make pkgconf libx11 pam xorg-server xorg-server-common xf86-input-libinput libinput; do
                     [[ " $* " == *" $pkg "* ]] || exit 2
                 done
                 case $CASE in
@@ -53,7 +53,7 @@ case $tool in
                 echo "TRANSACTION xorg-server $SERVER -> 26.1.0-1" >> "$LOG"; exit 90 ;;
             *) echo "FORBIDDEN pacman $*" >> "$LOG"; exit 91 ;;
         esac ;;
-    pkg-config) [[ $CASE != modules ]] ;;
+    pkg-config) [[ $* == *gio-unix-2.0* && $CASE != modules ]] ;;
     make) [[ $CASE != build ]] ;;
     sudo)
         if [[ $CASE == uninstall && $* == 'make uninstall' ]]; then exit 0; fi
@@ -160,3 +160,14 @@ grep -qx 'sudo make uninstall' "$log" || fail "missing uninstall"
 grep -qx custom "$home/.config/kohiko/kohiko.conf" || fail "config removed"
 grep -qx existing "$home/.xinitrc" || fail "session removed"
 echo "PASS installer uninstall"
+
+# Even a typo changing the install rule into an all recipe must fail here.
+# Both invocations are dry runs, with no privileges and a throwaway prefix.
+make -C "$root" -Bn DESTDIR="$sandbox/stage" all > "$sandbox/plan"
+if grep -Eq '(^|[[:space:]])(install|sudo|pacman)[[:space:]]|/usr/local/bin/kohiko' "$sandbox/plan"; then
+    fail "build plan includes an installation or system command"
+fi
+make -C "$root" -Bn DESTDIR="$sandbox/stage" install > "$sandbox/plan"
+grep -Fq "$sandbox/stage/usr/local/bin/kohiko-open" "$sandbox/plan" || fail "missing staged opener"
+grep -Fq "$sandbox/stage/usr/local/libexec/kohiko/xdg-open" "$sandbox/plan" || fail "missing private bridge"
+echo "PASS installer build separation"

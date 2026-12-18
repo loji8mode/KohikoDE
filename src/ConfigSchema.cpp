@@ -176,14 +176,13 @@ const std::vector<ConfigOption>& ConfigSchema::All()
         // Launcher
         // ==================================================================
         {
-            "Launcher", "", "launcher.file_manager", ConfigValueType::String, "pcmanfm",
-            "File manager command the launcher opens a folder result with.",
+            "Launcher", "", "launcher.file_manager", ConfigValueType::String, "default",
+            "Use default for the directory handler, or specify a file manager command.",
             {}
         },
         {
             "Launcher", "", "launcher.show_hidden", ConfigValueType::Boolean, "false",
-            "Show .desktop entries marked Hidden=true/NoDisplay=true too, "
-            "instead of skipping them.",
+            "Include NoDisplay applications. Hidden desktop entries remain disabled.",
             {}
         },
         {

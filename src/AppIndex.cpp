@@ -1,4 +1,7 @@
 #include "AppIndex.h"
+#include "AtomicFile.h"
+#include <unordered_set>
+#include <cstdlib>
 
 #include "DesktopEntry.h"
 #include "IconResolver.h"
@@ -35,7 +38,7 @@ std::string ComputeDesktopId(
     const fs::path& base,
     const fs::path& file)
 {
-    fs::path relative = fs::relative(file, base);
+    fs::path relative = file.lexically_relative(base);
     std::string id = relative.string();
 
     for (char& c : id)
@@ -52,185 +55,6 @@ std::string ComputeDesktopId(
     return id;
 }
 
-std::vector<DesktopEntry> ParseAllDesktopEntries(
-    bool includeHiddenNoDisplay,
-    bool strictFiltering)
-{
-    std::vector<DesktopEntry> entries;
-
-    const auto dirs = Xdg::ApplicationDirs();
-
-    for (std::size_t priority = 0; priority < dirs.size(); ++priority)
-    {
-        std::error_code ec;
-
-        if (!fs::exists(dirs[priority], ec) || ec)
-            continue;
-
-        fs::recursive_directory_iterator it(dirs[priority], fs::directory_options::skip_permission_denied, ec);
-        fs::recursive_directory_iterator end;
-
-        for (; it != end && !ec; it.increment(ec))
-        {
-            const fs::path& path = it->path();
-
-            if (path.extension() != ".desktop")
-                continue;
-
-            auto parsed = ParseDesktopFile(path, static_cast<int>(priority));
-
-            if (!parsed)
-                continue;
-
-            parsed->desktopId = ComputeDesktopId(dirs[priority], path);
-
-            if (!ShouldDisplay(*parsed, includeHiddenNoDisplay))
-                continue;
-
-            if (strictFiltering && LooksLikeHelperEntry(*parsed))
-                continue;
-
-            entries.push_back(std::move(*parsed));
-        }
-    }
-
-    return entries;
-}
-
-// ---------------------------------------------------------------
-// Step 2: collapse to one entry per desktop ID, keeping the one from
-// the highest-priority directory - this is the standard freedesktop
-// override mechanism (a user's ~/.local/share/applications/foo.desktop
-// replaces the system one of the same name).
-// ---------------------------------------------------------------
-std::vector<DesktopEntry> DeduplicateByDesktopId(
-    std::vector<DesktopEntry> entries)
-{
-    std::unordered_map<std::string, std::size_t> bestForId; // desktopId -> index into `entries`
-    std::vector<DesktopEntry> result;
-
-    for (auto& entry : entries)
-    {
-        auto [it, inserted] = bestForId.try_emplace(entry.desktopId, result.size());
-
-        if (inserted)
-        {
-            result.push_back(std::move(entry));
-            continue;
-        }
-
-        if (entry.sourcePriority < result[it->second].sourcePriority)
-            result[it->second] = std::move(entry);
-    }
-
-    return result;
-}
-
-// A handful of Exec= binaries that dozens of unrelated applications
-// are launched through (sandboxing wrappers, shell shims, interpreter
-// front-ends) - matching on these directly would wrongly merge every
-// Flatpak app, every shell script, etc. into "one application".
-constexpr std::array<const char*, 9> kGenericExecWrappers =
-{
-    "flatpak", "snap", "sh", "bash", "env",
-    "python3", "python", "gtk-launch", "sh -c",
-};
-
-bool IsGenericWrapper(
-    const std::string& execBinaryLower)
-{
-    for (const char* wrapper : kGenericExecWrappers)
-    {
-        if (execBinaryLower == wrapper)
-            return true;
-    }
-
-    return false;
-}
-
-// Ranks two candidates for "the same application" so DeduplicateAcrossIds()
-// can decide which one to keep - lower sourcePriority (a more
-// user-specific directory) always wins first; among equal-priority
-// candidates, prefer the one with more useful metadata.
-bool IsBetterCandidate(
-    const DesktopEntry& candidate,
-    const DesktopEntry& incumbent)
-{
-    if (candidate.sourcePriority != incumbent.sourcePriority)
-        return candidate.sourcePriority < incumbent.sourcePriority;
-
-    if (candidate.icon.empty() != incumbent.icon.empty())
-        return incumbent.icon.empty();
-
-    if (candidate.startupWMClass.empty() != incumbent.startupWMClass.empty())
-        return incumbent.startupWMClass.empty();
-
-    return candidate.desktopId.size() < incumbent.desktopId.size();
-}
-
-// ---------------------------------------------------------------
-// Step 3: collapse different desktop IDs that nonetheless represent
-// the same application - e.g. a distro packaging both
-// "firefox.desktop" and a stale "firefox-esr.desktop" pointing at the
-// same StartupWMClass/binary, or the "multiple Maps entries" bug the
-// task calls out by name. Matched on StartupWMClass, then Exec
-// binary (skipping generic wrappers), then exact lower-cased Name.
-// ---------------------------------------------------------------
-std::vector<DesktopEntry> DeduplicateAcrossIds(
-    std::vector<DesktopEntry> entries)
-{
-    std::vector<DesktopEntry> accepted;
-
-    std::unordered_map<std::string, std::size_t> byWmClass;
-    std::unordered_map<std::string, std::size_t> byExecBinary;
-    std::unordered_map<std::string, std::size_t> byName;
-
-    for (auto& entry : entries)
-    {
-        std::string wmClass = Utils::Lower(entry.startupWMClass);
-        std::string execBinary = Utils::Lower(entry.ExecBinary());
-        std::string nameKey = Utils::Lower(entry.name);
-
-        std::size_t* existingIndex = nullptr;
-
-        if (!wmClass.empty())
-        {
-            if (auto it = byWmClass.find(wmClass); it != byWmClass.end())
-                existingIndex = &it->second;
-        }
-
-        if (!existingIndex && !execBinary.empty() && !IsGenericWrapper(execBinary))
-        {
-            if (auto it = byExecBinary.find(execBinary); it != byExecBinary.end())
-                existingIndex = &it->second;
-        }
-
-        if (!existingIndex && !nameKey.empty())
-        {
-            if (auto it = byName.find(nameKey); it != byName.end())
-                existingIndex = &it->second;
-        }
-
-        if (existingIndex)
-        {
-            if (IsBetterCandidate(entry, accepted[*existingIndex]))
-                accepted[*existingIndex] = std::move(entry);
-
-            continue;
-        }
-
-        std::size_t newIndex = accepted.size();
-        accepted.push_back(std::move(entry));
-
-        if (!wmClass.empty()) byWmClass.emplace(wmClass, newIndex);
-        if (!execBinary.empty() && !IsGenericWrapper(execBinary)) byExecBinary.emplace(execBinary, newIndex);
-        if (!nameKey.empty()) byName.emplace(nameKey, newIndex);
-    }
-
-    return accepted;
-}
-
-// ---------------------------------------------------------------
 // Step 4: a minimal AppStream reader - not a general XML parser, just
 // enough tag-scraping to pull <id>/<name>/<summary> out of the simple,
 // non-nested elements every metainfo.xml file has (see
@@ -345,45 +169,100 @@ std::unordered_map<std::string, AppStreamInfo> ScanAppStream()
 }
 
 // ---------------------------------------------------------------
-// Step 5: turn the deduplicated DesktopEntry list into IndexedApp
-// records - merging AppStream data and resolving each icon path.
-// ---------------------------------------------------------------
-std::vector<IndexedApp> Finalize(
-    std::vector<DesktopEntry> entries)
+using Time = fs::file_time_type;
+
+Time Modified(const fs::path& path)
 {
-    std::unordered_map<std::string, AppStreamInfo> appStream = ScanAppStream();
-    IconResolver iconResolver;
+    std::error_code ec;
+    auto time = fs::last_write_time(path, ec);
+    return ec ? Time{} : time;
+}
 
-    std::vector<IndexedApp> apps;
-    apps.reserve(entries.size());
-
-    for (auto& entry : entries)
+std::string Context()
+{
+    std::string result = "context";
+    for (auto key : {"LANG", "LANGUAGE", "LC_MESSAGES", "LC_ALL", "XDG_CURRENT_DESKTOP", "PATH", "HOME"})
     {
+        result += ":";
+        if (auto value = std::getenv(key)) result += value;
+    }
+    for (auto& dir : Xdg::ApplicationDirs()) result += ":" + dir.string();
+    if (auto path = std::getenv("PATH"))
+        for (const auto& dir : Utils::Split(path, ':'))
+            if (dir.starts_with("/"))
+                result += ":" + std::to_string(Modified(dir).time_since_epoch().count());
+    return result;
+}
+
+void Filter(std::vector<IndexedApp>& apps, bool includeNoDisplay, bool strict)
+{
+    std::erase_if(apps, [&](const auto& app) {
+        return (!includeNoDisplay && app.noDisplay) || (strict && app.helper);
+    });
+}
+
+std::vector<IndexedApp> Update(const std::vector<IndexedApp>& previous,
+    const std::vector<DirStamp>& old, const std::vector<DirStamp>& now)
+{
+    std::unordered_map<std::string, const IndexedApp*> reusable;
+    std::unordered_map<std::string, Time> times;
+    if (!old.empty() && old.front().path == now.front().path)
+    {
+        for (auto& stamp : old) times.emplace(stamp.path, stamp.mtime);
+        for (auto& app : previous) reusable.emplace(app.sourcePath, &app);
+    }
+    auto dirs = Xdg::ApplicationDirs();
+    std::unordered_set<std::string> seen;
+    std::vector<IndexedApp> apps;
+    std::optional<IconResolver> icons;
+    std::optional<std::unordered_map<std::string, AppStreamInfo>> summaries;
+    for (size_t i = 1; i < now.size(); ++i)
+    {
+        const auto& stamp = now[i];
+        if (!stamp.path.ends_with(".desktop")) continue;
+        size_t priority = 0;
+        while (priority < dirs.size() && !stamp.path.starts_with(dirs[priority].string() + "/"))
+            ++priority;
+        if (priority == dirs.size()) continue;
+        auto id = ComputeDesktopId(dirs[priority], stamp.path);
+        // Claim the ID before parsing. Hidden=true is a tombstone.
+        if (!seen.insert(id).second) continue;
+        auto cached = reusable.find(stamp.path);
+        if (cached != reusable.end() && times[stamp.path] == stamp.mtime)
+        {
+            apps.push_back(*cached->second);
+            continue;
+        }
+        auto entry = ParseDesktopFile(stamp.path, priority);
+        if (!entry || !ShouldDisplay(*entry, true)) continue;
+        entry->desktopId = id;
         IndexedApp app;
-        app.desktopId = std::move(entry.desktopId);
-        app.name = std::move(entry.name);
-        app.genericName = std::move(entry.genericName);
-        app.comment = std::move(entry.comment);
-        app.execBinary = entry.ExecBinary(); // must run before entry.exec is moved out of, below
-        app.exec = std::move(entry.exec);
-        app.icon = std::move(entry.icon);
-        app.startupWMClass = std::move(entry.startupWMClass);
-        app.categories = std::move(entry.categories);
-        app.keywords = std::move(entry.keywords);
-
-        if (auto it = appStream.find(app.desktopId); it != appStream.end() && app.comment.empty())
-            app.comment = it->second.summary;
-
-        app.iconPath = iconResolver.Resolve(app.icon);
-
+        app.desktopId = id;
+        app.sourcePath = stamp.path;
+        app.noDisplay = entry->noDisplay;
+        app.helper = LooksLikeHelperEntry(*entry);
+        app.name = std::move(entry->name);
+        app.genericName = std::move(entry->genericName);
+        app.comment = std::move(entry->comment);
+        app.execBinary = entry->ExecBinary();
+        app.exec = std::move(entry->exec);
+        app.icon = std::move(entry->icon);
+        app.startupWMClass = std::move(entry->startupWMClass);
+        app.categories = std::move(entry->categories);
+        app.keywords = std::move(entry->keywords);
+        app.mimeTypes = std::move(entry->mimeTypes);
+        if (app.comment.empty() && (old.empty() || reusable.empty()))
+        {
+            if (!summaries) summaries = ScanAppStream();
+            if (auto it = summaries->find(id); it != summaries->end()) app.comment = it->second.summary;
+        }
+        if (!icons) icons.emplace();
+        app.iconPath = icons->Resolve(app.icon);
         apps.push_back(std::move(app));
     }
-
-    std::sort(apps.begin(), apps.end(), [](const IndexedApp& a, const IndexedApp& b)
-    {
-        return Utils::Lower(a.name) < Utils::Lower(b.name);
+    std::sort(apps.begin(), apps.end(), [](const auto& a, const auto& b) {
+        return a.name == b.name ? a.desktopId < b.desktopId : a.name < b.name;
     });
-
     return apps;
 }
 
@@ -393,7 +272,7 @@ fs::path CacheFilePath()
 }
 
 constexpr const char kFieldSep = '\x1f';
-constexpr const char* kCacheVersion = "KOHIKO-APPINDEX 3";
+constexpr const char* kCacheVersion = "KOHIKO-APPINDEX 4";
 
 // Cached fields never contain real newlines (desktop entry values are
 // single-line) or the unit-separator byte in practice, but a rogue
@@ -429,51 +308,79 @@ std::string JoinList(
 
 }
 
-std::vector<IndexedApp> Build(
-    bool includeHiddenNoDisplay,
-    bool strictFiltering)
+std::vector<IndexedApp> Build(bool includeNoDisplay, bool strict)
 {
-    std::vector<DesktopEntry> entries = ParseAllDesktopEntries(includeHiddenNoDisplay, strictFiltering);
-    entries = DeduplicateByDesktopId(std::move(entries));
-    entries = DeduplicateAcrossIds(std::move(entries));
+    return Refresh({}, {}, includeNoDisplay, strict);
+}
 
-    return Finalize(std::move(entries));
+// Files edited in place leave parent mtimes unchanged. Reuse the
+// inventory and stat individual paths until a directory actually changes.
+static std::vector<DirStamp> Changes(const std::vector<DirStamp>& old)
+{
+    if (old.empty() || old.front().path != Context()) return CurrentDirStamps();
+    auto now = old;
+    for (size_t i = 1; i < now.size(); ++i)
+    {
+        Time time = Modified(now[i].path);
+        if (time == now[i].mtime) continue;
+        if (!now[i].path.ends_with(".desktop") || time == Time{}) return CurrentDirStamps();
+        now[i].mtime = time;
+    }
+    return now;
+}
+
+std::vector<IndexedApp> Refresh(const std::vector<IndexedApp>& previous,
+    const std::vector<DirStamp>& old, bool includeNoDisplay, bool strict)
+{
+    auto apps = Update(previous, old, Changes(old));
+    Filter(apps, includeNoDisplay, strict);
+    return apps;
+}
+
+std::vector<IndexedApp> Catalog(bool includeNoDisplay, bool strict)
+{
+    std::vector<IndexedApp> apps;
+    std::vector<DirStamp> stamps;
+    LoadCache(apps, stamps);
+    auto now = Changes(stamps);
+    if (now != stamps)
+    {
+        apps = Update(apps, stamps, now);
+        SaveCache(apps, now);
+    }
+    Filter(apps, includeNoDisplay, strict);
+    return apps;
 }
 
 std::vector<DirStamp> CurrentDirStamps()
 {
-    std::vector<DirStamp> stamps;
-
+    std::vector<DirStamp> stamps{{Context(), {}}};
     for (const auto& dir : Xdg::ApplicationDirs())
     {
+        stamps.push_back({dir.string(), Modified(dir)});
+        size_t begin = stamps.size();
         std::error_code ec;
-        auto mtime = fs::last_write_time(dir, ec);
-
-        // A missing directory is still a meaningful stamp (its
-        // "mtime" is the default-constructed sentinel) - if it later
-        // gets created, that's a real change and should invalidate
-        // the cache just like any other modification would.
-        stamps.push_back(DirStamp{dir.string(), ec ? fs::file_time_type{} : mtime});
+        for (fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
+             !ec && it != end; it.increment(ec))
+        {
+            auto path = it->path();
+            std::error_code error;
+            if (it->is_directory(error) || (path.extension() == ".desktop" && it->is_regular_file(error)))
+                stamps.push_back({path.string(), Modified(path)});
+        }
+        std::sort(stamps.begin() + begin, stamps.end(), [](const auto& a, const auto& b) {
+            return a.path < b.path;
+        });
     }
-
     return stamps;
 }
 
-bool IsFresh(
-    const std::vector<DirStamp>& stamps)
+bool IsFresh(const std::vector<DirStamp>& stamps)
 {
-    std::vector<DirStamp> current = CurrentDirStamps();
-
-    if (current.size() != stamps.size())
-        return false;
-
-    for (std::size_t i = 0; i < current.size(); ++i)
-    {
-        if (current[i].path != stamps[i].path || current[i].mtime != stamps[i].mtime)
-            return false;
-    }
-
-    return true;
+    if (stamps.empty() || stamps.front().path != Context()) return false;
+    return std::all_of(stamps.begin() + 1, stamps.end(), [](const auto& stamp) {
+        return Modified(stamp.path) == stamp.mtime;
+    });
 }
 
 bool LoadCache(
@@ -499,6 +406,7 @@ bool LoadCache(
     catch (...) { return false; }
 
     std::vector<DirStamp> stamps;
+    if (dirCount > 200000) return false;
     stamps.reserve(dirCount);
 
     for (std::size_t i = 0; i < dirCount; ++i)
@@ -533,6 +441,7 @@ bool LoadCache(
     catch (...) { return false; }
 
     std::vector<IndexedApp> apps;
+    if (appCount > 100000) return false;
     apps.reserve(appCount);
 
     for (std::size_t i = 0; i < appCount; ++i)
@@ -554,7 +463,7 @@ bool LoadCache(
             pos = sep + 1;
         }
 
-        if (fields.size() != 10)
+        if (fields.size() != 15)
             return false;
 
         IndexedApp app;
@@ -569,16 +478,11 @@ bool LoadCache(
         app.categories = Utils::Split(fields[8], ';');
         app.keywords = Utils::Split(fields[9], ';');
 
-        // execBinary isn't cached separately - it's a cheap,
-        // deterministic function of Exec, re-derived here the same
-        // way Finalize()/DesktopEntry::ExecBinary() compute it.
-        std::vector<std::string> execTokens = Utils::SplitWhitespace(app.exec);
-        std::string firstToken = execTokens.empty() ? "" : execTokens.front();
-
-        if (!firstToken.empty() && (firstToken.front() == '"' || firstToken.front() == '\''))
-            firstToken.erase(0, 1);
-
-        app.execBinary = fs::path(firstToken).filename().string();
+        app.sourcePath = fields[10];
+        app.mimeTypes = Utils::Split(fields[11], ';');
+        app.noDisplay = fields[12] == "1";
+        app.helper = fields[13] == "1";
+        app.execBinary = fields[14];
 
         apps.push_back(std::move(app));
     }
@@ -592,10 +496,7 @@ void SaveCache(
     const std::vector<IndexedApp>& apps,
     const std::vector<DirStamp>& stamps)
 {
-    std::ofstream file(CacheFilePath(), std::ios::trunc);
-
-    if (!file.is_open())
-        return;
+    std::ostringstream file;
 
     file << kCacheVersion << '\n';
     file << stamps.size() << '\n';
@@ -617,9 +518,13 @@ void SaveCache(
             << SanitizeField(app.iconPath) << kFieldSep
             << SanitizeField(app.startupWMClass) << kFieldSep
             << JoinList(app.categories) << kFieldSep
-            << JoinList(app.keywords)
-            << '\n';
+            << JoinList(app.keywords) << kFieldSep
+            << SanitizeField(app.sourcePath) << kFieldSep
+            << JoinList(app.mimeTypes) << kFieldSep
+            << app.noDisplay << kFieldSep << app.helper << kFieldSep
+            << SanitizeField(app.execBinary) << '\n';
     }
+    AtomicWrite(CacheFilePath(), file.str());
 }
 
 }
