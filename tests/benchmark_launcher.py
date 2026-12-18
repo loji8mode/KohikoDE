@@ -1,12 +1,21 @@
 """Run on a disposable Xvfb only. Arguments are WM path and repetition count."""
-import json, os, socket, statistics, subprocess, sys, tempfile, time
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
 from pathlib import Path
 from Xlib import X, XK, display
 from Xlib.ext import xtest
 from PIL import Image
 
 now = time.perf_counter
+if os.environ.get('KOHIKO_TEST_XVFB') != '1':
+    raise SystemExit('Run tests/test_launcher_frames.sh or tests/benchmark_launcher.sh on a disposable display')
 d = display.Display()
+
 def key(name):
     code = d.keysym_to_keycode(XK.string_to_keysym(name))
     for ev in X.KeyPress, X.KeyRelease:
@@ -54,10 +63,12 @@ def run(wm, root):
         (apps/f'test{i}.desktop').write_text(f'[Desktop Entry]\nType=Application\nName=Studio {i:03d}\nExec=/bin/true {i}\nIcon={icons}/{i%48}.png\nGenericName=Media tool\nComment=Sample program\nKeywords=photo;graphics;\n')
     for i in range(2000):
         (root/'home'/f'letter{i}.txt').touch()
+
     def rss():
         return int((proc/'status').read_text().split('VmRSS:')[1].split()[0])
     def cpu():
         return sum(map(int,(proc/'stat').read_text().split()[13:15]))/os.sysconf('SC_CLK_TCK')
+    # Sample the focused, non-blank result area and the first red fixture icon separately.
     def frame():
         return win.get_image(0,45,90,90,X.ZPixmap,0xffffffff).data
     def visible():
@@ -84,7 +95,6 @@ def run(wm, root):
             win=d.create_resource_object('window',ipc()['window'])
             cache=root/'cache/kohiko/app_index.cache'
             wait(cache.exists)
-            catalog=now()
             time.sleep(.25)
             before=rss()
             first=measure()
@@ -113,12 +123,24 @@ def run(wm, root):
                 key('Down')
                 wait(lambda:ipc()['selected']==i+1)
                 scroll.append((now()-start_key)*1000)
+            wheel=[]
+            win.warp_pointer(55, 86)
+            d.sync()
+            offset=ipc()['scroll']
+            for step in range(1, 31):
+                t=now()
+                for ev in X.ButtonPress, X.ButtonRelease:
+                    xtest.fake_input(d, ev, 5)
+                d.sync()
+                wait(lambda: ipc()['scroll'] == offset+step)
+                wheel.append((now()-t)*1000)
             active_ms=1000*(cpu()-c)
             active_pct=active_ms/(now()-active)/10
             after=rss()
             c=cpu()
-            time.sleep(.65)
-            idle=100*(cpu()-c)/.65
+            idle_start=now()
+            time.sleep(1.2)
+            idle=100*(cpu()-c)/(now()-idle_start)
             refresh=[]
             for i in range(5):
                 old=cache.stat().st_ino
@@ -131,8 +153,8 @@ def run(wm, root):
             close()
             ipc('dispatch quit')
             assert p.wait(5)==0
-            return dict(ready=(ready-start)*1000, index=(catalog-ready)*1000, first=first[0], icons=first[1],
-                        warm=[a for a,b in warm], warm_icons=[b for a,b in warm], search=typing, down=scroll,
+            return dict(ready=(ready-start)*1000, first=first[0], icons=first[1],
+                        warm=[a for a,b in warm], warm_icons=[b for a,b in warm], search=typing, down=scroll, wheel=wheel,
                         refresh=refresh, active_ms=active_ms, active_pct=active_pct, idle_pct=idle,
                         closed_KiB=before, open_KiB=after)
         except BaseException:
