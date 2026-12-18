@@ -1215,14 +1215,22 @@ void WindowManager::SwapWindows(ManagedWindow* first, ManagedWindow* second)
     if (!first || !second)
         return;
 
+    const Rect before = first->Geometry();
     m_workspaces.Get(first->Workspace()).Tree().Swap(first, second);
 
     Arrange();
 
     // Only the user-selected tile voted. Automatic nudges call the tree directly.
-    if (auto* monitor = m_monitors.Find(first->Monitor()))
-        m_placement.Active().TileMoved(WindowRule::AppKeyFor(first->ClassName(), first->InstanceName()),
-                                      first->Id(), first->Geometry(), monitor->WorkArea(), first->BorderWidth());
+    if (auto* monitor = m_monitors.Find(first->Monitor()); monitor && !first->Expanded())
+    {
+        if (first->Role().empty() && !first->Parent())
+            m_placement.Active().TileMoved(WindowRule::AppKeyFor(first->ClassName(), first->InstanceName()),
+                                           first->Id(), first->Geometry(), monitor->WorkArea(), first->BorderWidth());
+        auto choices = WindowPreferences::Position(first->Geometry(), monitor->WorkArea(), first->BorderWidth(), true);
+        if (first->Geometry().CenterX() == before.CenterX()) choices.erase("tile-x");
+        if (first->Geometry().CenterY() == before.CenterY()) choices.erase("tile-y");
+        m_placement.Observe(*first, choices);
+    }
 }
 
 void WindowManager::ResizeWindow(ManagedWindow* window, int dx, int dy)
@@ -1380,6 +1388,7 @@ void WindowManager::BeginFloatingDrag(ManagedWindow* window, const Point& cursor
     if (!window || !window->IsFloating())
         return;
 
+    m_dragStartMonitor = window->Monitor();
     m_activeDragWindow = window;
 
     const Rect& geometry = window->Geometry();
@@ -1457,6 +1466,13 @@ void WindowManager::EndFloatingDrag(ManagedWindow* window, const Point& cursor)
     // fully off every monitor.
     Rect finalRect = m_dragCurrentRect.ClampedTo(finalMonitor.WorkArea(), window->BorderWidth());
 
+    if (finalRect != window->FloatingGeometry())
+    {
+        auto choices = WindowPreferences::Position(finalRect, finalMonitor.WorkArea(), window->BorderWidth(), false);
+        if (m_dragStartMonitor != finalMonitor.Id() && m_monitors.All().size() > 1)
+            choices["monitor"] = finalMonitor.Name();
+        m_placement.Observe(*window, choices);
+    }
     window->SetGeometry(finalRect);
     window->SetFloatingGeometry(finalRect);
     window->SetMonitor(finalMonitor.Id());
@@ -1515,9 +1531,19 @@ void WindowManager::EndFloatingResize(ManagedWindow* window, const Point& cursor
 
     Rect rect = ResizedFloatingRect(window, cursor, monitor);
 
+    rect = m_connection.ConstrainSize(window->Id(), rect, monitor.WorkArea(), window->BorderWidth());
+    if (m_resizeFromLeft) rect.x = m_resizeStartRect.Right() - rect.width;
+    if (m_resizeFromTop) rect.y = m_resizeStartRect.Bottom() - rect.height;
+    rect = rect.ClampedTo(monitor.WorkArea(), window->BorderWidth());
+
     m_connection.MoveResizeWindow(window->Id(), rect);
     window->SetGeometry(rect);
     window->SetFloatingGeometry(rect);
+    if (rect.width != m_resizeStartRect.width || rect.height != m_resizeStartRect.height)
+    {
+        auto size = WindowPreferences::Dimensions(rect);
+        m_placement.Observe(*window, {{"size", size}, {"dimensions", size}});
+    }
 
     m_activeResizeWindow = nullptr;
 
@@ -1556,6 +1582,9 @@ std::string WindowManager::HandleIpcCommand(const std::string& request)
 
     if (verb == "clients")
         return DumpClientsJson();
+
+    if (verb == "preferences")
+        return m_placement.Command(request);
 
     if (verb == "mode")
         return ModeName(m_placement.Mode());
@@ -1808,10 +1837,18 @@ void WindowManager::Manage(WindowID id, bool skipXEmbedCheck, bool adopted)
     const PlacementRequest request{
         WindowRule::AppKeyFor(className, instanceName), rules, m_workspaces.Count(),
         session ? session->workspace : 0, startup.value_or(0), parent ? parent->Workspace() : 0,
-        sessionPriority, !adopted && !startup && !isTransient && !isFloatingType
+        sessionPriority, !adopted && !startup && !isTransient && !isFloatingType,
+        WindowPreferences::Key(*window),
+        window->Role().empty() && !isTransient && !isFloatingType
     };
     if (int target = m_placement.Active().Workspace(request))
         window->SetWorkspace(target);
+    else if (request.opportunity && m_monitors.All().size() > 1)
+    {
+        auto preferred = m_placement.Prediction(request.key, "monitor");
+        if (auto* output = m_monitors.FindByName(preferred); output && output->ActiveWorkspace())
+            window->SetWorkspace(output->ActiveWorkspace()->Id());
+    }
 
     // Window Placement: a transient/dialog always follows its parent's
     // *monitor*, not just its workspace - if the parent's workspace is
@@ -1878,7 +1915,10 @@ void WindowManager::Manage(WindowID id, bool skipXEmbedCheck, bool adopted)
     else if (sessionHasFloatOpinion)
         wantsFloat = session->floating;
     else
-        wantsFloat = (isTransient || isFloatingType);
+    {
+        const auto mode = adopted ? std::string{} : m_placement.Prediction(request.key, "mode");
+        wantsFloat = isTransient || mode == "floating" || (mode.empty() && isFloatingType);
+    }
 
     bool sessionPositionRestored = false;
 
@@ -1905,7 +1945,9 @@ void WindowManager::Manage(WindowID id, bool skipXEmbedCheck, bool adopted)
         // exact rectangle it had when Kohiko last exited, which is
         // strictly more precise, so it is left alone.
         if (!sessionGeometry)
-            geometry = FloatingRectAtRuleEdges(geometry, targetMonitor, rules.horizontal, rules.vertical);
+            geometry = PreferredFloat(window, geometry, targetMonitor, rules);
+        else
+            geometry = geometry.ClampedTo(targetMonitor.WorkArea(), window->BorderWidth());
 
         window->SetGeometry(geometry);
         window->SetFloatingGeometry(geometry);
@@ -2000,7 +2042,10 @@ void WindowManager::Manage(WindowID id, bool skipXEmbedCheck, bool adopted)
     if (window->IsTiled() && !sessionPositionRestored)
     {
         int count = m_workspaces.Get(window->Workspace()).Tree().Count();
-        ApplyTileDirections(window, m_placement.Active().TileDirections(request, count));
+        auto directions = m_placement.Active().TileDirections(request, count);
+        if (count >= 2 && !adopted)
+            ApplyRelativeSlot(window, request, targetMonitor);
+        ApplyTileDirections(window, directions);
     }
 
     // A client's own EWMH fullscreen request, made before it was ever
@@ -2264,7 +2309,8 @@ void WindowManager::FocusNextAvailableOn(Monitor& monitor)
     }
 
     m_repository.ClearFocus();
-    m_connection.SetInputFocus(m_connection.Root());
+    if (!m_launcher.IsOpen() && !m_notepad.IsOpen() && !m_powerMenu.IsOpen() && !m_lockScreen.IsLocked())
+        m_connection.SetInputFocus(m_connection.Root());
     m_connection.SetActiveWindow(m_atoms, None);
     UpdateAllBars();
 }
@@ -2362,7 +2408,9 @@ void WindowManager::ArrangeMonitor(Monitor& monitor)
         m_animator.Cancel(window);
         // The BSP pass always computes the normal leaf. For a float the
         // equivalent source is its saved rect, never last frame's overlay.
-        Rect rect = window->IsFloating() ? window->FloatingGeometry() : window->Geometry();
+        Rect rect = window->IsFloating()
+            ? window->FloatingGeometry().ClampedTo(tilingArea, window->BorderWidth())
+            : window->Geometry();
         if (window->Hints().horizontal)
         {
             rect.x = tilingArea.x;
@@ -2603,8 +2651,10 @@ void WindowManager::MoveFocusedToWorkspace(int id)
 
     int oldWorkspaceId = window->Workspace();
 
-    m_placement.Active().WorkspaceMoved(WindowRule::AppKeyFor(window->ClassName(), window->InstanceName()),
-                                       window->Id(), id);
+    if (window->Role().empty() && !window->Parent())
+        m_placement.Active().WorkspaceMoved(WindowRule::AppKeyFor(window->ClassName(), window->InstanceName()),
+                                           window->Id(), id);
+    m_placement.Observe(*window, {{"workspace", std::to_string(id)}});
 
     // Whichever monitor is currently showing the destination workspace
     // is what TryTile()'s capacity math (and the floating fallback's
@@ -2748,6 +2798,8 @@ void WindowManager::MoveFocusedToMonitorCommand(const std::string& arg)
         return;
 
     MoveWindowToMonitor(window, *target);
+    if (target->ActiveWorkspace() && window->Workspace() == target->ActiveWorkspace()->Id())
+        m_placement.Observe(*window, {{"monitor", target->Name()}});
 }
 
 void WindowManager::MoveWindowToMonitor(ManagedWindow* window, Monitor& target)
@@ -2860,6 +2912,7 @@ void WindowManager::ToggleFloating()
     if (window->Expanded())
         ChangeState(window, 0, m_atoms.NET_WM_STATE_MAXIMIZED_VERT, m_atoms.NET_WM_STATE_MAXIMIZED_HORZ);
 
+    const bool wasTiled = window->IsTiled();
     if (window->IsScratchpad())
     {
         // Release it from the scratchpad slot into an ordinary
@@ -2884,7 +2937,8 @@ void WindowManager::ToggleFloating()
         Rect geometry = window->FloatingGeometry();
 
         if (geometry.width <= 0 || geometry.height <= 0)
-            geometry = CenteredFloatingRect(FocusedMonitor(), 0.5f, 0.5f);
+            geometry = PreferredFloat(window, CenteredFloatingRect(referenceMonitor, 0.5f, 0.5f),
+                                      referenceMonitor, ResolveWindowRules(RuleIdentityOf(*window)));
 
         window->SetGeometry(geometry);
         window->SetFloatingGeometry(geometry);
@@ -2911,6 +2965,8 @@ void WindowManager::ToggleFloating()
         }
     }
 
+    if (wasTiled != window->IsTiled())
+        m_placement.Observe(*window, {{"mode", window->IsTiled() ? "tiled" : "floating"}});
     Arrange();
 }
 
@@ -3565,7 +3621,7 @@ void WindowManager::RestoreFocusAfterModal()
     // keeps m_focusBeforeModal current; this check is the backstop.
     ManagedWindow* previous = m_focusBeforeModal != 0 ? m_repository.Get(m_focusBeforeModal) : nullptr;
 
-    if (previous && (previous->IsScratchpad() || IsWorkspaceVisible(previous->Workspace())))
+    if (FocusTarget(previous))
         Focus(m_focusBeforeModal);
     else
         FocusNextAvailable();
@@ -4207,7 +4263,10 @@ void WindowManager::RelocateOrphanedFloatingWindows()
 
 void WindowManager::HandleMonitorTopologyChanged()
 {
+    for (auto* window : m_repository.All())
+        CancelInteraction(window);
     RebuildBars();
+    m_stack.clear();
     RefreshMonitorWorkAreas();
     RelocateOrphanedFloatingWindows();
 
@@ -4484,6 +4543,7 @@ std::string WindowManager::DumpClientsJson() const
             << ",\"width\":" << r.width << ",\"height\":" << r.height << ","
             << "\"floating\":" << Json::Boolean(window->IsFloating()) << ","
             << "\"fullscreen\":" << Json::Boolean(window->IsFullscreen()) << ","
+            << "\"preferenceKey\":" << Json::String(WindowPreferences::Key(*window)) << ","
             << "\"maximized\":" << Json::Boolean(window->Maximized()) << ","
             << "\"maximizedVert\":" << Json::Boolean(window->Hints().vertical) << ","
             << "\"maximizedHorz\":" << Json::Boolean(window->Hints().horizontal) << ","

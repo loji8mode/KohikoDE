@@ -701,6 +701,8 @@ private:
         Monitor& referenceMonitor);
 
     // Both strategies use the same bounded BSP walk.
+    void ApplyRelativeSlot(ManagedWindow* window, const PlacementRequest& request, Monitor& monitor);
+    Rect PreferredFloat(ManagedWindow* window, Rect base, Monitor& monitor, const WindowRuleEffect& rules);
     void ApplyTileDirections(ManagedWindow* window, const std::vector<Direction>& directions);
 
     // The same rule fields for a FLOATING window: moves `rect` flush
@@ -1017,6 +1019,7 @@ private:
     ManagedWindow* m_dragHoverTarget = nullptr;
     int m_dragOffsetX = 0;
     int m_dragOffsetY = 0;
+    int m_dragStartMonitor = 0;
     Rect m_dragCurrentRect;
 
     // Whichever floating window is currently being resized by a

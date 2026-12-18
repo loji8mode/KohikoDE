@@ -810,7 +810,7 @@ add_test(
 # clients, kohikoctl, and the real kohiko-choose-window - see each
 # script's own header for exactly what it pins down. All gracefully skip
 # (exit 0) when Xvfb isn't available.
-add_executable(test_placementhabits tests/test_placementhabits.cpp src/PlacementStrategy.cpp src/PlacementHabitStore.cpp
+add_executable(test_placementhabits tests/test_placementhabits.cpp src/WindowPreferences.cpp src/PlacementStrategy.cpp src/PlacementHabitStore.cpp
     src/Xdg.cpp src/BSPTree.cpp src/BSPLeaf.cpp src/BSPSplit.cpp src/ManagedWindow.cpp src/LayoutEngine.cpp)
 target_include_directories(test_placementhabits PRIVATE ${CMAKE_SOURCE_DIR}/include)
 add_test(NAME PlacementHabitStore COMMAND test_placementhabits)

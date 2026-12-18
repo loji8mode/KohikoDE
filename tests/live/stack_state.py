@@ -8,7 +8,7 @@ from pathlib import Path
 from Xlib import X, XK, Xatom, display, protocol
 from Xlib.ext import xtest
 
-ctl, config = sys.argv[1:]
+ctl, config = sys.argv[1:3]
 d = display.Display()
 root = d.screen().root
 atom = d.intern_atom
@@ -79,18 +79,23 @@ def change(w, action, *flags):
     message(w, '_NET_WM_STATE', action, *flags)
 
 
-def create(name, width=400, height=300, parent=None, hints=(), color=0xFF0000):
+def create(name, width=400, height=300, parent=None, hints=(), color=0xFF0000,
+           role=None, limit=None, mapped=True):
     w = root.create_window(0, 0, width, height, 0, X.CopyFromParent, background_pixel=color,
                            event_mask=X.ButtonPressMask | X.KeyPressMask)
     w.set_wm_class(name, name)
     w.set_wm_name(name)
+    if role:
+        w.change_property(atom('WM_WINDOW_ROLE'), Xatom.STRING, 8, role.encode())
+    if limit:
+        w.set_wm_normal_hints(flags=1 << 5, max_width=limit[0], max_height=limit[1])
     if parent:
         w.set_wm_transient_for(parent)
     if hints:
         w.change_property(state, Xatom.ATOM, 32, hints)
     w.map()
     d.sync()
-    expect('map ' + name, lambda: w.get_attributes().map_state == X.IsViewable and client(w))
+    expect('map ' + name, lambda: (not mapped or w.get_attributes().map_state == X.IsViewable) and client(w))
     return w
 
 
@@ -268,7 +273,7 @@ def maximize():
 
 def dialogs():
     tile = create('Base')
-    owner = create('Float', 640, 480)
+    owner = create('Float', 640, 480, role=ipc('mode'))
     original = geom(owner)
     extra = atom('_KOHIKO_TEST_UNRELATED')
     owner.change_property(state, Xatom.ATOM, 32, [extra, vert])
@@ -304,10 +309,97 @@ def dialogs():
     expect('resize targets maximized float only', lambda: focused(owner) and geom(tile) == underlying
            and geom(owner)[2:4] == (760, 570))
     destroy(owner)
-    pre = create('Float', 520, 330, hints=[vert, horz])
+    pre = create('Float', 520, 330, hints=[vert, horz], role='initial')
     expect('pre-map request', lambda: geom(pre) == work_area and focused(pre))
     dispatch('maximize')
     expect('pre-map restore', lambda: geom(pre)[2:4] == (520, 330))
+
+
+def sizes():
+    w = create('Float', role='editor')
+    key_id = client(w)['preferenceKey']
+    drag((1100, 650), (1250, 750), button=3)
+    expect('manual size selected', lambda: geom(w)[2:4] == (550, 400))
+    expect('manual size persisted in Rules', lambda: 'size 550x400' in ipc('preferences', 'list', key_id))
+    w.configure(width=300, height=240)
+    d.sync()
+    expect('client requests do not train', lambda: geom(w)[2:4] == (300, 240))
+    dispatch('maximize')
+    dispatch('fullscreen')
+    dispatch('fullscreen')
+    destroy(w)
+    other = create('Float', role='other')
+    expect('role isolation', lambda: geom(other)[2:4] == (400, 300))
+    destroy(other)
+    limited = create('Float', role='editor', limit=(450, 320))
+    expect('client size constraints', lambda: geom(limited)[2:4] == (450, 320))
+    destroy(limited)
+    restored = create('Float', role='editor')
+    expect('reopen restores original manual size', lambda: geom(restored)[2:4] == (550, 400))
+    destroy(restored)
+
+
+def restarted():
+    w = create('Float', role='editor')
+    expect('restart preserves size', lambda: geom(w)[2:4] == (550, 400))
+    destroy(w)
+    assert ipc('preferences', 'reset-size', 'Float') == 'ok'
+    w = create('Float', role='editor')
+    expect('application size reset', lambda: geom(w)[2:4] == (400, 300))
+    destroy(w)
+
+
+def learn():
+    mode('Adaptive')
+    for i in range(3):
+        w = create('Learn')
+        expect('no mode prediction before three actions', lambda: not client(w)['floating'])
+        pref = client(w)['preferenceKey']
+        dispatch('togglefloating')
+        expect('intentional float', lambda: client(w)['floating'])
+        drag((960, 550), (1440, 790))
+        expect('manual move', lambda: geom(w)[0] > 800)
+        destroy(w)
+    data = ipc('preferences', 'list', pref)
+    assert 'mode floating' in data and 'x right' in data and 'y bottom' in data, data
+    w = create('Learn')
+    expect('predicted floating mode and placement', lambda: client(w)['floating'] and
+           geom(w)[0] + geom(w)[2] >= 1900 and geom(w)[1] + geom(w)[3] >= 1060)
+    round_trip()
+    destroy(w)
+    expect('prediction and workspace return add no votes', lambda: ipc('preferences', 'list', pref) == data)
+    mode('Rules')
+    w = create('Learn')
+    expect('Rules ignores learned mode', lambda: not client(w)['floating'])
+    destroy(w)
+    mode('Adaptive')
+    assert ipc('preferences', 'set', pref, 'workspace', '3') == 'ok'
+    w = create('Learn', mapped=False)
+    expect('edit destination independently', lambda: client(w)['workspace'] == 3 and client(w)['floating'])
+    destroy(w)
+    assert ipc('preferences', 'delete', pref, 'workspace') == 'ok'
+    path = Path(config)
+    original = path.read_text()
+    path.write_text(original + '\nwindowrule=app:Learn mode:tiled workspace:1\n')
+    ipc('reload')
+    w = create('Learn')
+    expect('manual mode has priority', lambda: not client(w)['floating'])
+    destroy(w)
+    assert ipc('preferences', 'reset', pref) == 'ok'
+    expect('reset leaves manual rules intact', lambda: 'windowrule=app:Learn' in path.read_text())
+    path.write_text(original)
+    ipc('reload')
+    w = create('Learn')
+    expect('reset removes prediction', lambda: not client(w)['floating'])
+    destroy(w)
+    mode('Rules')
+
+
+if len(sys.argv) > 3:
+    restarted()
+    learn()
+    print(checks, 'post-restart checks passed')
+    sys.exit(0)
 
 
 failures = []
@@ -326,4 +418,6 @@ for case in (stacking, maximize, dialogs):
             dispatch('workspace', '1')
 if failures:
     raise AssertionError('\n'.join(failures))
+mode('Rules')
+sizes()
 print(checks, 'checks passed')

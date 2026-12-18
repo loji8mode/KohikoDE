@@ -178,6 +178,7 @@ public:
     // the smallest it can render itself into without clipping content.
     // Returns false (leaving width/height untouched) if the client
     // never declared one.
+    Rect ConstrainSize(::Window window, Rect rect, const Rect& bounds, int border);
     bool GetMinSize(::Window window, int& width, int& height);
 
     // --- grabs -----------------------------------------------------------

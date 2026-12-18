@@ -16,8 +16,12 @@ general.bar_height=26
 bind=SUPER+M maximize
 bind=SUPER+SHIFT+2 movetoworkspace 2
 windowrule=app:Float mode:floating'
-live_start_wm
-python3 "$ROOT/tests/live/stack_state.py" "$KOHIKOCTL" "$CONF" || { cat "$WORKDIR/kohiko.log"; exit 1; }
-"$KOHIKOCTL" dispatch quit >/dev/null
-wait "$WM_PID" || { cat "$WORKDIR/kohiko.log"; exit 1; }
-WM_PID=""
+for phase in fresh restart; do
+    live_start_wm
+    set --
+    if [ "$phase" = restart ]; then set -- restart; fi
+    python3 "$ROOT/tests/live/stack_state.py" "$KOHIKOCTL" "$CONF" "$@" || { cat "$WORKDIR/kohiko.log"; exit 1; }
+    "$KOHIKOCTL" dispatch quit >/dev/null
+    wait "$WM_PID" || { cat "$WORKDIR/kohiko.log"; exit 1; }
+    WM_PID=""
+done

@@ -51,6 +51,8 @@ void PrintUsage()
         "  kohikoctl clients              JSON list of every managed window (class, instance,\n"
         "                                 role and type as read from X11, workspace, ...)\n"
         "  kohikoctl monitors             JSON list of detected monitors\n"
+        "  kohikoctl preferences [list [KEY] | set KEY FIELD VALUE | delete KEY FIELD | reset KEY | reset-size APP]\n"
+        "  kohikoctl dispatch maximize    toggle work-area maximization\n"
         "  kohikoctl activewindow         JSON info for the focused window\n"
         "  kohikoctl tree                 JSON dump of the current workspace's BSP tree\n"
         "  kohikoctl launcher             JSON state of the native Launcher (read-only)\n"

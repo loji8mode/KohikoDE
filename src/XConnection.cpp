@@ -519,6 +519,48 @@ bool XConnection::GetPreferredSize(::Window window, int& width, int& height)
     return false;
 }
 
+Rect XConnection::ConstrainSize(::Window window, Rect rect, const Rect& bounds, int border)
+{
+    XSizeHints hints{};
+    long supplied = 0;
+    if (!XGetWMNormalHints(m_display, window, &hints, &supplied))
+        return rect.ClampedTo(bounds, border);
+    auto axis = [&](int size, int room, int minimum, int maximum, int base, int step) {
+        int limit = std::max(1, room - 2 * border);
+        if ((hints.flags & PMaxSize) && maximum > 0)
+            limit = std::min(limit, maximum);
+        int lower = hints.flags & PMinSize ? minimum : hints.flags & PBaseSize ? base : 1;
+        lower = std::clamp(lower, 1, limit);
+        size = std::clamp(size, lower, limit);
+        if ((hints.flags & PResizeInc) && step > 1)
+        {
+            int origin = hints.flags & PBaseSize ? std::clamp(base, 0, limit) :
+                         hints.flags & PMinSize ? lower : 0;
+            size = std::clamp(origin + (size - origin) / step * step, lower, limit);
+        }
+        return size;
+    };
+    auto width = [&](int size) {
+        return axis(size, bounds.width, hints.min_width, hints.max_width, hints.base_width, hints.width_inc);
+    };
+    auto height = [&](int size) {
+        return axis(size, bounds.height, hints.min_height, hints.max_height, hints.base_height, hints.height_inc);
+    };
+    rect.width = width(rect.width);
+    rect.height = height(rect.height);
+    if ((hints.flags & PAspect) && hints.min_aspect.x > 0 && hints.min_aspect.y > 0 &&
+        hints.max_aspect.x > 0 && hints.max_aspect.y > 0)
+    {
+        const auto& lo = hints.min_aspect;
+        const auto& hi = hints.max_aspect;
+        if (int64_t(rect.width) * lo.y < int64_t(rect.height) * lo.x)
+            rect.height = height(int64_t(rect.width) * lo.y / lo.x);
+        if (int64_t(rect.width) * hi.y > int64_t(rect.height) * hi.x)
+            rect.width = width(int64_t(rect.height) * hi.x / hi.y);
+    }
+    return rect.ClampedTo(bounds, border);
+}
+
 bool XConnection::GetMinSize(::Window window, int& width, int& height)
 {
     XSizeHints hints{};

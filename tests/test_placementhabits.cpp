@@ -136,6 +136,63 @@ const Rect kBottomRight{970, 540, 940, 520};
 
 int main()
 {
+    std::printf("-- Independent, bounded recent choices and manual size --\n");
+    {
+        FreshDataDir("recent");
+        WindowPreferences prefs;
+        ManagedWindow client(1);
+        client.SetClassName("Example");
+        client.SetInstanceName("main");
+        client.SetRole("editor pane");
+        const auto key = WindowPreferences::Key(client);
+        client.SetTitle("changed document");
+        Check(key == WindowPreferences::Key(client), "titles do not affect identity");
+        client.SetWindowType("dialog");
+        Check(key != WindowPreferences::Key(client), "same class and role, different type");
+        client.SetWindowType("normal");
+        Check(prefs.Record(key, 10, {{"workspace", "4"}, {"mode", "floating"}}), "save manual observations");
+        Check(prefs.Predict(key, "workspace").empty(), "a single event cannot form a habit");
+        for (int i = 0; i < 12; ++i) prefs.Record(key, 10, {{"workspace", "4"}});
+        Check(prefs.Predict(key, "workspace").empty(), "one XID has one effective vote");
+        prefs.Record(key, 11, {{"workspace", "4"}, {"mode", "tiled"}});
+        prefs.Record(key, 12, {{"workspace", "4"}, {"x", "left"}});
+        Check(prefs.Predict(key, "workspace") == "4" && prefs.Predict(key, "mode").empty() &&
+              prefs.Predict(key, "x").empty(), "workspace confidence is independent");
+        prefs.Record(key, 13, {{"workspace", "2"}});
+        prefs.Record(key, 14, {{"workspace", "2"}});
+        Check(prefs.Predict(key, "workspace").empty(), "contradictions withdraw weak predictions");
+        for (int i = 15; i <= 30; ++i)
+            prefs.Record(key, i, {{"workspace", "2"}, {"monitor", "DP-1"}, {"tile-x", "right"},
+                                  {"x", "center"}, {"y", "top"}, {"dimensions", "600x400"}});
+        Check(prefs.Predict(key, "workspace") == "2", "new habit displaces the old");
+        Check(prefs.Command("preferences list " + key).find("workspace 2 100% 12") != std::string::npos,
+              "bounded observation count");
+        WindowPreferences reopened;
+        Check(reopened.Predict(key, "monitor") == "DP-1" && reopened.Predict(key, "tile-x") == "right",
+              "monitor and relative tile choices survive a restart");
+        Check(reopened.Predict(key, "x") == "center" && reopened.Predict(key, "y") == "top" &&
+              reopened.Predict(key, "dimensions") == "600x400", "independent floating predictions survive");
+        const auto positions = WindowPreferences::Position({100, 100, 200, 100}, {0, 0, 400, 300}, 0, false);
+        Check(positions.at("x") == "center" && positions.at("y") == "center", "center classification");
+        Check(WindowPreferences::Position({0, 0, 400, 300}, {0, 0, 400, 300}, 0, true).empty(),
+              "no axis choice when a tile fills the area");
+        Check(reopened.Command("preferences set " + key + " workspace -5").starts_with("error"),
+              "invalid preference edits rejected");
+        Check(reopened.Command("preferences reset " + key) == "ok" &&
+              !WindowPreferences().UseLegacy(key, "workspace"), "reset suppresses outdated class predictions");
+        for (int i = 0; i < 3; ++i)
+        {
+            reopened.Record(key, 41, {{"mode", "tiled"}});
+            reopened.Forget(41);
+        }
+        Check(reopened.Predict(key, "mode") == "tiled", "XID reuse counts separate openings");
+        const auto path = HabitFile().parent_path() / "window_preferences";
+        std::ofstream(path) << "# future format\n";
+        WindowPreferences future;
+        Check(!future.Record(key, 0, {{"size", "500x400"}}) && ReadFile(path) == "# future format\n",
+              "unknown format left untouched");
+    }
+
     // ======================================================================
     // 1. The unchanged 0.21.4 baseline (now with exposure carried along)
     // ======================================================================
