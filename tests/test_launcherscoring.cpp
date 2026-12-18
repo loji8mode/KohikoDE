@@ -90,6 +90,25 @@ int main()
 
     std::printf("\n-- Bonuses (history/popularity/recency) --\n");
 
+    {
+        auto app = MakeApp("Калькулятор");
+        app.originalName = "Calculator";
+        app.desktopId = "org.Example.Math";
+        app.keywords = {"Straße", "Café"};
+        std::vector<IndexedApp> items{app};
+        Scoring::PrepareForSearch(items);
+        auto matches = [&](const char* query) {
+            return Scoring::ScoreApp(items.front(), Scoring::Fold(query), {}) != Scoring::kNoMatch;
+        };
+        Check(matches("кАЛЬКУЛЯТОР"), "localized mixed-case Cyrillic");
+        Check(matches("calculator"), "original name retained alongside translation");
+        Check(matches("EXAMPLE.math"), "desktop identifier");
+        Check(matches("STRASSE"), "Unicode case-fold expansion");
+        Check(matches("Cafe\u0301"), "canonical accents");
+        Check(!matches("Кит"), "unrelated Unicode word");
+        Check(ScoreOf("Paint", "paint") > ScoreOf("Painter", "paint", {300,100,150,150}),
+              "exact outranks frequently used prefix");
+    }
     Scoring::Bonuses noBonus{};
     Scoring::Bonuses withBonus{.launchCountBonus = 100};
 

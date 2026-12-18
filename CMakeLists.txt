@@ -331,6 +331,7 @@ add_executable(test_launcherscoring
     src/Utils.cpp
 )
 target_include_directories(test_launcherscoring PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_link_libraries(test_launcherscoring PRIVATE PkgConfig::Gio)
 add_test(NAME LauncherScoring COMMAND test_launcherscoring)
 
 # Pure logic - no X11 display needed. test_windowrulestore additionally

@@ -82,6 +82,7 @@ std::optional<DesktopEntry> ParseDesktopFile(const std::filesystem::path& path, 
     entry.sourcePriority = priority;
     entry.type = text("Type");
     entry.name = localized("Name");
+    entry.originalName = text("Name");
     entry.genericName = localized("GenericName");
     entry.comment = localized("Comment");
     entry.icon = text("Icon");

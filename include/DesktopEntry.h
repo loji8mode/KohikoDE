@@ -28,6 +28,7 @@ struct DesktopEntry
     int sourcePriority = 0;
 
     std::string name;
+    std::string originalName;
     std::string genericName;
     std::string comment;
 

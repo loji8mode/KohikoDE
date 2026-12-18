@@ -214,7 +214,7 @@ std::vector<IndexedApp> Update(const std::vector<IndexedApp>& previous,
     auto dirs = Xdg::ApplicationDirs();
     std::unordered_set<std::string> seen;
     std::vector<IndexedApp> apps;
-    std::optional<IconResolver> icons;
+
     std::optional<std::unordered_map<std::string, AppStreamInfo>> summaries;
     for (size_t i = 1; i < now.size(); ++i)
     {
@@ -242,6 +242,7 @@ std::vector<IndexedApp> Update(const std::vector<IndexedApp>& previous,
         app.noDisplay = entry->noDisplay;
         app.helper = LooksLikeHelperEntry(*entry);
         app.name = std::move(entry->name);
+        app.originalName = std::move(entry->originalName);
         app.genericName = std::move(entry->genericName);
         app.comment = std::move(entry->comment);
         app.execBinary = entry->ExecBinary();
@@ -256,8 +257,7 @@ std::vector<IndexedApp> Update(const std::vector<IndexedApp>& previous,
             if (!summaries) summaries = ScanAppStream();
             if (auto it = summaries->find(id); it != summaries->end()) app.comment = it->second.summary;
         }
-        if (!icons) icons.emplace();
-        app.iconPath = icons->Resolve(app.icon);
+
         apps.push_back(std::move(app));
     }
     std::sort(apps.begin(), apps.end(), [](const auto& a, const auto& b) {
@@ -272,7 +272,7 @@ fs::path CacheFilePath()
 }
 
 constexpr const char kFieldSep = '\x1f';
-constexpr const char* kCacheVersion = "KOHIKO-APPINDEX 4";
+constexpr const char* kCacheVersion = "KOHIKO-APPINDEX 5";
 
 // Cached fields never contain real newlines (desktop entry values are
 // single-line) or the unit-separator byte in practice, but a rogue
@@ -308,6 +308,14 @@ std::string JoinList(
 
 }
 
+// Theme and requested size are presentation state. Never persist stale
+// resolved paths or force the launcher to resolve thousands of unused icons.
+static void ResolveIcons(std::vector<IndexedApp>& apps)
+{
+    IconResolver resolver;
+    for (auto& app : apps) app.iconPath = resolver.Resolve(app.icon);
+}
+
 std::vector<IndexedApp> Build(bool includeNoDisplay, bool strict)
 {
     return Refresh({}, {}, includeNoDisplay, strict);
@@ -334,10 +342,11 @@ std::vector<IndexedApp> Refresh(const std::vector<IndexedApp>& previous,
 {
     auto apps = Update(previous, old, Changes(old));
     Filter(apps, includeNoDisplay, strict);
+    ResolveIcons(apps);
     return apps;
 }
 
-std::vector<IndexedApp> Catalog(bool includeNoDisplay, bool strict)
+std::vector<IndexedApp> Catalog(bool includeNoDisplay, bool strict, bool resolveIcons)
 {
     std::vector<IndexedApp> apps;
     std::vector<DirStamp> stamps;
@@ -349,6 +358,7 @@ std::vector<IndexedApp> Catalog(bool includeNoDisplay, bool strict)
         SaveCache(apps, now);
     }
     Filter(apps, includeNoDisplay, strict);
+    if (resolveIcons) ResolveIcons(apps);
     return apps;
 }
 
@@ -473,7 +483,7 @@ bool LoadCache(
         app.comment = fields[3];
         app.exec = fields[4];
         app.icon = fields[5];
-        app.iconPath = fields[6];
+        app.originalName = fields[6];
         app.startupWMClass = fields[7];
         app.categories = Utils::Split(fields[8], ';');
         app.keywords = Utils::Split(fields[9], ';');
@@ -515,7 +525,7 @@ void SaveCache(
             << SanitizeField(app.comment) << kFieldSep
             << SanitizeField(app.exec) << kFieldSep
             << SanitizeField(app.icon) << kFieldSep
-            << SanitizeField(app.iconPath) << kFieldSep
+            << SanitizeField(app.originalName) << kFieldSep
             << SanitizeField(app.startupWMClass) << kFieldSep
             << JoinList(app.categories) << kFieldSep
             << JoinList(app.keywords) << kFieldSep

@@ -18,6 +18,7 @@ namespace Kohiko::Scoring
 // Returned by the single-field matchers below when `query` doesn't
 // match `field` under that particular algorithm at all.
 constexpr int kNoMatch = -1;
+std::string Fold(const std::string& text);
 
 // --- individual match algorithms ---------------------------------
 //

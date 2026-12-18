@@ -23,7 +23,7 @@ DEPFLAGS := -MMD -MP
 INCLUDES := -Iinclude
 GIO_FLAGS := $(shell pkg-config --cflags gio-unix-2.0)
 GIO_LIBS := $(shell pkg-config --libs gio-unix-2.0)
-build/Process.o build/DesktopEntry.o build/Applications.o build/kohiko-open-main.o: INCLUDES += $(GIO_FLAGS)
+build/LauncherScoring.o build/Process.o build/DesktopEntry.o build/Applications.o build/kohiko-open-main.o: INCLUDES += $(GIO_FLAGS)
 INCLUDES += $(shell pkg-config --cflags xft fontconfig)
 
 LIBS := -lX11 -lImlib2 -lpam $(GIO_LIBS)
@@ -339,7 +339,7 @@ build/test_bsptree: tests/test_bsptree.cpp src/BSPTree.cpp src/BSPLeaf.cpp src/B
 # same reasoning as test_bsptree above - so this is folded straight
 # into `make test` rather than kept separate like test-monitors is.
 build/test_launcherscoring: tests/test_launcherscoring.cpp src/LauncherScoring.cpp src/Utils.cpp | build
-	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $(GIO_FLAGS) $^ -o $@ $(GIO_LIBS)
 
 # Pure logic again: WindowRule's grammar/matching/resolution needs no
 # X11 and no files; WindowRuleStore's tests additionally write throwaway

@@ -14,6 +14,7 @@ struct IndexedApp
 {
     std::string desktopId;
     std::string name;
+    std::string originalName;
     std::string genericName;
     std::string comment;
     std::string exec;          // metadata only, launch by desktop ID
@@ -32,6 +33,9 @@ struct IndexedApp
     // --- derived fields, filled in once by Scoring::PrepareForSearch()
     // after the index is built or loaded, and never recomputed again
     // while it stays in memory - see LauncherScoring.h. ---
+    int popularity = 0;
+    std::string originalLower;
+    std::string idLower;
     std::string nameLower;
     std::string genericNameLower;
     std::string commentLower;
@@ -69,7 +73,7 @@ std::vector<IndexedApp> Build(
 
 // The shared on-disk snapshot includes NoDisplay handlers. Filter it
 // for menus only after loading. Reuse unchanged metadata and icon paths.
-std::vector<IndexedApp> Catalog(bool includeNoDisplay, bool strictFiltering);
+std::vector<IndexedApp> Catalog(bool includeNoDisplay, bool strictFiltering, bool resolveIcons = true);
 std::vector<IndexedApp> Refresh(const std::vector<IndexedApp>& previous,
     const std::vector<DirStamp>& old, bool includeNoDisplay, bool strictFiltering);
 
