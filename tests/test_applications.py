@@ -145,9 +145,19 @@ for path in paths:
     path.write_text('some plain text\n')
 editor = 'org.test.Editor.desktop'
 desktop(apps/editor, 'Editor', 'recorder %F', ['text/plain'])
+prior = config_file.read_bytes()
+run('--with', editor, '--', paths[0])
+check(record() == [str(paths[0])] and config_file.read_bytes() == prior,
+      'Just Once opens a local file without changing associations')
+run('--with', 'Missing.desktop', '--remember', '--', paths[0], fail=True)
+check(not log.exists() and config_file.read_bytes() == prior,
+      'unavailable choice neither opens nor changes preferences')
 run('--with', editor, '--remember', '--', paths[0].as_uri(), paths[1])
 check(record() == list(map(str, paths)), 'multiple absolute paths and file URI passed literally')
 check(run('--default', 'text/plain') == editor and not (home/'BAD').exists(), 'remembered choice and literal filenames')
+run('--', paths[1])
+check(record() == [str(paths[1])] and b'application/x-keep=keep.desktop;' in config_file.read_bytes(),
+      'Always persists across opener processes and preserves unrelated defaults')
 run('--set', other, https, http)
 check(run('--default', https) == other and run('--default', http) == other, 'set both browser schemes')
 check(all(s in config_file.read_text() for s in ['# keep me', 'application/x-keep=keep.desktop;',
