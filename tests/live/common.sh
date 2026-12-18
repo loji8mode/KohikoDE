@@ -72,6 +72,7 @@ live_init()
 {
     WORKDIR=$(mktemp -d)
     DISPLAY_NUM=$(($1 + ($$ % 40)))
+    DISPLAY_NUM=$(sh "$(dirname "$0")/live/free_display.sh" "$DISPLAY_NUM") || exit 1
     export DISPLAY=":$DISPLAY_NUM"
 
     export HOME="$WORKDIR/home"
@@ -104,6 +105,10 @@ live_init()
     while [ ! -e "/tmp/.X11-unix/X${DISPLAY_NUM}" ] && [ "$waited" -lt 50 ]; do
         sleep 0.1; waited=$((waited + 1))
     done
+    if ! kill -0 "$XVFB_PID" 2>/dev/null || [ ! -e "/tmp/.X11-unix/X${DISPLAY_NUM}" ]; then
+        cat "$WORKDIR/xvfb.log" >&2
+        exit 1
+    fi
 
     # The socket file exists a moment BEFORE the server accepts
     # connections; a client that connects in that gap is refused and

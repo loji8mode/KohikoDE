@@ -18,6 +18,8 @@ bind=SUPER+M maximize
 bind=SUPER+SHIFT+2 movetoworkspace 2
 windowrule=app:Float mode:floating'
 for phase in fresh restart; do
+    # The helper accepts optional environment overrides, not the binary paths.
+    # shellcheck disable=SC2119
     live_start_wm
     set --
     if [ "$phase" = restart ]; then set -- restart; fi

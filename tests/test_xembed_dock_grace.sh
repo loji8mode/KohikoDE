@@ -87,6 +87,7 @@ XVFB_PID=""
 WM_PID=""
 CLIENT_PIDS=""
 DISPLAY_NUM=$((90 + ($$ % 100)))
+DISPLAY_NUM=$(sh "$(dirname "$0")/live/free_display.sh" "$DISPLAY_NUM") || exit 1
 export DISPLAY=":$DISPLAY_NUM"
 
 cleanup()
@@ -107,6 +108,10 @@ while [ ! -e "/tmp/.X11-unix/X${DISPLAY_NUM}" ] && [ "$waited" -lt 50 ]; do
     sleep 0.1
     waited=$((waited + 1))
 done
+if ! kill -0 "$XVFB_PID" 2>/dev/null || [ ! -e "/tmp/.X11-unix/X${DISPLAY_NUM}" ]; then
+    cat "$WORKDIR/xvfb.log" >&2
+    exit 1
+fi
 
 export XDG_CONFIG_HOME="$WORKDIR/config"
 export XDG_RUNTIME_DIR="$WORKDIR/runtime"
