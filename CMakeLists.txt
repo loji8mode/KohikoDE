@@ -834,6 +834,10 @@ add_test(
 # key events) needs the x11_input helper, which only the Makefile builds
 # (build/x11_input); run it through `make test`.
 add_test(
+    NAME InstallArch
+    COMMAND bash ${CMAKE_SOURCE_DIR}/tests/test_install_arch.sh
+)
+add_test(
     NAME VersionConsistency
     COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_version_consistency.sh $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl>
 )

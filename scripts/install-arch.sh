@@ -1,119 +1,120 @@
 #!/bin/bash
-# One-shot Kohiko installer for Arch Linux:
-#   scripts/install-arch.sh
-#
-# Installs build/runtime dependencies via pacman, builds with the same
-# `make -j$(nproc)` used everywhere else in this project, installs the
-# binaries system-wide (`sudo make install` - which is also what
-# registers Kohiko as a selectable session for display managers like
-# SDDM/GDM/LightDM, see the Makefile's own install: target), drops a
-# default config in ~/.config/kohiko if one isn't there yet, and sets
-# up a ~/.xinitrc fallback for plain startx - but only if you don't
-# already have one, so it never clobbers an existing session setup.
+# Arch packages are managed separately. Never sync repositories or submit
+# package transactions here, even when a dependency is missing.
 set -e
 
-if ! command -v pacman >/dev/null 2>&1; then
-    echo "install-arch.sh: pacman not found - this script is for Arch Linux only." >&2
+usage() {
+    echo "Usage: scripts/install-arch.sh [--check]"
+    echo "  --check  Validate local dependencies only. No build, sudo or setup."
+    echo "  Default  Validate, build, sudo make install, then set up this user."
+}
+
+fail() {
+    echo "install-arch.sh: $*" >&2
     exit 1
-fi
+}
+
+dependency_error() {
+    echo "install-arch.sh: $*" >&2
+    echo "No packages changed. Review dependencies separately as part of coherent Arch system maintenance." >&2
+    echo "Avoid partial upgrades. Verify Xorg input and rerun scripts/install-arch.sh --check." >&2
+    exit 1
+}
+
+case "$#:${1-}" in
+    1:--help|1:-h) usage; exit 0 ;;
+    1:--check|0:) ;;
+    *) usage >&2; exit 2 ;;
+esac
 
 if [ "$(id -u)" -eq 0 ]; then
-    echo "install-arch.sh: run this as your normal user, not root - it calls sudo itself where it needs to." >&2
-    exit 1
+    fail "run as your normal user. Only make install needs sudo."
 fi
-
 cd "$(dirname "$0")/.."
+[ -f Makefile ] || fail "no Makefile in the project root."
+command -v pacman >/dev/null || fail "pacman not found. This script requires Arch Linux."
 
-if [ ! -f Makefile ]; then
-    echo "install-arch.sh: no Makefile here - run this from inside the kohiko repo (scripts/install-arch.sh)." >&2
-    exit 1
+echo "==> Checking installed Arch dependencies (local queries only)"
+# This helper builds the full desktop, including the six device apps/trays.
+# Use the actual toolchain dependencies instead of requiring all of base-devel.
+required=(
+    gcc make pkgconf libx11 imlib2 libxft fontconfig pam libxrandr libxss
+    dbus libpipewire pipewire librsvg ttf-dejavu
+    xorg-server xorg-server-common xf86-input-libinput libinput
+)
+# Deptest prints unsatisfied targets with status 127. Treat database and
+# execution errors separately, including during optional feature detection.
+missing_packages() {
+    local missing status
+    if missing=$(pacman -T "$@"); then
+        [ -z "$missing" ] || dependency_error "unexpected dependency query output: $missing"
+    else
+        status=$?
+        if [ "$status" -ne 127 ] || [ -z "$missing" ]; then
+            dependency_error "pacman dependency query failed (exit $status). Check the local database."
+        fi
+        echo "${missing//$'\n'/ }"
+    fi
+}
+
+missing=$(missing_packages "${required[@]}")
+[ -z "$missing" ] || dependency_error "missing required packages: $missing"
+
+installed_version() {
+    local line
+    line=$(pacman -Q "$1") || dependency_error "cannot query installed $1."
+    [[ $line == "$1 "* && ${line#* } =~ ^[^[:space:]]+$ ]] ||
+        dependency_error "invalid version response for $1: $line"
+    echo "${line#* }"
+}
+
+server=$(installed_version xorg-server)
+common=$(installed_version xorg-server-common)
+driver=$(installed_version xf86-input-libinput)
+echo "    xorg-server $server, xorg-server-common $common, xf86-input-libinput $driver"
+
+# The 26.1.0-1 package advertised XInput 24.4 but its loader requires
+# 26.0. Check the known incompatible Arch builds in both directions even
+# when the split packages match. See docs/INSTALLATION-INCIDENT.md.
+case "$server:$driver" in
+    26.1.*:1.5.0-1|21.1.*:1.5.0-2)
+        dependency_error "XInput ABI mismatch between xorg-server $server and xf86-input-libinput $driver (24 vs 26)."
+        ;;
+esac
+[ "$server" = "$common" ] ||
+    dependency_error "split Xorg installation: xorg-server $server and xorg-server-common $common differ."
+
+# Check declared dependencies/conflicts and presence of Xorg package files.
+pacman -Dk || dependency_error "pacman found an inconsistent local package database."
+pacman -Qk xorg-server xorg-server-common xf86-input-libinput libinput ||
+    dependency_error "cannot verify the installed Xorg and input files."
+
+for tool in g++ make pkg-config nproc sudo; do
+    command -v "$tool" >/dev/null || dependency_error "missing command: $tool"
+done
+pkg-config --print-errors --exists x11 imlib2 xft fontconfig xrandr xscrnsaver \
+    dbus-1 libpipewire-0.3 librsvg-2.0 ||
+    dependency_error "pkg-config cannot find the build modules listed above."
+
+if ! command -v flameshot >/dev/null; then
+    echo "    Optional flameshot unavailable. The default screenshot shortcut needs it."
+fi
+bluetooth_setup=false
+missing=$(missing_packages bluez bluez-tools)
+if [ -z "$missing" ] && command -v bt-agent >/dev/null && command -v systemctl >/dev/null; then
+    bluetooth_setup=true
+else
+    echo "    Optional Bluetooth setup needs bluez, bluez-tools (bt-agent) and systemctl. Leaving user agents alone."
 fi
 
-echo "==> Installing dependencies (pacman)"
-# base-devel      - gcc/g++, make, pkgconf
-# libx11          - core Xlib (window manager, bar, launcher, notepad)
-# libxrandr       - optional multi-monitor support, auto-detected by the Makefile
-# imlib2          - icon loading and rendering (Launcher/Notepad) - icon-theme
-#                   *lookup* is Kohiko's own freedesktop Icon Theme
-#                   Specification implementation (see include/IconResolver.h),
-#                   no toolkit dependency needed for that anymore
-# libxft          - text rendering with automatic per-glyph font fallback
-#                   across whatever's installed (see include/Font.h) - this
-#                   is what lets Bar/Launcher/Notepad render languages the
-#                   currently-configured `general.font=` doesn't itself
-#                   cover (Cyrillic, CJK, ...), not just English
-# ttf-dejavu      - a base font with solid Latin/Cyrillic/Greek coverage, so
-#                   there's at least *something* for Xft to load out of the
-#                   box - for CJK glyphs too, also install e.g. noto-fonts-cjk
-#                   (a large package, so not pulled in automatically here)
-# xorg-server     - to have an X server to run a window manager under at all
-# libxss          - optional idle-timeout locking, and the X11 fallback half
-#                   of display-sleep inhibition, auto-detected by the Makefile
-# dbus            - optional; provides libdbus, the primary (D-Bus) half of
-#                   display-sleep inhibition, auto-detected by the Makefile;
-#                   also required (along with pipewire and librsvg just
-#                   below) for kohiko-audio/kohiko-network/kohiko-bluetooth
-#                   and their tray widgets - see Makefile/README.md's
-#                   "Audio, network, and Bluetooth" section
-# pipewire        - kohiko-audio's only audio backend (see
-#                   include/PipeWireClient.h) - was already a real build
-#                   requirement for that binary before this line was added;
-#                   omitting it here just meant a fresh install-arch.sh run
-#                   silently skipped building kohiko-audio/kohiko-audio-tray
-#                   (and, since the Makefile gates all six of them on the
-#                   same dbus+pipewire+librsvg check together, all five of
-#                   the others too) rather than actually failing loudly
-# librsvg         - SvgRenderer.cpp's direct .svg/.svgz rendering path (see
-#                   include/SvgRenderer.h) for the same six binaries' icons
-# flameshot       - default.conf's exec.screenshot, bound to Print - swap the
-#                   package here too if you point exec.screenshot at something else
-# bluez           - bluetoothd itself - kohiko-bluetooth/kohiko-bluetooth-tray
-#                   talk to it directly over D-Bus (org.bluez), the same way
-#                   kohiko-network talks to NetworkManager and kohiko-audio
-#                   talks to PipeWire; not pulled in by pipewire/dbus above
-# bluez-tools     - provides bt-agent, a genuine, minimal, headless BlueZ
-#                   pairing agent with no GUI, no tray icon, and no
-#                   notifications of its own. Needed because
-#                   BluezClient::PairDevice() (src/BluezClient.cpp) calls
-#                   BlueZ's Pair() directly and registers no org.bluez.Agent1
-#                   of its own - something has to be, or pairing has nothing
-#                   to ask for a PIN/passkey/confirmation. See this script's
-#                   own Bluetooth section below for how bt-agent actually gets
-#                   enabled (not here - this line only makes the binary
-#                   available) and CHANGELOG.md's "Blueman" entries for the
-#                   full investigation this replaces (blueman-applet's own
-#                   agent plugin is hard-coupled to its tray icon, which is
-#                   why running blueman-applet at all - not just its
-#                   notifications - was the actual "old UI" bug)
-sudo pacman -S --needed --noconfirm \
-    base-devel \
-    libx11 \
-    libxrandr \
-    imlib2 \
-    libxft \
-    ttf-dejavu \
-    xorg-server \
-    libxss \
-    dbus \
-    pipewire \
-    librsvg \
-    flameshot \
-    bluez \
-    bluez-tools
+echo "==> Local dependency checks passed. Physical input has not been tested."
+if [ "${1-}" = --check ]; then exit 0; fi
 
-echo "==> Building (make -j\$(nproc))"
-make -j"$(nproc)"
+echo "==> Building KohikoDE"
+make -j"$(nproc)" all
 
 echo "==> Installing binaries (sudo make install)"
 sudo make install
-# This also installs kohiko-settings (Kohiko Settings' GUI) and its
-# .desktop entry/icon, the kohiko-session wrapper, and the xsessions
-# entry that points to it (see the Makefile's own install: target,
-# and scripts/kohiko-session's own header comment for what the
-# wrapper does) - registering Kohiko as a selectable session is no
-# longer Arch-specific, so this script doesn't need to do it itself
-# anymore. No extra dependency for kohiko-settings either: it's plain
-# X11/Xft, both already installed above for kohiko itself.
 
 CONFIG_DIR="$HOME/.config/kohiko"
 CONFIG_FILE="$CONFIG_DIR/kohiko.conf"
@@ -173,7 +174,9 @@ BLUEMAN_OVERRIDE_DIR="$HOME/.config/autostart"
 BLUEMAN_OVERRIDE="$BLUEMAN_OVERRIDE_DIR/blueman.desktop"
 BLUEMAN_OVERRIDE_MARKER="# Installed by kohiko's install-arch.sh - see CHANGELOG.md's \"Blueman\" entries"
 
-if command -v blueman-applet >/dev/null 2>&1; then
+if ! "$bluetooth_setup"; then
+    echo "==> Skipping Bluetooth setup"
+elif command -v blueman-applet >/dev/null 2>&1; then
     if [ ! -f "$BLUEMAN_OVERRIDE" ] || grep -qF "$BLUEMAN_OVERRIDE_MARKER" "$BLUEMAN_OVERRIDE" 2>/dev/null; then
         echo "==> Suppressing blueman-applet's autostart (kohiko-bluetooth is the intended Bluetooth UI)"
         mkdir -p "$BLUEMAN_OVERRIDE_DIR"
@@ -201,7 +204,7 @@ else
     echo "==> blueman-applet not installed - nothing to suppress"
 fi
 
-if command -v bt-agent >/dev/null 2>&1 && command -v systemctl >/dev/null 2>&1; then
+if "$bluetooth_setup"; then
     echo "==> Enabling kohiko-bt-agent.service (headless BlueZ pairing agent) for $USER"
     enable_err=$(mktemp)
     if systemctl --user enable --now kohiko-bt-agent.service 2>"$enable_err"; then
@@ -215,8 +218,6 @@ if command -v bt-agent >/dev/null 2>&1 && command -v systemctl >/dev/null 2>&1; 
         echo "        systemctl --user enable --now kohiko-bt-agent.service"
     fi
     rm -f "$enable_err"
-else
-    echo "==> bt-agent/systemctl not available - skipping Bluetooth pairing agent setup"
 fi
 
 echo
@@ -224,7 +225,3 @@ echo "==> Done. Pick \"Kohiko\" from your display manager's session list at logi
 echo "    or run 'startx' if you're using ~/.xinitrc directly."
 echo "    Once you're in: Super+D opens the launcher, and \"Kohiko Settings\" is"
 echo "    in there too - or run 'kohiko-settings' directly."
-echo
-echo "    No display manager at all, just a console login + 'startx' by hand?"
-echo "    'sudo kohikoctl configure-console-autologin' can remove that manual step -"
-echo "    see the README's \"Automatic login\" section."

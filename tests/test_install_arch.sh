@@ -1,0 +1,162 @@
+#!/bin/bash
+# Only mocks can run as pacman, make, sudo or systemctl, even on a real
+# Arch desktop. Never use the caller's project or home as an install target.
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+sandbox=$(mktemp -d)
+trap 'rm -rf "$sandbox"' EXIT
+bin=$sandbox/bin
+repo=$sandbox/repo
+log=$sandbox/log
+out=$sandbox/out
+mkdir -p "$bin" "$repo/scripts" "$repo/config"
+cp "$root/scripts/"{install,uninstall}-arch.sh "$repo/scripts/"
+touch "$repo/Makefile"
+echo defaults > "$repo/config/default.conf"
+for util in dirname grep mkdir cp cat nproc mktemp rm sed; do
+    ln -s "$(command -v "$util")" "$bin/$util"
+done
+
+cat > "$bin/mock" <<'MOCK'
+#!/bin/bash
+set -eu
+tool=${0##*/}
+echo "$tool $*" >> "$LOG"
+case $tool in
+    id) echo 1000 ;;
+    pacman)
+        case $* in
+            '-T bluez bluez-tools')
+                if [[ $CASE == optional_error ]]; then exit 1; fi
+                if [[ $CASE == optional ]]; then echo bluez-tools; exit 127; fi ;;
+            '-T '*)
+                for pkg in gcc make pkgconf libx11 pam xorg-server xorg-server-common xf86-input-libinput libinput; do
+                    [[ " $* " == *" $pkg "* ]] || exit 2
+                done
+                case $CASE in
+                    missing) printf 'pam\nxf86-input-libinput\n'; exit 127 ;;
+                    broken) exit 1 ;;
+                    empty) exit 127 ;;
+                esac ;;
+            '-Q xorg-server') echo "xorg-server $SERVER" ;;
+            '-Q xorg-server-common')
+                case $CASE in
+                    unreadable) exit 1 ;;
+                    malformed) echo 'xorg-server-common' ;;
+                    *) echo "xorg-server-common $COMMON" ;;
+                esac ;;
+            '-Q xf86-input-libinput') echo "xf86-input-libinput $DRIVER" ;;
+            '-Dk') [[ $CASE != conflict ]] ;;
+            '-Qk xorg-server xorg-server-common xf86-input-libinput libinput') [[ $CASE != damaged ]] ;;
+            '-S '*)
+                # Model a newer sync candidate even with --needed.
+                echo "TRANSACTION xorg-server $SERVER -> 26.1.0-1" >> "$LOG"; exit 90 ;;
+            *) echo "FORBIDDEN pacman $*" >> "$LOG"; exit 91 ;;
+        esac ;;
+    pkg-config) [[ $CASE != modules ]] ;;
+    make) [[ $CASE != build ]] ;;
+    sudo)
+        if [[ $CASE == uninstall && $* == 'make uninstall' ]]; then exit 0; fi
+        if [[ $* != 'make install' ]]; then
+            echo "FORBIDDEN sudo $*" >> "$LOG"; exit 92
+        fi ;;
+    systemctl)
+        if [[ $CASE == uninstall ]]; then
+            [[ $* == '--user disable --now kohiko-bt-agent.service' ]]
+        else
+            [[ $* == '--user enable --now kohiko-bt-agent.service' ]]
+        fi ;;
+    *) exit 93 ;;
+esac
+MOCK
+chmod +x "$bin/mock"
+for tool in pacman sudo make systemctl id g++ pkg-config blueman-applet bt-agent; do
+    ln -s mock "$bin/$tool"
+done
+
+fail() {
+    echo "FAIL $scenario: $*" >&2
+    cat "$out" "$log" >&2
+    exit 1
+}
+
+run_case() {
+    scenario=$1
+    local expected=$2 message=$3 rc=0
+    shift 3
+    home=$sandbox/$scenario
+    mkdir -p "$home"
+    : > "$log"
+    env -i HOME="$home" USER=test PATH="$bin" LOG="$log" CASE="$scenario" \
+        SERVER="${server:-21.1.26-1}" COMMON="${common:-${server:-21.1.26-1}}" DRIVER="${driver:-1.5.0-1}" \
+        /bin/bash "$repo/scripts/install-arch.sh" "$@" > "$out" 2>&1 || rc=$?
+    if grep -Eq 'TRANSACTION|FORBIDDEN|^pacman -[SUR]' "$log"; then fail "package operation"; fi
+    grep -Fq -- "$message" "$out" || fail "missing diagnostic: $message"
+    if [[ $expected == error ]]; then
+        (( rc != 0 )) || fail "should have stopped"
+    else
+        (( rc == 0 )) || fail "exit $rc"
+    fi
+    if [[ $expected == install ]]; then
+        grep -Eq '^make -j[0-9]+ all$' "$log" || fail "no build"
+        grep -qx 'sudo make install' "$log" || fail "no install"
+    else
+        if grep -Eq '^(sudo|systemctl) ' "$log"; then fail "unexpected setup"; fi
+        if [[ $scenario != build ]] && grep -q '^make ' "$log"; then fail "unexpected build"; fi
+        [[ -z $(ls -A "$home") ]] || fail "wrote to user home"
+    fi
+    echo "PASS installer $scenario"
+}
+
+# Negative control. Give the *mock* the previous sync operation and confirm
+# it detects the transaction even though the server is already installed.
+scenario=control
+: > "$out"
+if LOG="$log" CASE=control SERVER=21.1.26-1 "$bin/pacman" -S --needed --noconfirm xorg-server; then
+    fail "mock allowed a sync transaction"
+fi
+grep -qx 'TRANSACTION xorg-server 21.1.26-1 -> 26.1.0-1' "$log" || fail "missing simulated upgrade"
+echo "PASS installer control"
+
+run_case check check 'checks passed' --check
+grep -q '^pacman -T ' "$log" || fail "no local check"
+run_case unknown error Usage --upgrade
+run_case empty_argument error Usage ""
+run_case surplus error Usage --check --upgrade
+run_case optional_error error 'query failed'
+run_case missing error 'pam xf86-input-libinput'
+run_case broken error 'query failed'
+run_case empty error 'query failed'
+run_case unreadable error 'cannot query'
+run_case malformed error 'invalid version'
+run_case conflict error 'inconsistent'
+run_case damaged error 'cannot verify'
+run_case modules error 'pkg-config'
+server=26.1.0-1 common=21.1.26-1 run_case incident error 'XInput ABI mismatch'
+server=26.1.0-1 run_case matched_packages error 'XInput ABI mismatch' --check
+driver=1.5.0-2 run_case reverse error 'XInput ABI mismatch'
+server=26.1.0-1 common=21.1.26-1 driver=1.5.0-2 run_case split error 'split Xorg'
+server=26.1.0-1 driver=1.5.0-2 run_case rebuilt check 'checks passed' --check
+run_case build error 'Building KohikoDE'
+run_case optional install 'Leaving user agents alone'
+if [[ -e $home/.config/autostart ]] || grep -q '^systemctl ' "$log"; then fail "changed Bluetooth setup"; fi
+run_case installed install 'Done.'
+grep -qx defaults "$home/.config/kohiko/kohiko.conf" || fail "missing config"
+grep -qx 'exec /usr/local/bin/kohiko-session' "$home/.xinitrc" || fail "missing session"
+grep -q '^systemctl --user enable' "$log" || fail "agent was skipped"
+echo custom > "$home/.config/kohiko/kohiko.conf"
+echo existing > "$home/.xinitrc"
+run_case installed install 'Done.'
+grep -qx custom "$home/.config/kohiko/kohiko.conf" || fail "config replaced"
+grep -qx existing "$home/.xinitrc" || fail "session replaced"
+
+
+scenario=uninstall
+: > "$log"
+env -i HOME="$home" USER=test PATH="$bin" LOG="$log" CASE=uninstall \
+    /bin/bash "$repo/scripts/uninstall-arch.sh" > "$out" 2>&1 || fail "uninstall failed"
+if grep -Eq '^pacman |FORBIDDEN' "$log"; then fail "uninstall tried to manage packages"; fi
+grep -qx 'sudo make uninstall' "$log" || fail "missing uninstall"
+grep -qx custom "$home/.config/kohiko/kohiko.conf" || fail "config removed"
+grep -qx existing "$home/.xinitrc" || fail "session removed"
+echo "PASS installer uninstall"

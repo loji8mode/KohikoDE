@@ -286,6 +286,7 @@ test: all build/test_placementhabits build/test_clipboard_live build/x11_test_cl
 	sh tests/test_floating_stacking_live.sh
 	sh tests/test_zen_window_rules_live.sh
 	sh tests/test_zen_chooser_dialog_live.sh
+	bash tests/test_install_arch.sh
 	sh tests/test_version_consistency.sh
 	sh tests/test_launcher_live.sh
 	sh tests/test_taskbar_click_live.sh
