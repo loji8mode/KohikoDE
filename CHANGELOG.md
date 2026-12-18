@@ -1,5 +1,15 @@
 # KohikoDE Unified changelog
 
+## Version 0.23.2
+
+Release date: 2026-12-18
+
+- Order overlapping floating clients by their geometry and stable focus history. Keep dialogs above their parents across workspace and mode changes.
+- Handle maximization, fullscreen, activation and iconification through shared X11 state and input routing. Restore the original floating rectangle or BSP slot.
+- Remember manual floating sizes across sessions in both modes. Match application, instance, role and type. Use `kohikoctl preferences` to inspect, edit and reset stored preferences.
+- Learn workspace, monitor, mode, size, floating alignment and relative tiled placement independently from recent manual choices. Keep the existing class data compatible and manual rules separate.
+- Added Xvfb tests for real focus, stacking, geometry and input delivery. Retained the local-only Arch installer checks.
+
 ## Version 0.23.1
 
 Release date: 2026-12-18

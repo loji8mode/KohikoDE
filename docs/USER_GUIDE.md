@@ -447,13 +447,10 @@ picker, an IntelliJ/Android Studio dialog, a file picker, a
 confirmation prompt, or TLauncher's own update/login prompts always
 show up attached to the window that spawned them instead of floating
 in the wrong place or getting silently left behind on another
-workspace. Any floating window - automatic or `mode:floating` - opens
-sized at whatever it actually asked for (its `WM_NORMAL_HINTS`, or
-failing that its own size at the moment it asked to be mapped) rather
-than a flat fraction of the screen, so it doesn't get squashed or
-stretched into a size it was never designed for. A newly opened
-floating window - the rule dialog included - always comes to the top,
-and the focused floating window is never left hidden behind another.
+workspace. A floating window starts with its requested size
+unless a session rectangle or saved size applies. Finish a Super+right-button
+resize to save dimensions for that application, instance, role and type.
+See [remembered sizes and placement](../README.md#remembered-sizes-and-placement).
 
 ## Multi-monitor
 
@@ -1126,18 +1123,17 @@ an edge activates the number it is on and never its neighbour; a right
 or middle click, or a click beside the numbers, does nothing. Every
 configured workspace has a number to click (`workspace.count`).
 
-### Floating windows: stacking
+### Stacking, maximization and fullscreen
 
-Tiled windows always sit *below* the floating ones: a floating window is
-never covered by a tile. Among floating windows the one you raised or
-focused most recently is on top, and the order is stable - two
-overlapping floating windows do not swap places because of a layout
-change or a workspace round trip. A newly opened floating window (the
-rule dialog included) comes to the top. `Super`+drag grabs the floating
-window that is actually on top. When you carry a tile with `Super`+drag
-and drop it with nothing to swap with (its own slot, a gap, a floating
-window), it goes back *under* the floating tier instead of staying above
-every floating window it overlaps.
+Smaller overlapping floats normally stay above larger floats. Click an
+exposed area to focus the larger one. Equal-sized floats follow activation
+history. Super+drag selects the client under the pointer. An ordinary tile
+returns below floats after a drag. Dialogs and explicit above requests
+have separate priorities.
+
+Use `kohikoctl dispatch maximize` for the work area, or Super+F for the
+whole output. Restore to return to the saved floating rectangle or tile
+slot. A dialog remains accessible over its expanded parent.
 
 ## The launcher (Super+D)
 

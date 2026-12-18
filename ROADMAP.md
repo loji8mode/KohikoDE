@@ -10,9 +10,11 @@ Implemented in 0.23.0. See TESTING.md for the Xvfb checks, real-session gates an
 
 The [Xorg incident](docs/INSTALLATION-INCIDENT.md) led to a local-only Arch dependency check and mocked transaction tests. Keep package provisioning outside KohikoDE. Verify physical keyboard and mouse at graphical login on a separate test target before rollout.
 
-## Stage 2 · Floating stacking and transients
+The user confirmed working physical keyboard and mouse after installing 0.23.1 and rebooting.
 
-Start with `tests/test_floating_stacking_live.sh`, `WindowManager::Arrange`, `NoteRaised`, `RestackTileBelowFloating`, focus and workspace transitions. Record the actual X stack before hiding a workspace, on return, after drag cancellation and after a mode switch. Reproduce a small overlapping utility disappearing behind a larger float. Specify where explicit focus, parent and child relations, fullscreen, scratchpad and modal overlays take priority. Exercise multiple workspaces per output, separate outputs and hotplug. Preserve intentional user raises. Test pixels in the overlap alongside XQueryTree and focus checks.
+## Stage 2 · Window management and placement · 0.23.2
+
+Implemented geometry-based floating order, shared focus and input targeting, modal and transient handling, reversible per-axis maximization, fullscreen and iconification. Added persistent manual floating sizes, independent Adaptive preferences, scoped editing and automated restart tests. See [validation](TESTING.md) and the [Stage 2 report](docs/STAGE-2.md). Physical multi-output, hardware input and GPU testing remain release checks on a separate test system. Stage 3 has not started.
 
 ## Stage 3 · Application inventory and launcher
 

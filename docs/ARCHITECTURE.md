@@ -157,13 +157,10 @@ current when its window maps, unless a `workspace:` rule says otherwise.
 
 **The bar's workspace numbers** are laid out by `BarLayout.h`, shared by
 drawing and click hit-testing so the boxes tile the strip exactly; a left
-click on number N is the same transition as `Super+N`. **Floating
-windows** form a tier above the tiles: `ArrangeMonitor()` restacks the
-floating windows after every layout, ordered by a per-window "last raised"
-ticket (`ManagedWindow::RaiseSerial()`, the focused floating window always
-last) rather than by repository order, so their relative order is stable;
-`RestackTileBelowFloating()` puts a carried tile that was dropped without
-a swap back under that tier.
+click on number N is the same transition as `Super+N`. **Floating windows** use
+the shared overlap, activation and transient policy in
+[`WindowStack.cpp`](../src/WindowStack.cpp). The [unified architecture](../ARCHITECTURE.md)
+describes presentation state, input routing and placement persistence.
 
 `kohiko-settings` (`SettingsWindow`) is a separate ordinary
 application - not part of the `kohiko` process - with its own

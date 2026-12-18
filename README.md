@@ -1,6 +1,6 @@
 # KohikoDE Unified
 
-**Current version: 0.23.1**
+**Current version: 0.23.2**
 
 KohikoDE is an X11 desktop for Arch Linux with a single BSP window manager and two placement modes. It includes a panel, XEmbed tray, launcher, notepad, lock screen, clipboard keeper and native Settings, Audio, Network and Bluetooth apps.
 
@@ -11,7 +11,7 @@ Open **Kohiko Settings → General → Window management mode**, click the value
 | Mode | What happens when a window opens |
 | --- | --- |
 | Rules | Applies explicit window rules, startup destinations, session and parent information. Otherwise uses the current workspace and normal layout. Manual moves never train the model. |
-| Adaptive | Uses the same decisions first. Can fill an undecided workspace or tiled axis from previous manual moves of that application. Manual moves never edit explicit rules. |
+| Adaptive | Uses the same decisions first. Learns workspace, monitor, floating or tiled mode, floating alignment, dimensions and relative tile placement from deliberate changes. Manual moves never edit explicit rules. |
 
 For example, save these lines in `~/.config/kohiko/kohiko.conf` and run `kohikoctl reload` to enable Adaptive while pinning a particular type of window.
 
@@ -21,6 +21,42 @@ windowrule=app:zen role:PictureInPicture mode:floating horizontal:right vertical
 ```
 
 The shipped bindings include Super+D for the launcher, Super+Space to float or tile, Super+F for fullscreen, Super+Shift+W for the rule chooser and Super+Shift+C for reload. Older profiles keep their own bindings. Use `kohikoctl dispatch choose_window` if the chooser has no shortcut.
+
+## Window stacking and maximization
+
+Ordinary overlapping floats keep smaller windows accessible above larger ones. Clicking the exposed part of a larger window gives it keyboard focus. Equal areas follow activation history. Geometry changes update the order. Dialogs follow their parent in the stack. The bar remains available during maximization. Fullscreen covers the monitor, including the bar.
+
+Use an application's maximize control or `kohikoctl dispatch maximize`. To assign a shortcut, add `bind=SUPER+M maximize` to your profile after checking for conflicts, then run `kohikoctl reload`. No new binding is forced. Maximizing preserves the BSP slot or previous floating rectangle. Super+drag restores the selected client before moving or resizing it. Inspect `kohikoctl clients` for focused, maximized, per-axis, fullscreen and minimized state.
+
+## Remembered sizes and placement
+
+Finish a **Super+right-button resize** to remember the floating dimensions. This works in both modes. Application resize requests, temporary layout changes and maximization leave the saved dimensions alone. Only the size is remembered directly. In Adaptive, a completed Super+left-button move can also teach horizontal and vertical alignment.
+
+The private file `window_preferences` is stored beside `placement_habits` under the state directory described below. Each `preferenceKey` in `kohikoctl clients` identifies an application, instance, role and window type. Use the exact encoded key when editing. For example, if a client reports `Example/main/editor/normal`, these commands operate on that identity.
+
+```sh
+kohikoctl preferences list
+key='Example/main/editor/normal'
+kohikoctl preferences list "$key"
+kohikoctl preferences set "$key" workspace 4
+kohikoctl preferences set "$key" size 960x640
+kohikoctl preferences delete "$key" workspace
+kohikoctl preferences reset "$key"
+kohikoctl preferences reset-size Example
+```
+
+Each list row gives the key, field, effective choice, confidence and sample count. A dash means no current prediction. `reset-size` accepts the first encoded key component to remove manual and learned sizes for all roles of an app, or a full key for one identity. `reset` clears the scoped record and masks older class-wide workspace and tile predictions for that key. The compatibility file remains available. These edits apply to future placements and leave open clients and manual rules alone.
+
+| Field | Values |
+| --- | --- |
+| `size` | Last manual width and height as `960x640`. Takes priority over learned dimensions. |
+| `dimensions` | Adaptive size preference using the same syntax |
+| `workspace`, `monitor` | Positive workspace number or connected output name, respectively |
+| `mode` | `floating` or `tiled` |
+| `x`, `tile-x` | `left`, `center` or `right` |
+| `y`, `tile-y` | `top`, `center` or `bottom` |
+
+The recent model counts the last choice per live window per field. Predictions need at least three agreeing observations and 70% of the recency-weighted evidence. A manual `set` explicitly establishes a preference that can change with subsequent observations. Explicit rules and session placement retain their priority over predictions. See [architecture](ARCHITECTURE.md) for context and limits.
 
 ## Build and stage on Arch
 
@@ -76,6 +112,6 @@ Review the sample workspace launches, terminal, browser, wallpaper and shortcuts
 - Startup adds missing schema values after a backup. It keeps existing values, comments, repeated lines and unknown directives. The active new setting wins. Without it, a true legacy `general.adaptive_placement` selects Adaptive. Missing, false or unrecognised values select Rules. A profile with no identifying flag cannot be distinguished from Rules. Choose Adaptive explicitly in that case. An absent file stays absent until a Settings save. Use the sample for default shortcuts.
 - Before migration the current file is copied to `kohiko.conf.bak`. Earlier snapshots are retained with numbered suffixes. A failed backup stops migration. Native app preferences under the XDG config directory remain separate. The WM uses `$XDG_DATA_HOME/kohiko` or `~/.local/share/kohiko` for state by default. Adaptive reads `placement_habits` and backs up headerless records as `placement_habits.v1.bak` before conversion. Rules leaves this file alone.
 - To undo a mode change, select the other mode and save. To undo a migration, exit the session first. Inspect the snapshots and restore the intended file. `kohikoctl restore-config` overwrites the current config with the latest .bak. A unified restart migrates missing settings again.
-- For a full rollback, log out, restore the previous installation from its package or recorded file backup, remove only newly introduced paths from the staging manifest and restore the matching config and state snapshots. **The original Rules release deletes Adaptive history on startup.** Preserve a separate copy before booting it. Do not rely on uninstall to recover overwritten files.
+- For a full rollback, include both `window_preferences` and `placement_habits` in the state backup. Log out, restore the previous installation from its package or recorded file backup, remove only newly introduced paths from the staging manifest and restore the matching config and state snapshots. **The original Rules release deletes Adaptive history on startup.** Preserve a separate copy before booting it. Do not rely on uninstall to recover overwritten files.
 
 See the [feature guide](docs/USER_GUIDE.md), [clipboard guide](docs/CLIPBOARD_KEEPER.md), [architecture](ARCHITECTURE.md), [roadmap](ROADMAP.md), [test record](TESTING.md) and [changelog](CHANGELOG.md). The original MIT license and attribution are in [LICENSE](LICENSE).

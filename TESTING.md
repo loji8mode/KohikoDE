@@ -1,8 +1,8 @@
-# Validation record · 0.23.1 · 2026-12-18
+# Validation record · 0.23.2 · 2026-12-18
 
 ## Reproduce
 
-Use Arch Linux with the full dependencies listed in README.md, plus Xvfb, xvfb-run, xauth, XTEST, xdotool, xprop, xwininfo, Python with D-Bus and GObject bindings, dbus-daemon, PipeWire, pipewire-pulse, WirePlumber and pactl. Run from the source root. Use a disposable test account, no live display and isolated profile directories. Keep the suites serial since several tests assign their own Xvfb display numbers and temporary paths.
+Use Arch Linux with the full dependencies listed in README.md, plus Xvfb, xvfb-run, xauth, XTEST, xdotool, xprop, xwininfo, Python with python-xlib, D-Bus and GObject bindings, dbus-daemon, PipeWire, pipewire-pulse, WirePlumber and pactl. Run from the source root. Use a disposable test account, no live display and isolated profile directories. Keep the suites serial since several tests assign their own Xvfb display numbers and temporary paths.
 
 ```sh
 make -j3 all
@@ -19,11 +19,37 @@ cmake --build build-cmake -j3
     export DBUS_SESSION_BUS_ADDRESS="unix:path=$sandbox/no-bus"
     mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR"
     make -j3 test
-    xvfb-run -a ctest --test-dir build-cmake --output-on-failure --timeout 120
+    xvfb-run -a -n 880 ctest --test-dir build-cmake --output-on-failure --timeout 120
 )
 ```
 
 The Make recipe starts individual Xvfb instances for live tests. CTest also uses an outer Xvfb for standalone X clients. For a focused run after Make has built the helpers, use `sh tests/test_mode_switch_live.sh`, `sh tests/test_adaptive_live.sh`, `sh tests/test_window_rules_live.sh`, `sh tests/test_native_startup_live.sh` or `make clipboard-test` in the same isolated environment. Inspect logs for skips even on success. Never point a live test at an existing graphical login.
+
+## Stage 2 · 0.23.2
+
+The [technical report](docs/STAGE-2.md) includes the reproducer, affected code, idle measurements, limitations and recovery steps. To reproduce the original failures, build commit `c3ba2fd` in a separate temporary source directory and run its `sh tests/test_stack_state_live.sh` under the sandbox above. That revision adds the failing tests to 0.23.1.
+
+For 0.23.2 run these commands inside the isolated environment after building. The test starts its own Xvfb, replaces the WM once and retains the private data directory between runs. Ensure that the python-xlib check runs and both phase totals appear. A skip is insufficient.
+
+```sh
+./build/test_placementhabits
+sh tests/test_stack_state_live.sh
+bash tests/test_install_arch.sh
+cmake -S . -B build-san -G Ninja -DCMAKE_CXX_COMPILER=clang++ \
+    -DCMAKE_BUILD_TYPE=Debug \
+    -DCMAKE_CXX_FLAGS_DEBUG='-O0 -g1 -fno-omit-frame-pointer -fsanitize=address,undefined'
+cmake --build build-san --target kohiko test_placementhabits -j3
+export ASAN_OPTIONS=detect_leaks=0:halt_on_error=1
+export UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1
+build-san/test_placementhabits
+sh tests/test_stack_state_live.sh "$PWD/build-san/kohiko" "$PWD/kohikoctl"
+```
+
+- The Make suite passed. The final optimized WM also passed the focused stacking, placement and Adaptive reruns. CTest passed all 49 cases with the separate CMake build. All 24 simulated installer checks passed. The two DESTDIR manifests matched on 37 files, including 11 binaries and the session script.
+- The placement test passed 161 checks. The X11 regression passed 183 checks before WM restart and 86 afterwards. Both also passed with ASan and UBSan. LeakSanitizer reported a blocked ptrace helper on an earlier attempt, so leak detection was disabled in the recorded sanitizer run.
+- The X11 tests query the root stack, sample pixels, compare X input focus and the active window property to IPC, inject XTEST input and check client events and rectangles. They cover overlapping and equal-area windows, workspace and policy changes, state atoms, modality, moving, resizing, transfer, iconification, close, restoring a BSP slot, manual sizing, role separation, predictions, overrides and resets.
+- An initial CTest run stopped the audio case when its display was already in use. The common harness and affected standalone scripts now skip occupied display numbers and check their server before starting clients. No existing X socket or lock was removed. An earlier asynchronous test now waits for the replayed click before injecting a key.
+- The Make wallpaper rendering subcase without a display ran under CTest's outer Xvfb. The case requiring the output name `default` skipped. Physical multi-output and GPU coverage remains outstanding. The WM restart uses a real persisted file, with no physical logout or reboot.
 
 ## Arch installer regression · 0.23.1
 
@@ -59,12 +85,12 @@ The Rules baseline expected deletion of Adaptive data. Unified replaces that exp
 - Make full build and `make -j3 test` passed. Separate Ninja/CMake build and **47 of 47 CTest cases passed** in 165.67 seconds. Both DESTDIR installs produced the same 37 paths, including 11 executables and the session wrapper. No system installation or real login was performed.
 - Migration passed 45 checks. A separate run against copies of both unmodified source defaults verified the original bytes as a prefix, exact backups, correct mode and an idempotent second run. A malformed profile with a huge workspace count, negative bar height, malformed border size, NaN/infinite percentages and invalid mode, monitor and window directives reached ready, opened the notepad and quit. A blocked backup leaves the original intact.
 - The placement unit suite passed 144 checks, also under AddressSanitizer with leak detection and UndefinedBehaviorSanitizer. This covers the placement model and its test dependencies. The complete desktop was not run under a heap profiler.
-- Rules passed 63 and Adaptive passed 32 live checks. ModeSwitchLive passed 16 checks. It clicked General and Save in Settings, checked the IPC mode and file, opened learned and rule-pinned clients and compared all clients, monitor JSON, four workspace trees and a client-supplied maximize atom through 40 alternating reloads. It checked restart adoption and invalid-mode fallback. Session tests also exercised recycled XIDs. The WM has fullscreen but no independent maximize layout engine. The test verifies retention of the supplied X property only.
+- Rules passed 63 and Adaptive passed 32 live checks. ModeSwitchLive passed 16 checks. It clicked General and Save in Settings, checked the IPC mode and file, opened learned and rule-pinned clients and compared all clients, monitor JSON, four workspace trees and a client-supplied maximize atom through 40 alternating reloads. It checked restart adoption and invalid-mode fallback. Session tests also exercised recycled XIDs. At 0.23.0 the WM supported fullscreen without an independent maximize layout engine. The test verifies retention of the supplied X property only.
 - Additional suites covered BSP, floating stacking, tray docking and latency, workspace clicks, launcher, rule chooser, clipboard, notifications, config recovery, autostart and session supervision. NativeStartupLive opened and closed Settings, Network, Bluetooth and Audio with device services disconnected. Integration tests used a mock NetworkManager, fake BlueZ operations and a temporary audio graph. The native font shutdown crash was reproduced, traced to Xft cleanup and fixed.
 - One initial clipboard run failed waiting for the binary MIME item. A trace showed overlapping notification and polling paths. The XFixes path now uses events exclusively for changes. Eight consecutive post-change runs and both final suites passed. Arbitrarily fast owner exit before conversion is still unprotected.
 - With no outer DISPLAY the Make wallpaper test skipped a rendering subcase. It ran under CTest's Xvfb. A monitor subcase specifically requiring an output named `default` skipped because Xvfb provided `screen`. This is single-output coverage.
 
-## Resource observations
+## Resource observations · 0.23.0
 
 The optimized WM alone with a minimal four-workspace profile under Xvfb measured 21,540 KiB RSS in Rules and 21,688 KiB in Adaptive. Each had one thread and accumulated zero additional process CPU ticks in a five-second idle sample at 100 ticks/second. With clients open the final Make switch test measured 21,744 KiB RSS and seven descriptors both before and after 40 changes. These short samples exclude the session's other processes. They cannot establish long-run leak freedom or real hardware performance.
 
