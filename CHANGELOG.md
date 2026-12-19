@@ -1,5 +1,15 @@
 # KohikoDE Unified changelog
 
+## Version 0.23.5.1
+
+Release date: 2026-12-19
+
+- Add proportional native typography, theme-derived controls and outline device icons.
+- Redesign Settings pages and add a native chooser for search locations and exclusions.
+- Refine the compact launcher and group device controls in Audio, Bluetooth and Network.
+- Anchor keyboard-accessible device popups to their corresponding tray icons.
+- Refresh native chooser, password and notification presentation.
+
 ## Version 0.23.5
 
 Release date: 2026-12-19

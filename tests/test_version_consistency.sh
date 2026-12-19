@@ -6,7 +6,7 @@
 # fails here instead of shipping.
 #
 # Checked:
-#   1. Version.h holds a well-formed MAJOR.MINOR.PATCH.
+#   1. Version.h holds a well-formed release version.
 #   2. The newest `## Version X.Y.Z` heading in CHANGELOG.md is that version
 #      (an `## Unreleased` section above it is allowed: it is work in
 #      progress, not a release), appears exactly once, and is followed by
@@ -54,7 +54,7 @@ vc_true()
 VERSION=$(sed -n 's/.*VERSION = "\([^"]*\)".*/\1/p' "$ROOT/include/Version.h")
 
 echo "-- include/Version.h is the source of truth: $VERSION --"
-vc_true "it is a well-formed MAJOR.MINOR.PATCH" sh -c "echo '$VERSION' | grep -Eq '^[0-9]+\\.[0-9]+\\.[0-9]+\$'"
+vc_true "it is a well-formed release version" sh -c 'printf "%s\n" "$1" | grep -Eq "^[0-9]+(\.[0-9]+){2,3}$"' sh "$VERSION"
 
 echo "-- CHANGELOG.md --"
 NEWEST=$(sed -n 's/^## Version \([0-9][0-9.]*\)[[:space:]]*$/\1/p' "$ROOT/CHANGELOG.md" | head -1)
@@ -66,7 +66,7 @@ vc_true "its first line is 'Release date: YYYY-MM-DD'" sh -c "echo '$DATE_LINE' 
 
 # Strictly descending: every heading is older than the one above it.
 ORDER=$(sed -n 's/^## Version \([0-9][0-9.]*\)[[:space:]]*$/\1/p' "$ROOT/CHANGELOG.md")
-SORTED=$(echo "$ORDER" | sort -t. -k1,1nr -k2,2nr -k3,3nr)
+SORTED=$(echo "$ORDER" | sort -t. -k1,1nr -k2,2nr -k3,3nr -k4,4nr)
 vc_check "release headings are in strictly descending version order" "$SORTED" "$ORDER"
 
 echo "-- README.md --"

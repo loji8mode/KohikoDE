@@ -1,4 +1,4 @@
-# Validation record · 0.23.5 · 2026-12-19
+# Validation record · 0.23.5.1 · 2026-12-19
 
 ## Reproduce
 
@@ -26,6 +26,12 @@ cmake --build build-cmake -j3
 ```
 
 The Make recipe starts individual Xvfb instances for live tests. CTest also uses an outer Xvfb for standalone X clients. For a focused run after Make has built the helpers, use `sh tests/test_mode_switch_live.sh`, `sh tests/test_adaptive_live.sh`, `sh tests/test_window_rules_live.sh`, `sh tests/test_native_startup_live.sh` or `make clipboard-test` in the same isolated environment. Inspect logs for skips even on success. Never point a live test at an existing graphical login.
+
+## Stage 5.1 · 0.23.5.1
+
+Run the regular Make and CTest suites with the isolated profile above. The application test exercises native folder selection and removal, and the native startup probe saves a custom palette and font while Network is open. The tray contract verifies panel placement, dismissal, action dispatch, grab release and third-party input. The tray client unit probe checks that expose events are handled while the popup is mapped. The Bluetooth fixture can present connected, paired and nearby devices with test battery data.
+
+Set KOHIKO_COMPARE_INDEXED=1 when comparing two persistent-index builds with benchmark_files.py. It uses independent caches for the baseline and new build, and preserves the new cache for the reuse sample. Use generated roots on the SSD and HDD. Run the benchmarks serially after verification work has gone idle. See the [Stage 5.1 report](docs/STAGE-5.1.md) for methodology and results.
 
 ## Stage 5 · 0.23.5
 

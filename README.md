@@ -1,6 +1,6 @@
 # KohikoDE Unified
 
-**Current version: 0.23.5**
+**Current version: 0.23.5.1**
 
 KohikoDE is an X11 desktop for Arch Linux with a single BSP window manager and two placement modes. It includes a panel, XEmbed tray, launcher, notepad, lock screen, clipboard keeper and native Settings, Audio, Network and Bluetooth apps.
 
@@ -62,7 +62,7 @@ The recent model counts the last choice per live window per field. Predictions n
 
 Press **Super+D** and type a name, translated name, keyword, generic name, desktop ID or executable. An exact name outranks a prefix even for a frequently launched alternative. Up and Down select a row. Page Up and Page Down move by the number of visible rows. The mouse wheel scrolls and a click selects. Enter accepts the visible selection. Escape closes the launcher. Ctrl+U clears the query. The full search mode also offers web prefixes, command fallback and containing-folder shortcuts.
 
-Application changes update the open view. Use **Super+Shift+D** or `kohikoctl reloadlauncher` to request a rebuild of the local filename index and reset launcher icon caches. The launcher follows `general.font` for row and icon sizing and reads the GTK 3 icon theme from the XDG configuration directory. A four-square placeholder remains when no usable image exists. See the [Stage 4 report](docs/STAGE-4.md) for measurements and the physical checklist.
+Application changes update the open view. Use **Super+Shift+D** or `kohikoctl reloadlauncher` to request a rebuild of the local filename index and reset launcher icon caches. The launcher uses the native interface font for row and icon sizing and reads the GTK 3 icon theme from the XDG configuration directory. Built-in application, file and folder symbols cover missing imagery. See the [Stage 4 report](docs/STAGE-4.md) for measurements and the physical checklist.
 
 ### Search files and folders
 
@@ -99,6 +99,16 @@ Use `--` before leading dashes and `./` before a local name resembling a URI. Qu
 The installed `kohiko-session` wrapper publishes the X11 environment, includes Flatpak exports and adds a private `xdg-open` bridge to the session PATH when the normal opener is the system utility or missing. Custom PATH openers take precedence. There is no replacement in `/usr/bin`. Applications using an absolute executable path or their own portal bypass this bridge. Start through the wrapper to get the complete environment. The [Stage 3 report](docs/STAGE-3.md) describes the scope, checks, limitations and rollback.
 
 New profiles use `launcher.file_manager=default` for the containing folder of a launcher file result. Existing commands are preserved. To follow the directory handler in an older profile, change that field to `default` and reload. The external GTK portal's **Open With** window has Cancel and Open. To choose a persistent default use **Default Applications** or the explicit `--remember` command above. An application can still request a chooser through the portal.
+
+## Native appearance
+
+The **Appearance** page keeps the existing palette and adds **Interface font**. Auto uses the installed system sans-serif when the profile has the stock desktop font. Custom desktop patterns continue to carry over unless you set an explicit interface font. `ui.font=monospace:pixelsize=14` restores the previous native font. Fontconfig supplies fallback glyphs, with no font package installed by Kohiko.
+
+Right-click the Audio, Bluetooth or Network tray icon to open its compact panel. Left-click opens or raises the full application. Keyboard arrows move between popup actions, Enter activates and Escape closes the panel. Audio exposes output, mute and a volume slider. Bluetooth exposes power, connections and reported batteries. Network exposes Wi-Fi, Ethernet and VPN status and access to secured networks through the full app.
+
+Use **Add folder** or **Add exclusion** under **Launcher & Search** to browse local storage. The folder and exclusion lists are staged until **Save**, with manual paths and the other existing controls under **Advanced search settings**. The search switch still applies immediately.
+
+See the [Stage 5.1 report](docs/STAGE-5.1.md) for comparisons, benchmark results and physical checks.
 
 ## Build and stage on Arch
 

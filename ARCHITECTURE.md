@@ -82,6 +82,12 @@ Settings saves the search switch separately and calls `kohikoctl reloadsearch`. 
 
 UiWindow owns its top-level X resources and dispatches events, focus, timers and worker descriptors. A modal color picker borrows the parent display. UiTheme derives surfaces and accent contrast from the profile. TextEdit and EditClipboard supply UTF-8 selection, editing and X11 clipboard handling to both widget and custom renderers. OpenWithDialog loads compatible handlers and delegates opening to Applications through OperationWorker. Native device applications request snapshots over separate worker connections and marshal completion back to the display thread.
 
+### Native appearance and tray panels
+
+UiTheme derives control fills, foreground colors and selection contrast from the same configuration as Settings. UiDrawing provides small rounded surfaces and outline symbols on the existing X11 backing pixmaps. Third-party icons still use the icon cache. NativeFont resolves the system sans-serif default and honors explicit native and legacy custom font patterns. UiWindow reloads changes from the profile directory while the corresponding native app is open.
+
+PopupMenu now owns an anchored override-redirect panel and participates in TrayIconClient's existing event loop. The panel clips and scrolls its snapshot within the X screen, grabs input while open, then releases both grabs before invoking a selected action. Device callbacks retain their existing worker queues. The bar and tray icon rendering paths keep their existing sizing and drawing. FolderPicker uses an OperationWorker to read one local directory at a time, and presents only the folders the user elected to browse.
+
 ## Extension points and costs
 
 - Keep stacking order in the WM. Route changes through the shared stack and focus resolver. Test the actual X tree as well as IPC state.
