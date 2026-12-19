@@ -283,6 +283,7 @@ if command -v xdotool >/dev/null && [ "$(pactl list short sinks | cut -f2)" = ex
     sleep 0.3
     percent=$(LC_ALL=C pactl get-sink-volume existing_hw | awk 'NR==1 {print $5+0}')
     check "$(test "$percent" -gt 0 && test "$percent" -lt 100 && echo yes)" yes "slider changes virtual sink volume"
+    if [ -n "${KOHIKO_TEST_SHOTS:-}" ]; then python3 "$SCRIPT_DIR/live/snapshot.py" "$audio_id" audio-test || exit 1; fi
 else
     echo "SKIP: mixer interaction needs xdotool and a single private virtual output"
 fi

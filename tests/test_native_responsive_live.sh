@@ -67,6 +67,7 @@ printf 'Connect delay=3000\n' > "$FAKEBUS_SCRIPT"
 start_app
 check_true "the window is up" test -n "$WIN"
 [ -n "$WIN" ] || { echo "--- app output:"; head -c 600 "$WORK/app.out"; echo "--- tree:"; "$PROBE" tree | head -5; }
+if [ -n "${KOHIKO_TEST_SHOTS:-}" ]; then python3 "$SCRIPT_DIR/live/snapshot.py" "$WIN" bluetooth-test || exit 1; fi
 BEFORE_PIXEL=$("$PROBE" pixel 629 275)
 T0=$(now_ms)
 "$INPUT" click $CONNECT_X $CONNECT_Y 1
