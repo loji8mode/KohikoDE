@@ -3694,6 +3694,8 @@ std::string WindowManager::DumpLauncherJson() const
         << ",\"scroll\":" << m_launcher.ScrollOffset()
         << ",\"matches\":" << m_launcher.MatchCount()
         << ",\"rows\":" << m_launcher.VisibleRows()
+        << ",\"file_pending\":" << m_launcher.FilePending()
+        << ",\"files\":" << m_launcher.FileCount()
         << ",\"decodes\":" << m_launcher.Decodes()
         << ",\"selected_label\":" << Json::String(m_launcher.SelectedLabel())
         << ",\"x\":" << m_launcher.Geometry().x

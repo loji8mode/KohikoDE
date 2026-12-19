@@ -220,49 +220,6 @@ std::string DisplayNameForEngine(
     return engine ? engine->displayName : engineId;
 }
 
-// $HOME file index - unchanged in spirit from the previous
-// implementation (a flat recursive walk, matched by name only), just
-// extracted into its own function so it can run on the background
-// thread instead of blocking Configure()/ReloadDesktopEntries().
-std::vector<FileEntry> ScanHomeFiles(const std::atomic<bool>& stopping)
-{
-    namespace fs = std::filesystem;
-
-    std::vector<FileEntry> files;
-
-    const char* home = std::getenv("HOME");
-
-    if (!home)
-        return files;
-
-    try
-    {
-        for (const auto& entry : fs::recursive_directory_iterator(home, fs::directory_options::skip_permission_denied))
-        {
-            if (stopping) break;
-            if (!entry.is_regular_file() && !entry.is_directory())
-                continue;
-
-            FileEntry file;
-            file.path = entry.path().string();
-            file.name = entry.path().filename().string();
-            file.isDirectory = entry.is_directory();
-            file.nameLower = Scoring::Fold(file.name);
-            file.nameWords = Scoring::SplitWords(file.nameLower);
-
-            files.push_back(std::move(file));
-        }
-    }
-    catch (...)
-    {
-        // A permission-denied subtree, a symlink loop, ... - keep
-        // whatever was collected before the exception rather than
-        // discarding the whole scan.
-    }
-
-    return files;
-}
-
 }
 
 Launcher::Launcher(
@@ -275,7 +232,6 @@ Launcher::Launcher(
 Launcher::~Launcher()
 {
     // Stop filesystem work before destroying its notification descriptor.
-    m_stopping = true;
     if (m_buildThread.joinable())
         m_buildThread.join();
 
@@ -306,12 +262,13 @@ Launcher::~Launcher()
 Rect Launcher::ComputeGeometry(
     const Rect& monitorGeometry) const
 {
-    int width = std::min(std::max(1, monitorGeometry.width - 12), std::max(500, IconSize() * 24));
-    int available = std::max(1, monitorGeometry.height - 16);
-    int rows = std::clamp((available - Header() - 8) / RowHeight(), 1, 8);
-    int height = std::min(available, Header() + rows * RowHeight() + 8);
+    int raw = int(std::sqrt(double(monitorGeometry.width) * monitorGeometry.height / 18.0));
+    int width = m_width > 0 ? m_width : std::max(320, std::min(int(raw * 1.5), monitorGeometry.width * 9 / 10));
+    width = std::min(width, std::max(1, monitorGeometry.width - 12));
+    int height = std::min(m_height > 0 ? m_height : 300, std::max(1, monitorGeometry.height - 16));
+    int top = int((monitorGeometry.height - (m_height > 0 ? height : std::clamp(raw,180,350))) / 2.5);
     return {monitorGeometry.x + (monitorGeometry.width - width) / 2,
-            monitorGeometry.y + (monitorGeometry.height - height) / 2, width, height};
+            monitorGeometry.y + std::clamp(top, 0, monitorGeometry.height - height), width, height};
 }
 
 void Launcher::Reposition(
@@ -336,6 +293,9 @@ void Launcher::Configure(
 {
     Display* display = m_connection.GetDisplay();
     int screen = m_connection.Screen();
+    m_width = config.GetInt("launcher.width", 0);
+    m_height = config.GetInt("launcher.height", 0);
+    m_fileIndex.Configure(SearchPaths::From(config));
     m_font.Load(display, screen, config.GetString("general.font", "monospace:pixelsize=14"));
     m_geometry = ComputeGeometry(monitorGeometry);
 
@@ -423,7 +383,7 @@ void Launcher::Configure(
     else
     {
         m_icons.Invalidate();
-        StartIndexRebuild(false);
+        StartIndexRebuild();
         Redraw();
     }
 }
@@ -454,6 +414,9 @@ void Launcher::Close()
         return;
 
     m_open = false;
+    m_fileIndex.Query("");
+    m_fileQuery.clear();
+    m_fileHits.clear();
     m_connection.UnmapWindow(m_window);
 }
 
@@ -475,7 +438,7 @@ const std::string& Launcher::Query() const
 std::string Launcher::SelectedCommand()
 {
     if (m_matches.empty())
-        return m_appsReady ? m_query : "";
+        return m_appsReady && !FilePending() ? m_query : "";
 
     if (m_selectedIndex >= m_matches.size())
         return "";
@@ -602,6 +565,7 @@ LauncherResult Launcher::HandleKeyPress(
 
         case XK_Return:
         case XK_KP_Enter:
+            if (m_matches.empty() && FilePending()) return LauncherResult::Editing;
             return LauncherResult::Confirmed;
 
         case XK_BackSpace:
@@ -726,6 +690,7 @@ void Launcher::OnReady()
         m_indexChanged = false;
     }
     if (!m_open) return;
+    if (m_fileIndex.Collect(m_fileHits)) changed = true;
     if (changed)
     {
         // Preserve an intentional selection during a live metadata refresh.
@@ -873,7 +838,7 @@ void Launcher::Redraw(bool present)
     auto end = std::min(m_matches.size(), m_scrollOffset + rows);
     std::vector<std::string> names;
     if (m_matches.empty())
-        text(20, Header() + RowHeight()/2, m_appsReady ? "No matches" : "Loading applications…", secondary);
+        text(20, Header() + RowHeight()/2, m_appsReady ? (FilePending() ? "Searching files…" : "No matches") : "Loading applications…", secondary);
     for (auto i = m_scrollOffset; i < end; ++i)
     {
         int y = Header() + int(i - m_scrollOffset)*RowHeight();
@@ -932,6 +897,12 @@ void Launcher::UpdateMatches()
     m_scrollOffset = 0;
 
     std::string queryLower = Scoring::Fold(m_query);
+    if (m_fileQuery != queryLower)
+    {
+        m_fileQuery = queryLower;
+        m_fileHits.clear();
+        m_fileIndex.Query(queryLower);
+    }
 
     {
         std::lock_guard<std::mutex> lock(m_indexMutex);
@@ -968,28 +939,19 @@ void Launcher::UpdateMatches()
             m_matches.push_back(std::move(match));
         }
 
-        // Preserves the previous behaviour exactly: files only ever
-        // show up once something has actually been typed, never as
-        // part of the empty-query "list everything" view.
-        if (!m_query.empty())
-        {
-            for (const auto& file : m_files)
-            {
-                int score = Scoring::BestFieldMatch(queryLower, file.nameLower, file.nameWords);
+    }
 
-                if (score == Scoring::kNoMatch)
-                    continue;
-
-                MatchResult match;
-                match.type = MatchType::File;
-                match.label = file.name;
-                match.path = file.path;
-                match.isDirectory = file.isDirectory;
-                match.icon = file.isDirectory ? "folder" : "text-x-generic";
-                match.score = score;
-                m_matches.push_back(std::move(match));
-            }
-        }
+    for (const auto& file : m_fileHits)
+    {
+        std::filesystem::path path(file.path);
+        MatchResult match;
+        match.type = MatchType::File;
+        match.label = path.filename().string() + "   ·   " + path.parent_path().filename().string();
+        match.path = file.path;
+        match.isDirectory = file.directory;
+        match.icon = file.directory ? "folder" : "text-x-generic";
+        match.score = file.score;
+        m_matches.push_back(std::move(match));
     }
 
     // A pasted URI is an open request, including non-web schemes.
@@ -1009,7 +971,7 @@ void Launcher::UpdateMatches()
         m_matches.push_back(std::move(match));
     }
     else
-        BuildInternetMatches(!m_matches.empty());
+        BuildInternetMatches(!m_matches.empty() || FilePending());
 
     std::sort(
         m_matches.begin(),
@@ -1102,13 +1064,12 @@ void Launcher::AddInternetMatch(
     m_matches.push_back(std::move(match));
 }
 
-void Launcher::StartIndexRebuild(bool includeFiles)
+void Launcher::StartIndexRebuild()
 {
     {
         std::lock_guard lock(m_indexMutex);
         m_pendingHidden = m_showHiddenApps;
         m_pendingStrict = m_strictFiltering;
-        m_pendingFiles |= includeFiles;
         m_pendingBuild = true;
         if (m_building) return;
         m_building = true;
@@ -1118,17 +1079,17 @@ void Launcher::StartIndexRebuild(bool includeFiles)
         std::unique_lock lock(m_indexMutex);
         while (m_pendingBuild)
         {
-            bool hidden = m_pendingHidden, strict = m_pendingStrict, files = m_pendingFiles;
-            m_pendingBuild = m_pendingFiles = false;
+            bool hidden = m_pendingHidden, strict = m_pendingStrict;
+            m_pendingBuild = false;
             lock.unlock();
-            RebuildIndexAndFiles(hidden, strict, files);
+            RebuildApps(hidden, strict);
             lock.lock();
         }
         m_building = false;
     });
 }
 
-void Launcher::RebuildIndexAndFiles(bool includeHidden, bool strictFiltering, bool includeFiles)
+void Launcher::RebuildApps(bool includeHidden, bool strictFiltering)
 {
     auto apps = AppIndex::Catalog(includeHidden, strictFiltering, false);
     Scoring::PrepareForSearch(apps);
@@ -1140,20 +1101,13 @@ void Launcher::RebuildIndexAndFiles(bool includeHidden, bool strictFiltering, bo
         m_appsReady = true;
     }
     m_icons.Notify();
-    if (!includeFiles || m_stopping) return;
-    auto files = ScanHomeFiles(m_stopping);
-    {
-        std::lock_guard lock(m_indexMutex);
-        m_files.swap(files);
-        m_indexChanged = true;
-    }
-    m_icons.Notify();
 }
 
 void Launcher::ReloadDesktopEntries(bool includeFiles)
 {
     if (includeFiles) m_icons.Invalidate();
-    StartIndexRebuild(includeFiles);
+    if (includeFiles) m_fileIndex.Rebuild();
+    StartIndexRebuild();
 }
 
 }

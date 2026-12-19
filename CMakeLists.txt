@@ -107,7 +107,8 @@ list(REMOVE_ITEM KOHIKO_SOURCES
 
 add_executable(kohiko ${KOHIKO_SOURCES})
 target_include_directories(kohiko PRIVATE ${CMAKE_SOURCE_DIR}/include ${X11_INCLUDE_DIR})
-target_link_libraries(kohiko PRIVATE PkgConfig::Rsvg PkgConfig::Gio ${X11_LIBRARIES} PkgConfig::Xft PkgConfig::Imlib2 ${PAM_LIBRARY})
+pkg_check_modules(SQLite REQUIRED IMPORTED_TARGET sqlite3)
+target_link_libraries(kohiko PRIVATE PkgConfig::SQLite PkgConfig::Rsvg PkgConfig::Gio ${X11_LIBRARIES} PkgConfig::Xft PkgConfig::Imlib2 ${PAM_LIBRARY})
 target_compile_options(kohiko PRIVATE -Wall -Wextra)
 
 # Multi-monitor geometry via XRandr, enabled only if it's actually
@@ -158,6 +159,7 @@ target_link_libraries(kohiko-open PRIVATE kohiko-applications)
 add_executable(kohiko-settings
     tools/kohiko-settings.cpp
     src/SettingsWindow.cpp
+    src/SearchPaths.cpp
     src/WindowRuleDraft.cpp
     src/ConfigWriter.cpp
     src/ConfigSchema.cpp
@@ -332,6 +334,10 @@ add_executable(test_launcherscoring
 )
 target_include_directories(test_launcherscoring PRIVATE ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(test_launcherscoring PRIVATE PkgConfig::Gio)
+add_executable(test_fileindex tests/test_fileindex.cpp src/FileIndex.cpp src/SearchPaths.cpp
+    src/LauncherScoring.cpp src/Config.cpp src/WindowRule.cpp src/Logger.cpp)
+target_link_libraries(test_fileindex PRIVATE kohiko-applications PkgConfig::SQLite)
+add_test(NAME FileIndex COMMAND test_fileindex)
 add_test(NAME LauncherScoring COMMAND test_launcherscoring)
 
 # Pure logic - no X11 display needed. test_windowrulestore additionally

@@ -175,6 +175,20 @@ const std::vector<ConfigOption>& ConfigSchema::All()
         // ==================================================================
         // Launcher
         // ==================================================================
+        {"Launcher", "", "launcher.width", ConfigValueType::Int, "0",
+            "Width in pixels. Zero uses the compact monitor size.", {}},
+        {"Launcher", "", "launcher.height", ConfigValueType::Int, "0",
+            "Height in pixels. Zero uses the compact default.", {}},
+        {"Search", "", "launcher.file_search", ConfigValueType::Boolean, "true",
+            "Search local filenames in the background.", {}},
+        {"Search", "", "launcher.default_exclusions", ConfigValueType::Boolean, "true",
+            "Skip caches, trash, build output and dependencies.", {}},
+        {"Search", "", "launcher.search_directories", ConfigValueType::String, "",
+            "Extra local folders. Separate absolute paths with semicolons.", {}},
+        {"Search", "", "launcher.excluded_directories", ConfigValueType::String, "",
+            "Skip these folders and descendants. Separate absolute paths with semicolons.", {}},
+        {"Search", "", "launcher.disabled_volumes", ConfigValueType::String, "",
+            "Storage to leave out of searches. Separate absolute paths with semicolons.", {}},
         {
             "Launcher", "", "launcher.file_manager", ConfigValueType::String, "default",
             "Use default for the directory handler, or specify a file manager command.",

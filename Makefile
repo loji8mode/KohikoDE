@@ -23,7 +23,8 @@ DEPFLAGS := -MMD -MP
 INCLUDES := -Iinclude
 GIO_FLAGS := $(shell pkg-config --cflags gio-unix-2.0)
 GIO_LIBS := $(shell pkg-config --libs gio-unix-2.0)
-build/LauncherScoring.o build/Process.o build/DesktopEntry.o build/Applications.o build/kohiko-open-main.o: INCLUDES += $(GIO_FLAGS)
+build/FileIndex.o: INCLUDES += $(shell pkg-config --cflags sqlite3)
+build/FileIndex.o build/LauncherScoring.o build/Process.o build/DesktopEntry.o build/Applications.o build/kohiko-open-main.o: INCLUDES += $(GIO_FLAGS)
 INCLUDES += $(shell pkg-config --cflags xft fontconfig)
 
 LIBS := -lX11 -lImlib2 -lpam $(GIO_LIBS)
@@ -65,7 +66,7 @@ OBJ := $(patsubst src/%.cpp,build/%.o,$(SRC))
 # helpers) - deliberately NOT the whole $(SRC) list above, which is
 # full of WM-only code (BSP layout, EWMH, XRandr monitor handling,
 # ...) kohiko-settings has no use for.
-SETTINGS_SRC := src/SettingsWindow.cpp src/WindowRuleDraft.cpp src/ConfigWriter.cpp src/ConfigSchema.cpp src/Config.cpp src/Utils.cpp src/Font.cpp src/WindowRule.cpp src/Logger.cpp
+SETTINGS_SRC := src/SearchPaths.cpp src/SettingsWindow.cpp src/WindowRuleDraft.cpp src/ConfigWriter.cpp src/ConfigSchema.cpp src/Config.cpp src/Utils.cpp src/Font.cpp src/WindowRule.cpp src/Logger.cpp
 SETTINGS_OBJ := $(patsubst src/%.cpp,build/%.o,$(SETTINGS_SRC))
 
 ifeq ($(shell pkg-config --exists xrandr && echo yes),yes)
@@ -141,7 +142,7 @@ $(info Skipping kohiko-audio/kohiko-network/kohiko-bluetooth and their tray widg
 endif
 
 kohiko: $(OBJ)
-	$(CXX) $(CXXFLAGS) $(OBJ) -o $@ $(LIBS) $(RSVG_LIBS) $(shell pkg-config --libs cairo-xlib)
+	$(CXX) $(CXXFLAGS) $(OBJ) -o $@ $(LIBS) $(shell pkg-config --libs sqlite3) $(RSVG_LIBS) $(shell pkg-config --libs cairo-xlib)
 
 build/%.o: src/%.cpp | build
 	$(CXX) $(CXXFLAGS) $(DEPFLAGS) $(INCLUDES) -c $< -o $@
@@ -264,7 +265,10 @@ ifeq ($(KOHIKO_HAVE_PIPEWIRE)-$(KOHIKO_HAVE_DBUS_PKG)-$(KOHIKO_HAVE_LIBRSVG),yes
     TEST_TRAY_REDRAW := build/tray_redraw_probe
 endif
 
-test: all build/test_appindex build/test_placementhabits build/test_clipboard_live build/x11_test_client build/test_bsptree build/test_launcherscoring build/test_windowrule build/test_windowruledraft build/test_windowrulestore build/test_autostartplan build/test_choosewindowmodel build/test_dbusvalue build/test_sessionstore build/test_configmigration build/test_recoverymode build/test_lockrecovery build/test_appdirwatcher build/test_autologinconfigurator build/test_consoleautologinconfigurator build/test_wallpapermanager build/test_desktopentry build/test_iconresolver build/test_eventloop build/test_windowplacementnotice build/test_rect_clamping build/test_notificationlayout build/test_devicenotificationdiff build/test_barlayout build/test_operationworker build/x11_input build/x11_probe build/lock_probe_app build/launch_or_raise_probe $(TEST_NETWORKMANAGERCLIENT) $(TEST_SCROLLHITTEST) $(TEST_NETWORKWINDOW) $(TEST_NETWORKMANAGER_LIVE_HARNESS) $(TEST_BLUETOOTHWINDOW) $(TEST_AUDIO_LIVE_DEPS) $(TEST_TRAY_REDRAW)
+build/test_fileindex: tests/test_fileindex.cpp build/FileIndex.o build/SearchPaths.o build/LauncherScoring.o build/Utils.o build/Xdg.o build/Config.o build/Logger.o build/WindowRule.o | build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(GIO_LIBS) $(shell pkg-config --libs sqlite3)
+
+test: all build/test_fileindex build/test_appindex build/test_placementhabits build/test_clipboard_live build/x11_test_client build/test_bsptree build/test_launcherscoring build/test_windowrule build/test_windowruledraft build/test_windowrulestore build/test_autostartplan build/test_choosewindowmodel build/test_dbusvalue build/test_sessionstore build/test_configmigration build/test_recoverymode build/test_lockrecovery build/test_appdirwatcher build/test_autologinconfigurator build/test_consoleautologinconfigurator build/test_wallpapermanager build/test_desktopentry build/test_iconresolver build/test_eventloop build/test_windowplacementnotice build/test_rect_clamping build/test_notificationlayout build/test_devicenotificationdiff build/test_barlayout build/test_operationworker build/x11_input build/x11_probe build/lock_probe_app build/launch_or_raise_probe $(TEST_NETWORKMANAGERCLIENT) $(TEST_SCROLLHITTEST) $(TEST_NETWORKWINDOW) $(TEST_NETWORKMANAGER_LIVE_HARNESS) $(TEST_BLUETOOTHWINDOW) $(TEST_AUDIO_LIVE_DEPS) $(TEST_TRAY_REDRAW)
 	./build/test_bsptree
 	./build/test_launcherscoring
 	./build/test_windowrule
@@ -281,6 +285,7 @@ test: all build/test_appindex build/test_placementhabits build/test_clipboard_li
 	./build/test_autologinconfigurator
 	./build/test_consoleautologinconfigurator
 	./build/test_wallpapermanager
+	./build/test_fileindex
 	./build/test_appindex
 	./build/test_desktopentry
 	./build/test_iconresolver

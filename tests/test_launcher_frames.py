@@ -99,10 +99,11 @@ def exercise(root):
 
             open_view()
             wait(lambda: ipc()['matches'] == 33)
+            check(snapshot().size == (357, 300), 'compact monitor geometry')
             wait(lambda: pixels(red) > 120)
             check(d.get_input_focus().focus == win, 'open and focus populated result view')
             check(140 < pixels(red) < 400, 'wide source remains letterboxed')
-            check(ipc()['decodes'] == 1, 'eight rows share a single decoded image')
+            check(ipc()['decodes'] == 1, 'visible rows share a single decoded image')
             for _ in range(15):
                 key('Escape')
                 wait(lambda: not ipc()['open'])

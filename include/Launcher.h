@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include "FileIndex.h"
 
 #include "AppIndex.h"
 #include "Font.h"
@@ -62,18 +63,6 @@ struct LaunchRequest
 
 // Native Super+D launcher. The WM owns focus and all X resources.
 // Worker threads publish metadata and immutable icon rasters via eventfd.
-struct FileEntry
-{
-    std::string name;
-    std::string path;
-    bool isDirectory = false;
-
-    // Precomputed once by ScanHomeFiles(), not per keystroke - see
-    // Scoring::SplitWords()/BestFieldMatch() in LauncherScoring.h.
-    std::string nameLower;
-    std::vector<std::string> nameWords;
-};
-
 class Launcher
 {
 public:
@@ -151,14 +140,8 @@ public:
     // caret - cheap enough not to need a dedicated timer.
     void Blink();
 
-    // Rebuilds the application index (from .desktop files, via
-    // AppIndex::Build()) and the file index (from $HOME) on a
-    // background thread, so newly-installed programs and newly-
-    // created/removed files show up without restarting Kohiko. Not
-    // called automatically after the first Configure() - wired up to
-    // CommandType::LauncherReload (default bind Super+Shift+D) and
-    // the `reloadlauncher` IPC verb, so it happens on demand instead
-    // of on every single Open().
+    bool FilePending() const { return m_fileIndex.Pending(); }
+    size_t FileCount() const { return m_fileHits.size(); }
     void ReloadDesktopEntries(bool includeFiles = true);
 
 private:
@@ -194,22 +177,8 @@ private:
     );
 
     // Coalesce new inotify events while the worker owns a rebuild.
-    void StartIndexRebuild(bool includeFiles = true);
-
-    // Runs entirely on m_buildThread: builds/loads the application
-    // index and scans $HOME for the file index, then publishes both
-    // into m_index/m_files under m_indexMutex. Touches only the
-    // filesystem (via AppIndex/IconResolver, both X11-free) - never
-    // X11, Imlib2, or Config - so it's safe to run concurrently with
-    // the UI thread. `includeHidden`/`strictFiltering` are captured by
-    // value from Config at the point the thread is started, rather
-    // than read from `this` here, so a later Configure() call can
-    // never race this thread's reads of them.
-    void RebuildIndexAndFiles(
-        bool includeHidden,
-        bool strictFiltering,
-        bool includeFiles
-    );
+    void StartIndexRebuild();
+    void RebuildApps(bool includeHidden, bool strictFiltering);
 
 private:
 
@@ -223,9 +192,12 @@ private:
     int m_frameWidth = 0, m_frameHeight = 0;
     int m_caretX = 0;
     LauncherIcons m_icons;
+    FileIndex m_fileIndex{[this] { m_icons.Notify(); }};
+    std::vector<FileHit> m_fileHits;
+    std::string m_fileQuery;
+    int m_width = 0, m_height = 0;
     bool m_indexChanged = false;
     std::atomic<bool> m_appsReady{false};
-    std::atomic<bool> m_stopping{false};
 
     XIM m_xim = nullptr;
     XIC m_xic = nullptr;
@@ -249,11 +221,9 @@ private:
     // UpdateMatches() itself. ---
     std::mutex m_indexMutex;
     std::vector<IndexedApp> m_index;
-    std::vector<FileEntry> m_files;
     std::thread m_buildThread;
     bool m_building = false;
     bool m_pendingBuild = false;
-    bool m_pendingFiles = false;
     bool m_pendingHidden = false;
     bool m_pendingStrict = false;
     bool m_indexRequested = false; // Configure() only kicks off the first background build once
@@ -269,7 +239,7 @@ private:
 
     // Self-contained: everything Redraw()/SelectedCommand()/
     // SelectedPath() need for one result row, copied out of
-    // m_index/m_files (or built directly, for Internet rows) while
+    // m_index/m_fileHits (or built directly, for Internet rows) while
     // UpdateMatches() holds m_indexMutex - see the comment on
     // m_indexMutex above for why.
     struct MatchResult
