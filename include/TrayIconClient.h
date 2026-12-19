@@ -7,11 +7,13 @@
 
 #include <chrono>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace Kohiko
 {
+class PopupMenu;
 
 // Docks a small icon window into Kohiko's own system tray (see
 // include/SystemTray.h, which implements the *host* side of this same
@@ -122,6 +124,7 @@ public:
     Visual* GetVisual() const { return m_visual; }
     Colormap GetColormap() const { return m_colormap; }
     Font& GetFont() { return m_font; }
+    void ShowPopup(std::unique_ptr<PopupMenu> popup);
     const UiTheme& Theme() const { return m_theme; }
 
 private:
@@ -157,6 +160,7 @@ private:
 
     Font m_font;
     UiTheme m_theme;
+    std::unique_ptr<PopupMenu> m_popup;
 
     // Bound directly to m_window (there's no off-screen backing
     // pixmap here the way Bar has - a DrawCallback already draws

@@ -184,7 +184,7 @@ int main()
 
         Rect expected = NotificationLayout::ComputeRect(
             monitor,
-            NotificationLayout::ComputeWidth(font.TextWidth(text)),
+            NotificationLayout::ComputeWidth(font.TextWidth(text) + NotificationLayout::kIconSlot),
             NotificationLayout::ComputeHeight(font.Height()),
             0);
 

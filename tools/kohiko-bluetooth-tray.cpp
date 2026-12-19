@@ -123,49 +123,49 @@ int main()
     spec.appId = "kohiko-bluetooth";
     spec.executable = "kohiko-bluetooth";
     spec.openLabel = "Open Bluetooth Settings";
+    spec.title = "Bluetooth";
+    spec.icon = "bluetooth";
     spec.buildMenu = [&bluez, report](PopupMenu& menu)
     {
         if (!bluez.Available() || bluez.Adapters().empty())
         {
-            menu.AddItem("Bluetooth is not available", nullptr, false);
+            menu.AddRow("Bluetooth unavailable", "bluetooth", "Could not connect to BlueZ.", {});
+            menu.AddSeparator();
             return;
         }
-
-        const BluetoothAdapter& adapter = bluez.Adapters().front();
-        std::string adapterPath = adapter.objectPath;
-        bool powered = adapter.powered;
-
-        menu.AddItem(powered ? "Turn Bluetooth off" : "Turn Bluetooth on",
-            [&bluez, adapterPath, powered, report] { bluez.SetAdapterPoweredAsync(adapterPath, !powered, report); });
+        const auto& adapter = bluez.Adapters().front();
+        const std::string path = adapter.objectPath;
+        const bool powered = adapter.powered;
+        menu.AddRow("Bluetooth", "bluetooth", powered ? "On" : "Off", {},
+                    [&bluez, path, powered, report] { bluez.SetAdapterPoweredAsync(path, !powered, report); },
+                    powered);
 
         if (powered)
         {
-            menu.AddSeparator();
-
-            bool anyDevice = false;
-            for (auto& device : bluez.Devices())
+            for (bool connected : {true, false})
             {
-                if (!device.paired)
-                    continue;
-
-                anyDevice = true;
-                std::string label = (device.connected ? "\u2713 " : "   ") + device.name;
-                std::string devicePath = device.objectPath;
-                bool connected = device.connected;
-
-                menu.AddItem(label, [&bluez, devicePath, connected, report]
+                menu.AddHeading(connected ? "Connected devices" : "Paired devices");
+                bool any = false;
+                for (const auto& device : bluez.Devices())
                 {
-                    if (connected)
-                        bluez.DisconnectDeviceAsync(devicePath, report);
-                    else
-                        bluez.ConnectDeviceAsync(devicePath, report);
-                });
+                    if (device.connected != connected || (!connected && !device.paired)) continue;
+                    any = true;
+                    const auto id = device.objectPath;
+                    const bool busy = bluez.IsDeviceBusy(id);
+                    std::string status = connected ? "Connected" : "Paired";
+                    if (device.batteryPercent >= 0)
+                        status += "  ·  Battery " + std::to_string(device.batteryPercent) + "%";
+                    menu.AddRow(device.name, device.icon.empty() ? "bluetooth" : device.icon,
+                                status, busy ? "Working…" : connected ? "Disconnect" : "Connect",
+                                busy ? std::function<void()>{} : [&bluez, id, connected, report]
+                    {
+                        if (connected) bluez.DisconnectDeviceAsync(id, report);
+                        else bluez.ConnectDeviceAsync(id, report);
+                    });
+                }
+                if (!any) menu.AddItem(connected ? "No connected devices" : "No paired devices", {});
             }
-
-            if (!anyDevice)
-                menu.AddItem("No paired devices", nullptr, false);
         }
-
         menu.AddSeparator();
     };
 

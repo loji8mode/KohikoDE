@@ -15,20 +15,12 @@ void TrayInteraction::OpenMainWindow(const Spec& spec)
 
 void TrayInteraction::ShowContextMenu(TrayIconClient& tray, const Spec& spec)
 {
-    PopupMenu menu;
-
-    if (spec.buildMenu)
-        spec.buildMenu(menu);
-
+    auto menu = std::make_unique<PopupMenu>();
+    menu->SetHeading(spec.title.empty() ? spec.openLabel : spec.title, spec.icon);
+    if (spec.buildMenu) spec.buildMenu(*menu);
     Spec specCopy = spec;
-    menu.AddItem(spec.openLabel, [specCopy] { OpenMainWindow(specCopy); });
-
-    Window rootReturn, childReturn;
-    int rootX, rootY, winX, winY;
-    unsigned int mask;
-    XQueryPointer(tray.GetDisplay(), tray.GetWindow(), &rootReturn, &childReturn, &rootX, &rootY, &winX, &winY, &mask);
-
-    menu.Show(tray.GetDisplay(), tray.GetScreen(), tray.GetVisual(), tray.GetColormap(), tray.GetFont(), tray.Theme(), rootX, rootY);
+    menu->AddRow(spec.openLabel, "settings", {}, {}, [specCopy] { OpenMainWindow(specCopy); });
+    tray.ShowPopup(std::move(menu));
 }
 
 void TrayInteraction::Install(TrayIconClient& tray, Spec spec)

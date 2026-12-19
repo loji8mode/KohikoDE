@@ -1,6 +1,7 @@
 #include "AppInstanceLock.h"
 #include "DeviceNotificationDiff.h"
 #include "NotificationCenter.h"
+#include "ConfigPath.h"
 #include "PipeWireClient.h"
 #include "TrayIconClient.h"
 #include "TrayInteraction.h"
@@ -107,12 +108,13 @@ int main()
     // itself uses for ShowPopupNotification(), which is what makes
     // this "a reusable Kohiko notification mechanism... used by other
     // components" rather than something built specifically for audio.
+    Config config;
+    config.Load(ConfigPath());
     NotificationCenter notifications;
     notifications.Initialize(
         tray.GetDisplay(), tray.GetScreen(),
         RootWindow(tray.GetDisplay(), tray.GetScreen()),
-        "monospace:pixelsize=14",
-        tray.Theme());
+        NativeFont(config), UiTheme::From(config), "Audio", "audio-volume-high");
 
     // A 2.5-second-lifetime toast needs to be caught reasonably
     // promptly, not up to ~2 seconds late - reuses TrayIconClient's
@@ -292,28 +294,35 @@ int main()
     spec.appId = "kohiko-audio";
     spec.executable = "kohiko-audio";
     spec.openLabel = "Open Sound Settings";
+    spec.title = "Audio";
+    spec.icon = "audio-volume-high";
     spec.buildMenu = [&pipewire](PopupMenu& menu)
     {
         const AudioNode* node = FindDefaultOutput(pipewire);
-
         if (!node)
-            return;
-
-        std::uint32_t id = node->id;
-        bool muted = node->muted;
-        menu.AddItem(muted ? "Unmute" : "Mute", [&pipewire, id, muted] { pipewire.SetMute(id, !muted); });
-        menu.AddSeparator();
-
-        for (auto& other : pipewire.Nodes())
         {
-            if (other.isSource)
-                continue;
-
-            std::uint32_t otherId = other.id;
-            std::string label = (other.isDefault ? "\u2713 " : "   ") + other.description;
-            menu.AddItem(label, [&pipewire, otherId] { pipewire.SetDefaultNode(otherId); });
+            menu.AddRow("No audio output", "audio-volume-muted",
+                        pipewire.Available() ? "Connect an output device." : "PipeWire unavailable.", {});
+            menu.AddSeparator();
+            return;
         }
-
+        const auto id = node->id;
+        const bool muted = node->muted;
+        menu.AddRow(node->description, muted ? "audio-volume-muted" : "audio-volume-high",
+                    "Current output",
+                    muted ? "Unmute" : "Mute", [&pipewire, id, muted] { pipewire.SetMute(id, !muted); });
+        menu.AddSlider("Volume", node->volume / 1.5f,
+                       [&pipewire, id](float ratio) { pipewire.SetVolume(id, ratio * 1.5f); }, 150);
+        bool hasAlternatives = false;
+        for (const auto& other : pipewire.Nodes())
+        {
+            if (other.isSource || other.playback || other.isDefault) continue;
+            if (!hasAlternatives) menu.AddHeading("Switch output");
+            hasAlternatives = true;
+            const auto output = other.id;
+            menu.AddRow(other.description, "audio-card", {}, "Select",
+                        [&pipewire, output] { pipewire.SetDefaultNode(output); });
+        }
         menu.AddSeparator();
     };
 

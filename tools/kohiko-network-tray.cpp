@@ -7,6 +7,7 @@
 #include "UiPopupMenu.h"
 
 #include <X11/Xlib.h>
+#include <algorithm>
 
 using namespace Kohiko;
 
@@ -163,48 +164,55 @@ int main()
     spec.appId = "kohiko-network";
     spec.executable = "kohiko-network";
     spec.openLabel = "Open Network Settings";
+    spec.title = "Connections";
+    spec.icon = "network-wireless";
     spec.buildMenu = [&networkManager, report](PopupMenu& menu)
     {
         if (!networkManager.Available())
         {
-            menu.AddItem("NetworkManager is not available", nullptr, false);
+            menu.AddRow("Network unavailable", "network-wireless", "Could not connect to NetworkManager.", {});
+            menu.AddSeparator();
             return;
         }
 
-        bool wirelessEnabled = networkManager.WirelessEnabled();
-        menu.AddItem(wirelessEnabled ? "Turn Wi-Fi off" : "Turn Wi-Fi on",
-            [&networkManager, wirelessEnabled, report] { networkManager.SetWirelessEnabledAsync(!wirelessEnabled, report); });
-        menu.AddSeparator();
-
         const NetworkDevice* wifiDevice = nullptr;
-        for (auto& device : networkManager.Devices())
+        for (const auto& device : networkManager.Devices())
             if (device.kind == NetworkDeviceKind::WiFi) { wifiDevice = &device; break; }
-
-        if (wifiDevice && wirelessEnabled)
+        const bool enabled = networkManager.WirelessEnabled();
+        menu.AddRow("Wi-Fi", "network-wireless", enabled ? "On" : "Off", {},
+                    [&networkManager, enabled, report] { networkManager.SetWirelessEnabledAsync(!enabled, report); },
+                    enabled);
+        if (wifiDevice && enabled)
         {
-            int shown = 0;
-            for (auto& ap : wifiDevice->accessPoints)
+            menu.AddHeading("Wi-Fi networks");
+            const std::string path = wifiDevice->objectPath;
+            if (wifiDevice->accessPoints.empty()) menu.AddItem("No networks found", {});
+            for (const auto& ap : wifiDevice->accessPoints)
             {
-                if (shown++ >= 6)
-                    break;
-
-                std::string label = (ap.isActiveConnection ? "\u2713 " : "   ") + ap.ssid;
-                std::string devicePath = wifiDevice->objectPath;
-                std::string apPath = ap.objectPath;
-                std::string ssid = ap.ssid;
-                bool secured = ap.secured;
-                bool isActive = ap.isActiveConnection;
-
-                menu.AddItem(label, [&networkManager, devicePath, apPath, ssid, secured, isActive, report]
-                {
-                    if (isActive || secured)
-                        return; // opening the full password prompt from the tray's quick menu isn't worth the complexity - open the app instead
-                    networkManager.ConnectToAccessPointAsync(devicePath, apPath, ssid, "", report);
-                });
+                const std::string access = ap.objectPath;
+                const std::string ssid = ap.ssid;
+                const char* icon = ap.strength >= 65 ? "network-wireless-signal-good"
+                    : ap.strength >= 40 ? "network-wireless-signal-ok" : "network-wireless-signal-weak";
+                if (ap.isActiveConnection)
+                    menu.AddRow(ssid, icon, "Connected", "Disconnect",
+                                [&networkManager, path, report] { networkManager.DisconnectDeviceAsync(path, report); });
+                else if (ap.secured)
+                    menu.AddRow(ssid, "network-lock", "Secured network", "Open",
+                                [] { AppInstanceLock::LaunchOrRaise("kohiko-network", "kohiko-network"); });
+                else
+                    menu.AddRow(ssid, icon, "Open network", "Connect",
+                                [&networkManager, path, access, ssid, report]
+                                { networkManager.ConnectToAccessPointAsync(path, access, ssid, "", report); });
             }
-
-            menu.AddSeparator();
         }
+        const bool ethernet = std::any_of(networkManager.Devices().begin(), networkManager.Devices().end(),
+            [](const NetworkDevice& device) { return device.kind == NetworkDeviceKind::Ethernet && device.connected; });
+        const bool vpn = std::any_of(networkManager.SavedConnections().begin(), networkManager.SavedConnections().end(),
+            [](const SavedConnection& connection) { return connection.isVpn && connection.isActive; });
+        menu.AddSeparator();
+        menu.AddRow("Ethernet", "network-wired", ethernet ? "Connected" : "Disconnected", {});
+        menu.AddRow("VPN", "network-vpn", vpn ? "Connected" : "Disconnected", {});
+        menu.AddSeparator();
     };
 
     TrayInteraction::Install(tray, spec);

@@ -102,6 +102,8 @@ class Label : public Widget
 {
 public:
 
+    enum class Role { Body, Heading, Title, Secondary };
+    Role role = Role::Body;
     std::string text;
     std::uint32_t color = 0; // 0 means "use theme foreground" - see Label.cpp
     bool bold = false;       // toolkit has no bold font variant; reserved for a future second Font
@@ -154,7 +156,7 @@ public:
     // style is always a filled accent button regardless of tone).
     enum class Tone { Neutral, Accent, Danger };
 
-    std::string label;
+    std::string label, iconName;
     bool primary = false;   // filled accent style vs. plain outline style
     Tone tone = Tone::Neutral;
     bool enabled = true;

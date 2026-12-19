@@ -46,7 +46,9 @@ void Widget::DrawChildren(UiWindow& window)
 void Label::Draw(UiWindow& window)
 {
     std::uint32_t c = color != 0 ? color : window.Theme().foreground;
-    window.DrawTextClipped(bounds, text, c, align);
+    if (role == Role::Body || align != Align::Left) window.DrawTextClipped(bounds, text, c, align);
+    else window.DrawStyled(bounds, text, c, role == Role::Title ? UiWindow::TextStyle::Title
+        : role == Role::Heading ? UiWindow::TextStyle::Heading : UiWindow::TextStyle::Secondary);
     DrawChildren(window);
 }
 
@@ -81,7 +83,7 @@ void ClickableContainer::OnRelease(Point p)
 
 void SectionHeader::Draw(UiWindow& window)
 {
-    window.DrawTextClipped(bounds, text, window.Theme().accent, Label::Align::Left);
+    window.DrawStyled(bounds, text, window.Theme().foreground, UiWindow::TextStyle::Heading);
     DrawChildren(window);
 }
 
@@ -91,32 +93,21 @@ void Button::Draw(UiWindow& window)
 {
     const UiTheme& theme = window.Theme();
 
-    std::uint32_t outline = theme.border;
-    std::uint32_t outlineText = theme.foreground;
-    if (!primary)
-    {
-        switch (tone)
-        {
-            case Tone::Accent: outline = theme.accent; outlineText = theme.accent; break;
-            case Tone::Danger: outline = theme.danger;  outlineText = theme.danger;  break;
-            case Tone::Neutral: default: break;
-        }
-    }
+    const bool hovered = enabled && window.Hover(*this);
+    unsigned bg = primary ? theme.accent : theme.surfaceHover;
+    if (!enabled) bg = theme.surface;
+    else if (m_pressed) bg = primary ? UiTheme::Mix(bg, theme.background, 19) : theme.surfaceActive;
+    else if (hovered) bg = UiTheme::Mix(bg, theme.foreground, 13);
+    if (enabled && tone == Tone::Danger && !primary) bg = UiTheme::Mix(bg, theme.danger, 16);
+    if (window.Focused(*this)) window.FillRoundedRect(bounds, theme.accent, 8);
+    Rect inner = window.Focused(*this) ? bounds.Shrunk(2) : bounds;
+    window.FillRoundedRect(inner, bg, 7);
 
-    std::uint32_t bg = primary ? theme.accent : window.Hover(*this) ? theme.surfaceHover : theme.surface;
-    if (!enabled)
-        bg = theme.surface;
-    else if (m_pressed)
-        bg = primary ? theme.accent : theme.surfaceActive;
-
-    window.FillRoundedRect(bounds, bg, 8);
-    if (!primary || !enabled || m_pressed) window.DrawBorder(bounds, enabled ? outline : theme.border);
-
-    std::uint32_t fg = primary ? theme.accentForeground : outlineText;
-    if (!enabled)
-        fg = theme.muted;
-
-    window.DrawTextClipped(bounds, label, fg, Label::Align::Center);
+    const unsigned fg = !enabled ? theme.muted : primary ? theme.accentForeground
+        : tone == Tone::Accent ? theme.accent : tone == Tone::Danger ? theme.danger : theme.foreground;
+    if (!iconName.empty())
+        window.DrawIcon({bounds.x + (bounds.width - 20) / 2, bounds.y + (bounds.height - 20) / 2, 20, 20}, iconName);
+    else window.DrawTextClipped(bounds, label, fg, Label::Align::Center);
     DrawChildren(window);
 }
 
@@ -145,7 +136,7 @@ void IconButton::Draw(UiWindow& window)
         bg = theme.surfaceActive;
 
     window.FillRoundedRect(bounds, bg, 8);
-    window.DrawBorder(bounds, theme.border);
+    if (window.Focused(*this)) window.DrawBorder(bounds, theme.accent);
     if (enabled)
         window.DrawIcon(bounds.Shrunk(8), iconName);
     else
@@ -178,6 +169,8 @@ void ToggleSwitch::Draw(UiWindow& window)
     if (!enabled)
         trackColor = theme.surface;
 
+    if (window.Focused(*this))
+        window.DrawBorder({bounds.x - 2, bounds.y - 2, bounds.width + 4, bounds.height + 4}, theme.accent);
     window.FillRoundedRect(bounds, trackColor, bounds.height / 2);
 
     int knobDiameter = bounds.height - 6;
@@ -206,8 +199,8 @@ void Slider::Draw(UiWindow& window)
     const UiTheme& theme = window.Theme();
 
     Rect track = bounds;
-    track.y = bounds.y + bounds.height / 2 - 3;
-    track.height = 6;
+    track.y = bounds.y + bounds.height / 2 - 2;
+    track.height = 4;
 
     window.FillRoundedRect(track, theme.surfaceActive, 3);
 
@@ -217,10 +210,11 @@ void Slider::Draw(UiWindow& window)
     if (fill.width > 0)
         window.FillRoundedRect(fill, theme.accent, 3);
 
-    int knobDiameter = bounds.height;
+    int knobDiameter = std::min(13, bounds.height);
     int knobX = bounds.x + static_cast<int>((bounds.width - knobDiameter) * fraction);
-    Rect knob{ knobX, bounds.y, knobDiameter, knobDiameter };
-    window.FillRoundedRect(knob, theme.foreground, knobDiameter / 2);
+    Rect knob{ knobX, bounds.y + (bounds.height - knobDiameter) / 2, knobDiameter, knobDiameter };
+    window.FillRoundedRect(knob, theme.accent, knobDiameter / 2);
+    if (window.Focused(*this)) window.DrawBorder(bounds, theme.accent);
 
     DrawChildren(window);
 }
@@ -295,8 +289,7 @@ void Badge::Draw(UiWindow& window)
 void Card::Draw(UiWindow& window)
 {
     const UiTheme& theme = window.Theme();
-    window.FillRoundedRect(bounds, theme.surface, 12);
-    window.DrawBorder(bounds, theme.border);
+    window.FillRoundedRect(bounds, theme.surface, 8);
     DrawChildren(window);
 }
 
@@ -306,8 +299,8 @@ void TextField::Draw(UiWindow& window)
 {
     const UiTheme& theme = window.Theme();
 
-    window.FillRoundedRect(bounds, theme.surface, 8);
-    window.DrawBorder(bounds, focused ? theme.accent : theme.border);
+    if (focused) window.FillRoundedRect(bounds, theme.accent, 8);
+    window.FillRoundedRect(focused ? bounds.Shrunk(1) : bounds, theme.field, 7);
 
     if (!iconName.empty()) window.DrawIcon({bounds.x + 11, bounds.y + (bounds.height - 18) / 2, 18, 18}, iconName);
     Rect rect{TextStart(), bounds.y + 2, std::max(1, bounds.Right() - TextStart() - 10), bounds.height - 4};
@@ -345,6 +338,7 @@ std::unique_ptr<Widget> MakePageHeader(
 
     auto titleLabel = std::make_unique<Label>();
     titleLabel->text = title;
+    titleLabel->role = Label::Role::Title;
     titleLabel->bounds = { bounds.x, bounds.y, textRight, subtitle.empty() ? bounds.height : bounds.height / 2 + 4 };
     header->AddChild(std::move(titleLabel));
 
@@ -352,6 +346,7 @@ std::unique_ptr<Widget> MakePageHeader(
     {
         auto subtitleLabel = std::make_unique<Label>();
         subtitleLabel->text = subtitle;
+        subtitleLabel->role = Label::Role::Secondary;
         subtitleLabel->color = UiTheme::Default().muted;
         subtitleLabel->bounds = { bounds.x, bounds.y + bounds.height / 2 + 2, textRight, bounds.height / 2 };
         header->AddChild(std::move(subtitleLabel));

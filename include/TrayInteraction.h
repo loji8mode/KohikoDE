@@ -29,10 +29,9 @@ class TrayIconClient;
 //     a running window is raised, an application that is still starting
 //     is not started a second time, and at most one process ever holds
 //     the instance lock.
-//   * The menu is built when it is shown (current state) and an action
-//     the user picks runs only after the menu is gone and its pointer
-//     and keyboard grabs are released (PopupMenu::Show()). Actions must
-//     not block - the native clients' *Async methods exist for this.
+//   * The panel is built from the current snapshot when shown. It runs
+//     inside the existing event loop and releases its grabs before a
+//     selected action runs. Use async operations for device actions.
 //   * Scroll and any other handlers a tool installs are untouched.
 //   * Only native icons are affected. Third-party tray icons are
 //     ordinary XEmbed clients that receive their clicks directly from
@@ -50,6 +49,7 @@ public:
         // Adds the utility's quick actions to the (empty) menu. May add
         // nothing. Called each time the menu is about to be shown.
         std::function<void(PopupMenu&)> buildMenu;
+        std::string title, icon;
     };
 
     static void Install(TrayIconClient& tray, Spec spec);
@@ -58,7 +58,7 @@ public:
     // exact code path the click handler runs.
     static void OpenMainWindow(const Spec& spec);
 
-    // Right-click behaviour (builds and shows the menu at the pointer).
+    // Right-click behaviour (builds and shows the menu at the icon).
     static void ShowContextMenu(TrayIconClient& tray, const Spec& spec);
 };
 

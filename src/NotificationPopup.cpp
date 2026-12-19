@@ -1,3 +1,4 @@
+#include "UiDrawing.h"
 #include "NotificationPopup.h"
 
 #include "NotificationLayout.h"
@@ -51,7 +52,7 @@ bool NotificationPopup::Create(
     int screen,
     ::Window root,
     Font& font,
-    const UiTheme& theme)
+    const UiTheme& theme, std::string title, std::string icon)
 {
     if (!display || !font.IsLoaded())
         return false;
@@ -60,6 +61,8 @@ bool NotificationPopup::Create(
     m_screen = screen;
     m_font = &font;
     m_theme = theme;
+    m_title = std::move(title);
+    m_icon = std::move(icon);
 
     // Real geometry gets set on every Show() (it depends on the
     // text/stack position) - this initial size just needs to be
@@ -129,7 +132,7 @@ void NotificationPopup::Show(
 
     int textWidth = m_font->TextWidth(text);
 
-    m_geometry.width = NotificationLayout::ComputeWidth(textWidth);
+    m_geometry.width = NotificationLayout::ComputeWidth(textWidth + NotificationLayout::kIconSlot);
     m_geometry.height = NotificationLayout::ComputeHeight(m_font->Height());
     m_geometry.x = topLeft.x;
     m_geometry.y = topLeft.y;
@@ -185,15 +188,13 @@ void NotificationPopup::Redraw()
     if (m_window == 0 || !m_xftDraw || !m_font)
         return;
 
-    XSetForeground(m_display, m_gc, m_theme.surface);
-    XFillRectangle(m_display, m_window, m_gc, 0, 0,
-        static_cast<unsigned int>(m_geometry.width),
-        static_cast<unsigned int>(m_geometry.height));
-
-    XSetForeground(m_display, m_gc, m_theme.border);
-    XDrawRectangle(m_display, m_window, m_gc, 0, 0,
-        static_cast<unsigned int>(m_geometry.width) - 1,
-        static_cast<unsigned int>(m_geometry.height) - 1);
+    const int height = m_geometry.height, width = m_geometry.width;
+    UiRound(m_display, m_window, m_gc, {0, 0, width, height}, m_theme.background, 0);
+    UiRound(m_display, m_window, m_gc, {0, 0, width, height}, m_theme.border, 9);
+    UiRound(m_display, m_window, m_gc, {1, 1, width - 2, height - 2}, m_theme.surface, 8);
+    UiRound(m_display, m_window, m_gc, {8, (height - 28) / 2, 28, 28}, m_theme.surfaceActive, 7);
+    UiSymbol(m_display, m_window, m_gc, {13, (height - 18) / 2, 18, 18},
+             m_icon, m_theme.accent);
 
     TextColor textColor(
         m_display,
@@ -201,14 +202,20 @@ void NotificationPopup::Redraw()
         DefaultColormap(m_display, m_screen),
         m_theme.foreground);
 
-    int baseline = (m_geometry.height + m_font->Ascent()) / 2;
+    TextColor subtitle(m_display, DefaultVisual(m_display, m_screen),
+                       DefaultColormap(m_display, m_screen), m_theme.muted);
+    const int baseline = height - 8;
 
+    XRectangle clip{45, 0, static_cast<unsigned short>(width - 54), static_cast<unsigned short>(height)};
+    XftDrawSetClipRectangles(m_xftDraw, 0, 0, &clip, 1);
+    m_font->DrawString(m_xftDraw, 45, height / 2 - 2, m_title, subtitle.Get());
     m_font->DrawString(
         m_xftDraw,
-        NotificationLayout::kHorizontalPadding,
+        45,
         baseline,
         m_text,
         textColor.Get());
+    XftDrawSetClip(m_xftDraw, nullptr);
 
     XFlush(m_display);
 }

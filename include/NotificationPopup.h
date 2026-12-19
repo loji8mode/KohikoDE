@@ -75,7 +75,8 @@ public:
         int screen,
         ::Window root,
         Font& font,
-        const UiTheme& theme
+        const UiTheme& theme,
+        std::string title = "Kohiko", std::string icon = "dialog-information"
     );
 
     // Sizes (auto, to `text` - see NotificationLayout::ComputeWidth/
@@ -148,7 +149,7 @@ private:
 
     UiTheme m_theme;
 
-    std::string m_text;
+    std::string m_text, m_title, m_icon;
     Rect m_geometry;
     std::chrono::steady_clock::time_point m_expiresAt{};
 };

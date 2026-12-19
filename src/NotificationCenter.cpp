@@ -19,12 +19,14 @@ bool NotificationCenter::Initialize(
     int screen,
     ::Window root,
     const std::string& fontPattern,
-    const UiTheme& theme)
+    const UiTheme& theme, std::string title, std::string icon)
 {
     m_display = display;
     m_screen = screen;
     m_root = root;
     m_theme = theme;
+    m_title = std::move(title);
+    m_icon = std::move(icon);
 
     return m_font.Load(display, screen, fontPattern);
 }
@@ -52,7 +54,7 @@ void NotificationCenter::Post(
 
     auto popup = std::make_unique<NotificationPopup>();
 
-    if (!popup->Create(m_display, m_screen, m_root, m_font, m_theme))
+    if (!popup->Create(m_display, m_screen, m_root, m_font, m_theme, m_title, m_icon))
         return;
 
     // Newest goes at the very bottom-right corner; whatever's already
@@ -67,7 +69,7 @@ void NotificationCenter::Post(
             stackOffset += entry.popup->Height() + NotificationLayout::kGap;
 
     int textWidth = m_font.TextWidth(text);
-    int width = NotificationLayout::ComputeWidth(textWidth);
+    int width = NotificationLayout::ComputeWidth(textWidth + NotificationLayout::kIconSlot);
     int height = NotificationLayout::ComputeHeight(m_font.Height());
 
     Rect rect = NotificationLayout::ComputeRect(monitorGeometry, width, height, stackOffset);

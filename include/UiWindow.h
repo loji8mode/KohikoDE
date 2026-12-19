@@ -44,6 +44,7 @@ public:
     // Ownership of the whole widget tree - Redraw() draws `root` and
     // every descendant; input events are hit-tested against it.
     bool KeyboardFocus() const { return m_tab >= 0; }
+    bool Focused(const Widget& widget) const;
     bool Hover(const Widget& widget) const { return widget.bounds.Contains(m_pointer); }
     void SetRoot(std::unique_ptr<Widget> root);
     Widget* Root() const { return m_root.get(); }
@@ -156,14 +157,18 @@ public:
     void FillRoundedRect(const Rect& rect, std::uint32_t colorHex, int radius);
     void DrawBorder(const Rect& rect, std::uint32_t colorHex, int thickness = 1);
     void DrawText(int x, int baseline, const std::string& utf8Text, std::uint32_t colorHex);
+    enum class TextStyle { Body, Heading, Title, Secondary };
+    void DrawStyled(const Rect&, const std::string&, std::uint32_t, TextStyle);
     void DrawTextClipped(const Rect& rect, const std::string& utf8Text, std::uint32_t colorHex, Label::Align align);
     void DrawIcon(const Rect& rect, const std::string& iconName);
+    void CopyImage(Pixmap source, const Rect& rect);
     void SetClip(const Rect& rect);
     void ClearClip();
 
     int TextWidth(const std::string& utf8Text) const { return m_font.TextWidth(utf8Text); }
     int TextHeight() const { return m_font.Height(); }
     int TextAscent() const { return m_font.Ascent(); }
+    const std::string& FontPattern() const { return m_fontPattern; }
     Font& GetFont() { return m_font; }
 
     Display* GetDisplay() const { return m_display; }
@@ -225,7 +230,10 @@ private:
     Visual* m_visual = nullptr;
     Colormap m_colormap = 0;
 
-    Font m_font;
+    Font m_font, m_headingFont, m_titleFont, m_secondaryFont;
+    int m_configWatch = -1;
+    std::string m_fontPattern;
+    void ReadTheme();
     UiTheme m_theme;
     std::unique_ptr<UiIconCache> m_iconCache;
 

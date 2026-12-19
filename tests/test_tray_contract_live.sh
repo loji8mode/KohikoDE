@@ -126,7 +126,7 @@ wait_for_popups 1
 POP=$(popups | head -1)
 PXW=$(echo "$POP" | sed -n 's/.* x=\([-0-9]*\) .*/\1/p'); PYW=$(echo "$POP" | sed -n 's/.* y=\([-0-9]*\) .*/\1/p')
 sleep 0.5                              # a deliberate click, not a repeat
-"$INPUT" click $((PXW + 30)) $((PYW + 19)) 1      # "Quick action"
+"$INPUT" click $((PXW + 30)) $((PYW + 60)) 1      # "Quick action"
 wait_for_popups 0
 check "$(cnt ACTION_QUICK "$TRAYLOG")" "1" "the chosen action ran, once"
 check "$(npopups)" "0" "and the menu is gone"
@@ -138,7 +138,7 @@ wait_for_popups 1
 POP=$(popups | head -1)
 PXW=$(echo "$POP" | sed -n 's/.* x=\([-0-9]*\) .*/\1/p'); PYW=$(echo "$POP" | sed -n 's/.* y=\([-0-9]*\) .*/\1/p')
 sleep 0.5
-"$INPUT" click $((PXW + 30)) $((PYW + 49)) 1      # "Slow action" (blocks 700 ms)
+"$INPUT" click $((PXW + 30)) $((PYW + 94)) 1      # "Slow action" (blocks 700 ms)
 i=0; while ! grep -q ACTION_SLOW_BEGIN "$TRAYLOG" && [ "$i" -lt 30 ]; do sleep 0.05; i=$((i+1)); done
 # The action is now running (it blocks for 700 ms). Ask from ANOTHER client whether the pointer can be grabbed:
 # a menu that were still up would still hold its grab.
@@ -154,7 +154,7 @@ POP=$(popups | head -1)
 PXW=$(echo "$POP" | sed -n 's/.* x=\([-0-9]*\) .*/\1/p'); PYW=$(echo "$POP" | sed -n 's/.* y=\([-0-9]*\) .*/\1/p')
 sleep 0.5
 BEFORE=$(cnt RAISED "$APPLOG")
-"$INPUT" click $((PXW + 30)) $((PYW + 88)) 1      # "Open Fake App"
+"$INPUT" click $((PXW + 30)) $((PYW + 128)) 1      # "Open Fake App"
 sleep 0.5
 check "$(( $(cnt RAISED "$APPLOG") - BEFORE ))" "1" "'Open ...' raises the running window"
 check "$(cnt STARTED "$APPLOG")" "1" "...and still nothing was started twice"

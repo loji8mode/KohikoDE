@@ -1,4 +1,6 @@
 #include "TrayIconClient.h"
+#include "UiPopupMenu.h"
+#include "ConfigPath.h"
 
 #include <X11/Xatom.h>
 
@@ -22,6 +24,7 @@ TrayIconClient::TrayIconClient() = default;
 
 TrayIconClient::~TrayIconClient()
 {
+    m_popup.reset();
     if (m_xftDraw) XftDrawDestroy(m_xftDraw);
 
     // Explicit, ahead of XCloseDisplay() below: m_font's own
@@ -229,8 +232,23 @@ void TrayIconClient::Redraw()
     m_dirty = false;
 }
 
+void TrayIconClient::ShowPopup(std::unique_ptr<PopupMenu> popup)
+{
+    m_popup.reset();
+    Config config;
+    config.Load(ConfigPath());
+    if (popup->Show(m_display, m_screen, m_window, config))
+        m_popup = std::move(popup);
+}
+
 void TrayIconClient::HandleEvent(XEvent& event)
 {
+    if (m_popup && m_popup->Handle(event))
+    {
+        if (!m_popup->IsOpen()) m_popup.reset();
+        return;
+    }
+    if (event.xany.window != m_window) return;
     switch (event.type)
     {
         case Expose:

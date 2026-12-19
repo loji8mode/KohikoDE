@@ -1,6 +1,7 @@
 #include "UiWindow.h"
 #include "Config.h"
 #include "ConfigPath.h"
+#include "UiDrawing.h"
 
 #include <X11/Xatom.h>
 #include <X11/Xutil.h>
@@ -9,48 +10,24 @@
 #include <algorithm>
 #include <cstdlib>
 #include <poll.h>
+#include <sys/inotify.h>
+#include <filesystem>
+#include <cstring>
 #include <unistd.h>
 
 namespace Kohiko
 {
 
-UiTheme UiTheme::From(const Config& config)
-{
-    auto color = [&](const char* key, const char* fallback)
-    {
-        auto value = config.GetString(key, fallback);
-        char* end = nullptr;
-        auto rgb = std::strtoul(value.c_str(), &end, 0);
-        return unsigned(end != value.c_str() && !*end && rgb <= 0xffffff ? rgb
-                                                                         : std::strtoul(fallback, nullptr, 0));
-    };
-    auto mix = [](unsigned a, unsigned b, int percent)
-    {
-        unsigned result = 0;
-        for (int i : {0, 8, 16})
-            result |= ((((a >> i) & 255) * (100 - percent) + ((b >> i) & 255) * percent) / 100) << i;
-        return result;
-    };
-    UiTheme t;
-    t.background = color("bar.background", "0x1e1e2e");
-    t.foreground = color("bar.foreground", "0xcdd6f4");
-    t.accent = color("bar.active", "0x89b4fa");
-    t.border = color("general.border_color_inactive", "0x45475a");
-    t.danger = color("lockscreen.error_color", "0xf38ba8");
-    t.surface = mix(t.background, color("lockscreen.field_color", "0x313244"), 55);
-    t.surfaceHover = mix(t.surface, t.foreground, 8);
-    t.surfaceActive = mix(t.surface, t.accent, 32);
-    t.muted = mix(t.foreground, t.background, 28);
-    t.accentForeground = ((t.accent >> 16) * 299 + ((t.accent >> 8) & 255) * 587 + (t.accent & 255) * 114) > 145000
-                             ? 0x121318
-                             : 0xffffff;
-    return t;
-}
-
 UiWindow::UiWindow() = default;
 
 UiWindow::~UiWindow()
 {
+    m_retiredRoot.reset();
+    m_root.reset();
+    if (m_configWatch >= 0) close(m_configWatch);
+    m_headingFont.Unload();
+    m_titleFont.Unload();
+    m_secondaryFont.Unload();
     m_font.Unload(); // Xft releases server glyphs through the live Display.
     m_iconCache.reset(); // must be destroyed before the Display it references
 
@@ -122,24 +99,86 @@ bool UiWindow::Create(const std::string& title, const std::string& wmClass, int 
 
     ResizeBacking(width, height);
 
-    auto configPath = ConfigPath();
-    Config config;
-    config.Load(configPath); // fine if this doesn't exist yet - GetString()'s fallback covers it
-
-    UiTheme::Default() = m_theme = UiTheme::From(config);
-    XSetWindowBackground(m_display, m_window, m_theme.background);
+    ReadTheme();
+    if (!m_borrowed)
+    {
+        m_configWatch = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
+        if (m_configWatch >= 0)
+        {
+            const auto path = std::filesystem::path(ConfigPath());
+            if (inotify_add_watch(m_configWatch, path.parent_path().c_str(), IN_CLOSE_WRITE | IN_MOVED_TO) >= 0)
+            {
+                WatchFd(m_configWatch, [this, name = path.filename().string()]
+                {
+                    alignas(inotify_event) char data[8192];
+                    bool changed = false;
+                    for (ssize_t count; (count = read(m_configWatch, data, sizeof(data))) > 0;)
+                        for (ssize_t i = 0; i < count;)
+                        {
+                            auto* event = reinterpret_cast<inotify_event*>(data + i);
+                            changed |= (event->mask & IN_Q_OVERFLOW) || (event->len && name == event->name);
+                            i += sizeof(inotify_event) + event->len;
+                        }
+                    if (changed) ReadTheme();
+                });
+            }
+            else
+            {
+                close(m_configWatch);
+                m_configWatch = -1;
+            }
+        }
+    }
     m_im = XOpenIM(m_display, nullptr, nullptr, nullptr);
     if (m_im)
         m_ic = XCreateIC(m_im, XNInputStyle, XIMPreeditNothing | XIMStatusNothing, XNClientWindow, m_window,
                          XNFocusWindow, m_window, nullptr);
-    std::string fontPattern = config.GetString("general.font", "monospace:pixelsize=14");
-    m_font.Load(m_display, m_screen, fontPattern);
 
     m_iconCache = std::make_unique<UiIconCache>(m_display, m_visual, m_colormap, m_window);
 
     if (parent) XSetTransientForHint(m_display, m_window, parent);
     XMapWindow(m_display, m_window);
     return true;
+}
+
+void UiWindow::ReadTheme()
+{
+    Config config;
+    config.Load(ConfigPath());
+    const auto palette = UiTheme::From(config);
+    const auto font = NativeFont(config);
+    if (m_theme == palette && m_fontPattern == font) return;
+    UiTheme::Default() = m_theme = palette;
+    XSetWindowBackground(m_display, m_window, m_theme.background);
+    if (m_fontPattern != font)
+    {
+        m_fontPattern = font;
+        m_font.Load(m_display, m_screen, font);
+        m_headingFont.Load(m_display, m_screen, NativeFont(config, 15, "semibold"));
+        m_titleFont.Load(m_display, m_screen, NativeFont(config, 23, "bold"));
+        m_secondaryFont.Load(m_display, m_screen, NativeFont(config, 12));
+    }
+    if (m_resizeHandler && !Pressed()) m_resizeHandler(m_width, m_height);
+    RequestRedraw();
+}
+
+bool UiWindow::Focused(const Widget& widget) const
+{
+    if (m_focusedWidget == &widget) return true;
+    if (m_tab < 0) return false;
+    auto controls = Controls();
+    return m_tab < int(controls.size()) && controls[m_tab] == &widget;
+}
+
+void UiWindow::DrawStyled(const Rect& rect, const std::string& text, std::uint32_t color, TextStyle style)
+{
+    const Font& font = style == TextStyle::Title ? m_titleFont
+        : style == TextStyle::Heading ? m_headingFont : style == TextStyle::Secondary ? m_secondaryFont : m_font;
+    if (rect.width < 1 || rect.height < 1) return;
+    SetClip(rect);
+    TextColor paint(m_display, m_visual, m_colormap, color);
+    font.DrawString(m_xftDraw, rect.x, rect.y + (rect.height - font.Height()) / 2 + font.Ascent(), text, paint.Get());
+    ClearClip();
 }
 
 void UiWindow::ResizeBacking(int width, int height)
@@ -328,26 +367,12 @@ void UiWindow::DrawIcon(const Rect& rect, const std::string& iconName)
         return;
 
     Pixmap pixmap = None, mask = None;
-    if (!m_iconCache->Get(iconName, size, pixmap, mask))
+    const bool internal = iconName.starts_with("audio-") || iconName.starts_with("input-") ||
+                          iconName.starts_with("network-") || iconName == "bluetooth" ||
+                          iconName == "edit-find" || iconName == "view-refresh" || iconName.starts_with("go-");
+    if (internal || !m_iconCache->Get(iconName, size, pixmap, mask))
     {
-        XSetForeground(m_display, m_gc, m_theme.muted);
-        int cx = rect.x + size / 2, cy = rect.y + size / 2;
-        if (iconName == "edit-find" || iconName == "view-refresh")
-        {
-            int r = std::max(2, size / 3);
-            bool search = iconName == "edit-find";
-            XDrawArc(m_display, m_backing, m_gc, cx - r - 1, cy - r - 1, 2 * r, 2 * r, 0,
-                     (search ? 360 : 295) * 64);
-            if (search)
-                XDrawLine(m_display, m_backing, m_gc, cx + r / 2, cy + r / 2, cx + r + 2, cy + r + 2);
-            else
-                XFillRectangle(m_display, m_backing, m_gc, cx + r - 4, cy - 3, 5, 4);
-        }
-        else
-        {
-            DrawBorder(rect.Shrunk(2), m_theme.muted);
-            FillRect({rect.x + 3, rect.y + 4, size - 6, 2}, m_theme.muted);
-        }
+        UiSymbol(m_display, m_backing, m_gc, rect, iconName, m_theme.accent);
         return;
     }
 
@@ -363,6 +388,11 @@ void UiWindow::DrawIcon(const Rect& rect, const std::string& iconName)
     XCopyArea(m_display, pixmap, m_backing, m_gc, 0, 0, size, size, x, y);
 
     if (mask != None) ApplyClip();
+}
+
+void UiWindow::CopyImage(Pixmap source, const Rect& rect)
+{
+    XCopyArea(m_display, source, m_backing, m_gc, 0, 0, rect.width, rect.height, rect.x, rect.y);
 }
 
 void UiWindow::SetClip(const Rect& rect)
@@ -717,17 +747,23 @@ void UiWindow::RunModal(::Window parent, EditClipboard& clipboard)
     {
         if (m_dirty) Redraw();
         XEvent event;
-        XIfEvent(
-            m_display, &event,
-            [](Display*, XEvent* e, XPointer data) -> Bool
-            {
-                auto& ids = *reinterpret_cast<Windows*>(data);
-                return e->xany.window == ids.dialog ||
-                       (e->xany.window == ids.parent &&
-                        (e->type == ButtonPress || e->type == KeyPress || e->type == SelectionRequest ||
-                         e->type == SelectionClear || e->type == ClientMessage));
-            },
-            reinterpret_cast<XPointer>(&windows));
+        auto matches = [](Display*, XEvent* e, XPointer data) -> Bool
+        {
+            auto& ids = *reinterpret_cast<Windows*>(data);
+            return e->xany.window == ids.dialog ||
+                   (e->xany.window == ids.parent &&
+                    (e->type == ButtonPress || e->type == KeyPress || e->type == SelectionRequest ||
+                     e->type == SelectionClear || e->type == ClientMessage));
+        };
+        if (!XCheckIfEvent(m_display, &event, matches, reinterpret_cast<XPointer>(&windows)))
+        {
+            std::vector<pollfd> descriptors{{ConnectionNumber(m_display), POLLIN, 0}};
+            for (auto& watch : m_fdWatches) descriptors.push_back({watch.fd, POLLIN, 0});
+            if (poll(descriptors.data(), descriptors.size(), -1) > 0)
+                for (size_t i = 0; i < m_fdWatches.size(); ++i)
+                    if (descriptors[i + 1].revents & POLLIN) m_fdWatches[i].callback();
+            continue;
+        }
         if (event.xany.window == parent)
         {
             if (event.type == ClientMessage)

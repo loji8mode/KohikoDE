@@ -41,6 +41,7 @@ constexpr int kGap = 8;
 // truncation NotificationPopup's own Redraw() is responsible for, not
 // this file.
 constexpr int kHorizontalPadding = 16;
+constexpr int kIconSlot = 36;
 constexpr int kVerticalPadding = 12;
 constexpr int kMinWidth = 180;
 constexpr int kMaxWidth = 360;

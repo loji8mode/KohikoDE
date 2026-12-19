@@ -436,21 +436,14 @@ int main()
     int rootX3 = 0, rootY3 = 0;
     XTranslateCoordinates(display3, trayWindow3, RootWindow(display3, screen3), 0, 0, &rootX3, &rootY3, &dummyChild3);
 
-    // What every real tray tool's click handler does: build the popup
-    // and call Show() from inside the handler itself, which blocks
-    // until the popup is dismissed. Positioned well away from the
-    // tray icon - deliberately *not* overlapping it - so the only
-    // thing that can possibly cause the tray icon to need redrawing
-    // during this section is the synthetic Expose sent below, with no
-    // second, naturally-occurring one (from the popup itself covering
-    // and later uncovering the icon) able to mask whether that one
-    // survived on its own.
+    // Open a real anchored popup and then force an icon repaint while
+    // the panel still owns the pointer grab.
     tray3.SetLeftClickHandler([&]
     {
-        PopupMenu menu;
-        menu.AddItem("Test Item", [] {});
-        menu.Show(display3, screen3, tray3.GetVisual(), tray3.GetColormap(), tray3.GetFont(), tray3.Theme(),
-                  rootX3 + 200, rootY3 + 200);
+        auto menu = std::make_unique<PopupMenu>();
+        menu->SetHeading("Test controls", "settings");
+        menu->AddItem("Test Item", [] {});
+        tray3.ShowPopup(std::move(menu));
     });
 
     pid_t clickerPid = fork();
@@ -515,7 +508,7 @@ int main()
             _exit(2);
 
         // The crux of this test: a synthetic Expose for the tray
-        // icon's own window, sent while PopupMenu::Show()'s loop is
+        // icon's own window, sent while the popup is
         // confirmed still running - standing in for any of the real
         // reasons an Expose can arrive for the tray icon during a
         // popup's lifetime (most commonly the popup itself covering
@@ -544,17 +537,19 @@ int main()
         XFlush(d4);
         usleep(50000);
 
+        if (SamplePixel(d4, trayWindow3, 11, 11) != 0xFF00FF)
+            _exit(3);
         XEvent click{};
-        click.xbutton.type = ButtonRelease;
+        click.xbutton.type = ButtonPress;
         click.xbutton.display = d4;
         click.xbutton.window = popup;
         click.xbutton.root = root;
-        click.xbutton.x = 10; click.xbutton.y = 15;
+        click.xbutton.x = -10; click.xbutton.y = -15;
         click.xbutton.x_root = rootX3 + 10; click.xbutton.y_root = rootY3 + 15;
         click.xbutton.button = Button1;
         click.xbutton.time = CurrentTime;
         click.xbutton.same_screen = True;
-        XSendEvent(d4, popup, False, ButtonReleaseMask, &click);
+        XSendEvent(d4, popup, False, ButtonPressMask, &click);
         XFlush(d4);
 
         XCloseDisplay(d4);
@@ -564,7 +559,10 @@ int main()
     tray3.SetInterval(500, [&] { tray3.Quit(); });
     tray3.Run();
 
-    waitpid(clickerPid, nullptr, 0);
+    int clickerStatus = 0;
+    waitpid(clickerPid, &clickerStatus, 0);
+    Check(WIFEXITED(clickerStatus) && WEXITSTATUS(clickerStatus) == 0,
+          "the tray icon repaints while the anchored popup is still mapped");
 
     Check(SamplePixel(display3, trayWindow3, 11, 11) == 0xFF00FF,
           "after a real click opens the popup, an Expose for the tray icon arrives while the popup is "

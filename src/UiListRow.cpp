@@ -44,11 +44,11 @@ void ListRow::Draw(UiWindow& window)
 
     if (flat)
     {
-        if (!selected && window.Hover(*this) && onClick) window.FillRect(bounds, theme.surfaceHover);
+        if (!selected && window.Hover(*this) && onClick) window.FillRoundedRect(bounds.Shrunk(2), theme.surfaceHover, 7);
         if (selected)
         {
-            window.FillRect(bounds, theme.surfaceHover);
-            window.FillRect({ bounds.x, bounds.y, 3, bounds.height }, theme.accent);
+            window.FillRoundedRect(bounds.Shrunk(2), theme.surfaceActive, 7);
+            window.FillRoundedRect({bounds.x + 2, bounds.y + 10, 3, bounds.height - 20}, theme.accent, 1);
         }
         if (showDivider)
             window.FillRect({ bounds.x, bounds.Bottom() - 1, bounds.width, 1 }, theme.border);
@@ -61,7 +61,8 @@ void ListRow::Draw(UiWindow& window)
     if (m_hasIcon)
     {
         Rect iconRect{ bounds.x + m_iconOffsetX, bounds.y + m_iconOffsetY, m_iconSize, m_iconSize };
-        window.DrawIcon(iconRect, iconName);
+        window.FillRoundedRect(iconRect, UiTheme::Mix(theme.surface, theme.accent, 16), 7);
+        window.DrawIcon(iconRect.Shrunk(4), iconName);
     }
 
     Rect textRect{ bounds.x + m_textOffsetX, bounds.y + m_textOffsetY, m_textWidth, m_textHeight };
@@ -78,8 +79,8 @@ void ListRow::Draw(UiWindow& window)
         Rect titleRect{ textRect.x, blockTop, textRect.width, lineHeight };
         Rect subtitleRect{ textRect.x, blockTop + lineHeight, textRect.width, lineHeight };
 
-        window.DrawTextClipped(titleRect, title, theme.foreground, Label::Align::Left);
-        window.DrawTextClipped(subtitleRect, subtitle, theme.muted, Label::Align::Left);
+        window.DrawStyled(titleRect, title, theme.foreground, UiWindow::TextStyle::Heading);
+        window.DrawStyled(subtitleRect, subtitle, theme.muted, UiWindow::TextStyle::Secondary);
     }
 
     DrawChildren(window);

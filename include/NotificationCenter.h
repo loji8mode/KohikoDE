@@ -54,7 +54,8 @@ public:
         int screen,
         ::Window root,
         const std::string& fontPattern,
-        const UiTheme& theme
+        const UiTheme& theme,
+        std::string title = "Kohiko", std::string icon = "dialog-information"
     );
 
     // Posts a new toast, bottom-right of `monitorGeometry`, stacked
@@ -126,6 +127,7 @@ private:
 
     Font m_font;
     UiTheme m_theme;
+    std::string m_title, m_icon;
 
     struct Entry
     {
