@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Types.h"
+#include "TextEdit.h"
 
 #include <functional>
 #include <memory>
@@ -12,27 +13,6 @@ namespace Kohiko
 
 class UiWindow;
 
-// What UiWindow::HandleEvent() translates an X11 KeyPress into before
-// handing it to whichever widget currently has focus (see
-// Widget::OnKeyInput below) - a small fixed vocabulary rather than a
-// raw KeySym so widgets (see TextField) don't need to pull in
-// <X11/keysym.h> themselves. `utf8` carries the actual character(s)
-// only for Printable.
-enum class KeyAction { Printable, Backspace, Delete, Enter, Escape, Left, Right, Home, End };
-
-// Base of every widget in the shared UI toolkit. Deliberately much
-// smaller than SettingsWindow's own hand-rolled per-field widget
-// handling (see include/SettingsWindow.h) - that window predates this
-// toolkit and already works, so it's left exactly as it is (per the
-// spec's own "no regressions" rule) rather than migrated onto this;
-// this toolkit exists so kohiko-audio/network/bluetooth - three
-// *new* apps with a shared, simpler "list of rows with a control on
-// the right" shape - don't each reinvent it a third and fourth and
-// fifth time.
-//
-// Composite by default (every widget can have children) rather than a
-// separate Container type: a plain Widget with no drawing/input logic
-// of its own is already a perfectly good grouping box.
 class Widget
 {
 public:
@@ -41,6 +21,7 @@ public:
 
     Rect bounds;
     bool visible = true;
+    std::string tooltip;
 
     Widget* AddChild(std::unique_ptr<Widget> child);
     const std::vector<std::unique_ptr<Widget>>& Children() const { return m_children; }
@@ -103,11 +84,10 @@ public:
     // UiWindow grants focus to whatever WantsFocus() widget a click
     // lands on (and takes it away, via OnBlur(), from whatever had it
     // before - including on a click that hits nothing focusable at
-    // all), then routes KeyPress events to it via OnKeyInput().
+    // all), then routes KeyPress events to it via TextEdit.
     virtual bool WantsFocus() const { return false; }
     virtual void OnFocus() {}
     virtual void OnBlur() {}
-    virtual void OnKeyInput(KeyAction action, const std::string& utf8 = {}) { (void)action; (void)utf8; }
 
 protected:
 
@@ -298,12 +278,7 @@ public:
     void Draw(UiWindow& window) override;
 };
 
-// A single-line text input with real keyboard focus - currently just
-// kohiko-network's "Search networks..." field, but written as a
-// general-purpose widget rather than something search-specific.
-// Needs UiWindow's focus-routing (see Widget::WantsFocus() and
-// UiWindow::HandleEvent()'s KeyPress case) to actually receive
-// OnKeyInput() calls.
+// Reusable single-line field with keyboard, pointer and clipboard editing.
 class TextField : public Widget
 {
 public:
@@ -312,6 +287,8 @@ public:
     std::string placeholder;
     std::string iconName;   // optional leading icon, e.g. "edit-find"
     bool focused = false;
+    TextEdit editor;
+    int TextStart() const { return bounds.x + (iconName.empty() ? 12 : 40); }
     std::function<void(const std::string&)> onChange;
 
     void Draw(UiWindow& window) override;
@@ -319,7 +296,6 @@ public:
     bool WantsFocus() const override { return true; }
     void OnFocus() override { focused = true; }
     void OnBlur() override { focused = false; }
-    void OnKeyInput(KeyAction action, const std::string& utf8) override;
 };
 
 // Composes the title/subtitle/optional-trailing-control header every

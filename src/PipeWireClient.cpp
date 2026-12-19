@@ -104,6 +104,7 @@ struct PipeWireClient::Impl
     MeterStream inputMeter;
 
     bool available = false;
+    bool playbackStreams = false;
 
     NodeEntry* FindNode(std::uint32_t id)
     {
@@ -125,6 +126,7 @@ struct PipeWireClient::Impl
             node.isDefault = node.isSource
                 ? (!defaultSourceName.empty() && node.name == defaultSourceName)
                 : (!defaultSinkName.empty() && node.name == defaultSinkName);
+            if (node.playback) node.isDefault = false;
             snapshot.push_back(std::move(node));
         }
 
@@ -161,6 +163,8 @@ void OnNodeInfo(void* data, const pw_node_info* info)
         if (const char* desc = spa_dict_lookup(info->props, PW_KEY_NODE_DESCRIPTION))
             entry->info.description = desc;
 
+        if (entry->info.playback)
+            if (auto app = spa_dict_lookup(info->props, PW_KEY_APP_NAME)) entry->info.description = app;
         if (entry->info.description.empty())
             entry->info.description = entry->info.name;
     }
@@ -276,8 +280,8 @@ void OnRegistryGlobal(
 
         bool isSink = std::strcmp(mediaClass, "Audio/Sink") == 0;
         bool isSource = std::strcmp(mediaClass, "Audio/Source") == 0;
-        if (!isSink && !isSource)
-            return;
+        bool playback = impl->playbackStreams && std::strcmp(mediaClass, "Stream/Output/Audio") == 0;
+        if (!isSink && !isSource && !playback) return;
 
         void* rawProxy = pw_registry_bind(impl->registry, id, PW_TYPE_INTERFACE_Node, PW_VERSION_NODE, 0);
         if (!rawProxy)
@@ -289,11 +293,14 @@ void OnRegistryGlobal(
         entry->owner = impl;
         entry->info.id = id;
         entry->info.isSource = isSource;
+        entry->info.playback = playback;
 
         if (const char* name = spa_dict_lookup(props, PW_KEY_NODE_NAME))
             entry->info.name = name;
         if (const char* desc = spa_dict_lookup(props, PW_KEY_NODE_DESCRIPTION))
             entry->info.description = desc;
+        if (playback)
+            if (auto app = spa_dict_lookup(props, PW_KEY_APP_NAME)) entry->info.description = app;
         if (entry->info.description.empty())
             entry->info.description = entry->info.name;
 
@@ -441,8 +448,9 @@ PipeWireClient::~PipeWireClient()
     Disconnect();
 }
 
-bool PipeWireClient::Connect()
+bool PipeWireClient::Connect(bool playbackStreams)
 {
+    m_impl->playbackStreams = playbackStreams;
     static bool initialized = false;
     if (!initialized)
     {
@@ -559,8 +567,7 @@ void PipeWireClient::SetDefaultNode(std::uint32_t nodeId)
         return;
 
     auto* entry = m_impl->FindNode(nodeId);
-    if (!entry)
-        return;
+    if (!entry || entry->info.playback) return;
 
     const char* key = entry->info.isSource ? "default.audio.source" : "default.audio.sink";
     std::string value = "{ \"name\": \"" + entry->info.name + "\" }";

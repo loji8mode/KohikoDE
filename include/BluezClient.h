@@ -52,7 +52,7 @@ public:
     BluezClient();
     ~BluezClient();
 
-    bool Connect();
+    bool Connect(bool asyncSnapshots = false);
     bool Available() const;
 
     int Fd() const;
@@ -125,12 +125,14 @@ public:
     void SetChangeHandler(ChangeHandler handler);
 
 private:
-
-    DBusClient m_bus;
-    DBusOperationQueue m_ops{ DBusClient::Bus::System };
-    std::vector<BluetoothAdapter> m_adapters;
-    std::vector<BluetoothDevice> m_devices;
-    ChangeHandler m_changeHandler;
+  bool m_asyncSnapshots = false;
+  bool m_again = false;
+  bool m_service = false;
+  DBusClient m_bus;
+  DBusOperationQueue m_ops{DBusClient::Bus::System};
+  std::vector<BluetoothAdapter> m_adapters;
+  std::vector<BluetoothDevice> m_devices;
+  ChangeHandler m_changeHandler;
 };
 
 }

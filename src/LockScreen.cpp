@@ -418,8 +418,7 @@ void LockScreen::HandleKeyPress(
     else
         len = XLookupString(&mutableEvent, buffer, sizeof(buffer) - 1, &keysym, nullptr);
 
-    if (len < 0)
-        len = 0;
+    if (len < 0 || len >= int(sizeof(buffer))) len = 0;
 
     switch (keysym)
     {
@@ -592,7 +591,9 @@ void LockScreen::Redraw()
         // real text, and a plain ASCII one specifically (not a nicer
         // bullet glyph) so it's guaranteed to render on every font -
         // same reasoning as the bar's "[S]"/"[N]" indicators.
-        std::string dots(std::min(m_typed.size(), static_cast<std::size_t>(24)), '*');
+        auto characters =
+            std::count_if(m_typed.begin(), m_typed.end(), [](unsigned char c) { return (c & 0xc0) != 0x80; });
+        std::string dots(std::min<size_t>(characters, 24), '*');
         int fieldBaseline = fieldY + fieldHeight / 2 + m_font.Ascent() / 2;
         m_font.DrawString(m_xftDraw, fieldX + 14, fieldBaseline, dots, foreground.Get());
 

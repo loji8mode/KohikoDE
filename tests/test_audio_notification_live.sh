@@ -74,7 +74,8 @@ for bin in "$KOHIKO_BIN" "$AUDIO_TRAY_BIN" "$AUDIO_APP_BIN"; do
 done
 
 WORKDIR=$(mktemp -d)
-unset KOHIKO_CONFIG_PATH KOHIKO_STATE_DIR
+unset KOHIKO_CONFIG_PATH KOHIKO_STATE_DIR PIPEWIRE_REMOTE PIPEWIRE_RUNTIME_DIR PULSE_SERVER PULSE_RUNTIME_PATH
+export KOHIKO_NO_AUTO_VOLUMES=1 DBUS_SYSTEM_BUS_ADDRESS="unix:path=$WORKDIR/no-system-bus"
 export HOME="$WORKDIR/home" XDG_CONFIG_DIRS="$WORKDIR/empty" XDG_DATA_HOME="$WORKDIR/data"
 mkdir -p "$HOME"
 XVFB_PID=""
@@ -121,6 +122,7 @@ fi
 
 export XDG_CONFIG_HOME="$WORKDIR/config"
 export XDG_RUNTIME_DIR="$WORKDIR/runtime"
+export PIPEWIRE_RUNTIME_DIR="$XDG_RUNTIME_DIR" PULSE_SERVER="unix:$XDG_RUNTIME_DIR/pulse/native"
 mkdir -p "$XDG_CONFIG_HOME/kohiko" "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
 
@@ -130,7 +132,7 @@ chmod 700 "$XDG_RUNTIME_DIR"
 echo "notify_default_change=true" > "$XDG_CONFIG_HOME/kohiko/kohiko-audio.conf"
 
 DBUS_ADDR_FILE="$WORKDIR/dbus-addr.txt"
-dbus-daemon --session --fork --print-address > "$DBUS_ADDR_FILE" 2>"$WORKDIR/dbus.log"
+dbus-daemon --session --fork --print-address --print-pid=3 > "$DBUS_ADDR_FILE" 3>"$WORKDIR/bus.pid" 2>"$WORKDIR/dbus.log"
 waited=0
 while [ ! -s "$DBUS_ADDR_FILE" ] && [ "$waited" -lt 50 ]; do
     sleep 0.1
@@ -143,7 +145,7 @@ if [ -z "$DBUS_ADDR" ]; then
     exit 1
 fi
 export DBUS_SESSION_BUS_ADDRESS="$DBUS_ADDR"
-DBUS_PID=$(pgrep -f "dbus-daemon --session --fork --print-address" | head -1)
+DBUS_PID=$(cat "$WORKDIR/bus.pid")
 
 # Records every method call on the bus for the entire test - the
 # actual regression check (see below) is that this log never contains
@@ -262,6 +264,28 @@ count_active_notification_windows()
     done
     echo "$count"
 }
+
+# Exercise the live controls only when the private test sink is the sole output.
+# The X coordinates are relative to the app, including its centered content cap.
+if command -v xdotool >/dev/null && [ "$(pactl list short sinks | cut -f2)" = existing_hw ]; then
+    audio_id=$(xdotool search --onlyvisible --class '^kohiko-audio$' | head -1)
+    width=$(xdotool getwindowgeometry --shell "$audio_id" | sed -n 's/^WIDTH=//p')
+    right=$((width - 24))
+    if [ "$width" -gt 948 ]; then right=$(((width + 900) / 2)); fi
+    pactl set-sink-mute existing_hw 1
+    sleep 0.3
+    xdotool mousemove --window "$audio_id" "$((right-53))" 88 click 1
+    sleep 0.3
+    check "$(LC_ALL=C pactl get-sink-mute existing_hw)" "Mute: no" "UI unmutes an externally muted virtual sink"
+    pactl set-sink-volume existing_hw 100%
+    sleep 0.3
+    xdotool mousemove --window "$audio_id" "$((right-216))" 88 click 1
+    sleep 0.3
+    percent=$(LC_ALL=C pactl get-sink-volume existing_hw | awk 'NR==1 {print $5+0}')
+    check "$(test "$percent" -gt 0 && test "$percent" -lt 100 && echo yes)" yes "slider changes virtual sink volume"
+else
+    echo "SKIP: mixer interaction needs xdotool and a single private virtual output"
+fi
 
 # --- baseline ----------------------------------------------------------------
 

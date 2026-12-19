@@ -192,6 +192,34 @@ int main()
               "visible and grabbable rather than vanishing");
     }
 
+    Slider slider;
+    slider.bounds = {10, 10, 200, 20};
+    slider.maxValue = 1.5f;
+    int commits = 0;
+    slider.onCommit = [&](float) { ++commits; };
+    slider.OnPress({110, 15});
+    Check(slider.value == 0.75f && !commits, "Mixer slider updates on press");
+    slider.OnMotion({500, 15}, true);
+    slider.OnRelease({500, 15});
+    Check(slider.value == 1.5f && commits == 1, "Volume clamps and commits once");
+    ToggleSwitch toggle;
+    toggle.bounds = {0, 0, 46, 26};
+    toggle.enabled = false;
+    toggle.OnRelease({10, 10});
+    Check(!toggle.value && !toggle.WantsInput(), "Disabled radio switch ignores clicks");
+    toggle.enabled = true;
+    toggle.OnRelease({10, 10});
+    Check(toggle.value, "Enabled switch toggles");
+    Button mute;
+    mute.bounds = {0, 0, 60, 24};
+    mute.onClick = [&] { ++commits; };
+    mute.OnPress({2, 2});
+    mute.OnRelease({90, 2});
+    Check(commits == 1, "Release outside cancels mute");
+    mute.OnPress({2, 2});
+    mute.OnRelease({5, 2});
+    Check(commits == 2, "Mute activation delivered once");
+
     std::printf("\nALL %d CHECKS PASSED.\n", g_pass);
     return 0;
 }

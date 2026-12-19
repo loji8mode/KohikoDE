@@ -35,6 +35,8 @@ WORK=$(mktemp -d); DN=$((330 + $$ % 40)); D=":$DN"
 export DISPLAY="$D" HOME="$WORK/home" XDG_RUNTIME_DIR="$WORK/run" XDG_CONFIG_HOME="$WORK/home/.config" XDG_DATA_HOME="$WORK/data"
 export FAKEBUS_LOG="$WORK/bus.log" FAKEBUS_SCRIPT="$WORK/bus.script"
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME"; chmod 700 "$XDG_RUNTIME_DIR"
+mkdir -p "$XDG_CONFIG_HOME/kohiko"
+echo 'lockscreen.error_color=0xe0554f' > "$XDG_CONFIG_HOME/kohiko/kohiko.conf"
 if [ -e "/tmp/.X${DN}-lock" ] || [ -e "/tmp/.X11-unix/X${DN}" ]; then echo "X display in use"; exit 1; fi
 Xvfb "$D" -screen 0 1100x700x24 >/dev/null 2>&1 & XVFB=$!
 trap 'kill $APPPID $XVFB 2>/dev/null; rm -rf "$WORK"' EXIT
@@ -126,6 +128,17 @@ i=0; while app_alive && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i+1)); done
 CLOSE_MS=$(( $(now_ms) - T0 ))
 check_true "the app exited ($CLOSE_MS ms after the close request, 3.5 s before Connect would have finished)" test "$CLOSE_MS" -lt 1000
 app_alive && check "still running" "exited" "the window closed" || true
+
+echo "== Explicit removal confirmation =="
+printf '' > "$FAKEBUS_SCRIPT"
+start_app
+"$INPUT" click 629 330 1
+sleep 0.25
+check "$(logcount 'begin RemoveDevice')" "0" "Forget asks for confirmation"
+"$INPUT" click 629 330 1
+sleep 0.6
+check "$(logcount 'begin RemoveDevice')" "1" "confirmation removes once"
+stop_app
 
 echo "== 4. No timer polling while idle =="
 printf '' > "$FAKEBUS_SCRIPT"

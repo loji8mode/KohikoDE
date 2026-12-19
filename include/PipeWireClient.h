@@ -32,6 +32,7 @@ struct AudioNode
     std::string description;  // node.description - what the UI shows
     bool isSource = false;    // false = an output (Audio/Sink), true = an input (Audio/Source)
     bool isDefault = false;
+    bool playback = false;
     bool muted = false;
 
     // Linear 0.0-1.0, averaged across channels (see
@@ -62,7 +63,7 @@ public:
     // all (a bare X session with no audio stack running yet) -
     // Available() simply stays false and every other method becomes
     // a harmless no-op, same contract as DBusClient::Connect().
-    bool Connect();
+    bool Connect(bool playbackStreams = false);
 
     void Disconnect();
 

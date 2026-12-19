@@ -1,4 +1,5 @@
 #include "Applications.h"
+#include "NativeDialogs.h"
 #include "Xdg.h"
 
 #include <clocale>
@@ -19,10 +20,17 @@ int main(int argc, char** argv)
         if (operation == "--help" || args.empty())
         {
             std::cout << "Usage: kohiko-open [--] FILE_OR_URI...\n"
-                "       kohiko-open --list FILE_OR_URI | --list-type TYPE | --default TYPE\n"
-                "       kohiko-open --with ID [--remember] [--] FILE_OR_URI...\n"
-                "       kohiko-open --set ID TYPE... | --launch ID | --action ID ACTION\n";
+                         "       kohiko-open --ask [--] FILE_OR_URI\n"
+                         "       kohiko-open --list FILE_OR_URI | --list-type TYPE | --default TYPE\n"
+                         "       kohiko-open --with ID [--remember] [--] FILE_OR_URI...\n"
+                         "       kohiko-open --set ID TYPE... | --launch ID | --action ID ACTION\n";
             return args.empty();
+        }
+        if (operation == "--ask")
+        {
+            size_t start = args.size() > 1 && args[1] == "--" ? 2 : 1;
+            if (args.size() != start + 1) throw std::runtime_error("--ask requires one file or URI");
+            return OpenWithDialog(args[start]);
         }
         if (operation == "--default" && args.size() == 2)
         {

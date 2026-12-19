@@ -63,7 +63,11 @@ void Separator::Draw(UiWindow& window)
 void ClickableContainer::Draw(UiWindow& window)
 {
     const UiTheme& theme = window.Theme();
-    window.FillRoundedRect(bounds, selected ? theme.surfaceActive : theme.surface, 8);
+    window.FillRoundedRect(bounds,
+                           selected              ? theme.surfaceActive
+                           : window.Hover(*this) ? theme.surfaceHover
+                                                 : theme.surface,
+                           8);
     DrawChildren(window);
 }
 
@@ -99,15 +103,14 @@ void Button::Draw(UiWindow& window)
         }
     }
 
-    std::uint32_t bg = primary ? theme.accent : theme.surface;
+    std::uint32_t bg = primary ? theme.accent : window.Hover(*this) ? theme.surfaceHover : theme.surface;
     if (!enabled)
         bg = theme.surface;
     else if (m_pressed)
         bg = primary ? theme.accent : theme.surfaceActive;
 
     window.FillRoundedRect(bounds, bg, 8);
-    if (!primary)
-        window.DrawBorder(bounds, enabled ? outline : theme.border);
+    if (!primary || !enabled || m_pressed) window.DrawBorder(bounds, enabled ? outline : theme.border);
 
     std::uint32_t fg = primary ? theme.accentForeground : outlineText;
     if (!enabled)
@@ -137,13 +140,16 @@ void IconButton::Draw(UiWindow& window)
 {
     const UiTheme& theme = window.Theme();
 
-    std::uint32_t bg = theme.surface;
+    std::uint32_t bg = enabled && window.Hover(*this) ? theme.surfaceHover : theme.surface;
     if (enabled && m_pressed)
         bg = theme.surfaceActive;
 
     window.FillRoundedRect(bounds, bg, 8);
     window.DrawBorder(bounds, theme.border);
-    window.DrawIcon(bounds.Shrunk(9), iconName);
+    if (enabled)
+        window.DrawIcon(bounds.Shrunk(8), iconName);
+    else
+        window.DrawTextClipped(bounds, "–", theme.muted, Label::Align::Center);
 
     DrawChildren(window);
 }
@@ -177,7 +183,8 @@ void ToggleSwitch::Draw(UiWindow& window)
     int knobDiameter = bounds.height - 6;
     int knobX = value ? bounds.Right() - knobDiameter - 3 : bounds.x + 3;
     Rect knob{ knobX, bounds.y + 3, knobDiameter, knobDiameter };
-    window.FillRoundedRect(knob, theme.foreground, knobDiameter / 2);
+    window.FillRoundedRect(knob, enabled ? (value ? theme.accentForeground : theme.foreground) : theme.border,
+                           knobDiameter / 2);
 
     DrawChildren(window);
 }
@@ -302,65 +309,24 @@ void TextField::Draw(UiWindow& window)
     window.FillRoundedRect(bounds, theme.surface, 8);
     window.DrawBorder(bounds, focused ? theme.accent : theme.border);
 
-    int textX = bounds.x + 14;
-    if (!iconName.empty())
-    {
-        int iconSize = std::min(18, bounds.height - 8);
-        Rect iconRect{ bounds.x + 12, bounds.y + (bounds.height - iconSize) / 2, iconSize, iconSize };
-        window.DrawIcon(iconRect, iconName);
-        textX = iconRect.Right() + 10;
-    }
-
-    Rect textRect{ textX, bounds.y, std::max(0, bounds.Right() - textX - 12), bounds.height };
-
-    if (text.empty() && !focused)
-    {
-        window.DrawTextClipped(textRect, placeholder, theme.muted, Label::Align::Left);
-    }
+    if (!iconName.empty()) window.DrawIcon({bounds.x + 11, bounds.y + (bounds.height - 18) / 2, 18, 18}, iconName);
+    Rect rect{TextStart(), bounds.y + 2, std::max(1, bounds.Right() - TextStart() - 10), bounds.height - 4};
+    if (!focused)
+        window.DrawTextClipped(rect, text.empty() ? placeholder : text,
+                               text.empty() ? theme.muted : theme.foreground, Label::Align::Left);
     else
     {
-        window.DrawTextClipped(textRect, text, theme.foreground, Label::Align::Left);
-
-        if (focused)
-        {
-            int cursorX = textRect.x + window.TextWidth(text) + 1;
-            cursorX = std::min(cursorX, textRect.Right() - 2);
-            Rect cursor{ cursorX, bounds.y + 8, 2, std::max(1, bounds.height - 16) };
-            window.FillRect(cursor, theme.accent);
-        }
+        auto layout = editor.Measure(text, window.GetFont(), rect.x, rect.width);
+        window.SetClip(rect);
+        if (layout.right > layout.left)
+            window.FillRect({layout.left, rect.y + 3, layout.right - layout.left, rect.height - 6},
+                            theme.surfaceActive);
+        window.DrawText(layout.x, rect.y + (rect.height - window.TextHeight()) / 2 + window.TextAscent(), text,
+                        theme.foreground);
+        window.FillRect({layout.cursor, rect.y + 4, 2, rect.height - 8}, theme.accent);
+        window.ClearClip();
     }
-
     DrawChildren(window);
-}
-
-void TextField::OnKeyInput(KeyAction action, const std::string& utf8)
-{
-    switch (action)
-    {
-        case KeyAction::Printable:
-            text += utf8;
-            break;
-
-        case KeyAction::Backspace:
-            if (!text.empty())
-            {
-                // Drop one whole UTF-8 codepoint, not just the last
-                // byte, so backspacing over an accented or non-Latin
-                // character removes it in a single press instead of
-                // leaving a mangled trailing byte behind.
-                std::size_t cut = text.size() - 1;
-                while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80)
-                    --cut;
-                text.erase(cut);
-            }
-            break;
-
-        default:
-            return; // no text change - don't fire onChange for e.g. arrow keys
-    }
-
-    if (onChange)
-        onChange(text);
 }
 
 // --- MakePageHeader ------------------------------------------------------------

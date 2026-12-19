@@ -1,4 +1,5 @@
 #include "NetworkWindow.h"
+#include "Utils.h"
 #include "UiListRow.h"
 
 #include <X11/Xatom.h>
@@ -115,7 +116,7 @@ std::optional<std::string> PromptForPassword(
     XSetWindowAttributes attrs{};
     attrs.override_redirect = True;
     attrs.background_pixel = theme.surface;
-    attrs.event_mask = ExposureMask | KeyPressMask | ButtonPressMask;
+    attrs.event_mask = ExposureMask | KeyPressMask | ButtonPressMask | Button1MotionMask;
 
     Window win = XCreateWindow(
         display, RootWindow(display, screen),
@@ -128,7 +129,8 @@ std::optional<std::string> PromptForPassword(
     XFlush(display);
 
     XGrabKeyboard(display, win, False, GrabModeAsync, GrabModeAsync, CurrentTime);
-    XGrabPointer(display, win, False, ButtonPressMask, GrabModeAsync, GrabModeAsync, None, None, CurrentTime);
+    XGrabPointer(display, win, False, ButtonPressMask | Button1MotionMask, GrabModeAsync, GrabModeAsync, None,
+                 None, CurrentTime);
 
     // Paste support (Ctrl+V from CLIPBOARD, middle-click from PRIMARY -
     // the two conventional X11 paste gestures) - added alongside the
@@ -151,6 +153,23 @@ std::optional<std::string> PromptForPassword(
     XftDraw* xftDraw = XftDrawCreate(display, win, visual, colormap);
 
     std::string password;
+    TextEdit editor;
+    EditClipboard clipboard;
+    XIM im = XOpenIM(display, nullptr, nullptr, nullptr);
+    XIC ic = im ? XCreateIC(im, XNInputStyle, XIMPreeditNothing | XIMStatusNothing, XNClientWindow, win,
+                            XNFocusWindow, win, nullptr)
+                : nullptr;
+    if (ic) XSetICFocus(ic);
+    auto position = [&](int x, bool extend)
+    {
+        int column =
+            std::max(0, (x - 28 + editor.scroll + font.TextWidth("*") / 2) / std::max(1, font.TextWidth("*")));
+        size_t i = 0;
+        while (i < password.size() && column-- > 0)
+            i = Utils::Utf8NextBoundary(password, i);
+        editor.caret = i;
+        if (!extend) editor.anchor = i;
+    };
     bool confirmed = false;
     bool done = false;
 
@@ -173,8 +192,28 @@ std::optional<std::string> PromptForPassword(
         XSetForeground(display, gc, theme.surfaceActive);
         XFillRectangle(display, win, gc, fieldRect.x, fieldRect.y, fieldRect.width, fieldRect.height);
 
-        std::string masked(password.size(), '*');
-        font.DrawString(xftDraw, fieldRect.x + 8, fieldRect.y + 22, masked, fg.Get());
+        auto count = [&](size_t size)
+        {
+            return std::count_if(password.begin(), password.begin() + size,
+                                 [](unsigned char c) { return (c & 0xc0) != 0x80; });
+        };
+        std::string masked(count(password.size()), '*');
+        TextEdit mask;
+        mask.caret = count(editor.caret);
+        mask.anchor = count(editor.anchor);
+        mask.scroll = editor.scroll;
+        auto line = mask.Measure(masked, font, 28, width - 56);
+        editor.scroll = mask.scroll;
+        XRectangle area{28, 62, static_cast<unsigned short>(width - 56), 32};
+        XftDrawSetClipRectangles(xftDraw, 0, 0, &area, 1);
+        XSetClipRectangles(display, gc, 0, 0, &area, 1, Unsorted);
+        XSetForeground(display, gc, theme.border);
+        XFillRectangle(display, win, gc, line.left, 66, line.right - line.left, 24);
+        font.DrawString(xftDraw, line.x, 84, masked, fg.Get());
+        XSetForeground(display, gc, theme.accent);
+        XFillRectangle(display, win, gc, line.cursor, 68, 2, 20);
+        XSetClipMask(display, gc, None);
+        XftDrawSetClip(xftDraw, None);
 
         XFlush(display);
     };
@@ -198,7 +237,9 @@ std::optional<std::string> PromptForPassword(
                 &actualType, &actualFormat, &itemCount, &bytesAfter, &data) == Success && data)
         {
             if (actualFormat == 8)
-                password += FilterPastedPasswordText(std::string(reinterpret_cast<char*>(data), itemCount));
+                editor.Insert(password,
+                              FilterPastedPasswordText(std::string(reinterpret_cast<char*>(data), itemCount)),
+                              true);
 
             XFree(data);
         }
@@ -220,7 +261,16 @@ std::optional<std::string> PromptForPassword(
                 redraw();
                 break;
 
+            case MotionNotify:
+                position(event.xmotion.x, true);
+                redraw();
+                break;
             case ButtonPress:
+                if (event.xbutton.button == Button1 && fieldRect.Contains({event.xbutton.x, event.xbutton.y}))
+                {
+                    position(event.xbutton.x, false);
+                    redraw();
+                }
                 if (event.xbutton.x < 0 || event.xbutton.x >= width || event.xbutton.y < 0 || event.xbutton.y >= height)
                     done = true; // clicked outside - same "outside == dismiss" convention as PopupMenu
                 else if (event.xbutton.button == Button2)
@@ -229,10 +279,8 @@ std::optional<std::string> PromptForPassword(
 
             case KeyPress:
             {
-                char buffer[32];
-                KeySym keysym;
-                int len = XLookupString(&event.xkey, buffer, sizeof(buffer) - 1, &keysym, nullptr);
-
+                auto key = EditKey::Lookup(ic, event.xkey);
+                auto keysym = key.sym;
                 if (keysym == XK_Return || keysym == XK_KP_Enter)
                 {
                     confirmed = true;
@@ -242,19 +290,11 @@ std::optional<std::string> PromptForPassword(
                 {
                     done = true;
                 }
-                else if (keysym == XK_BackSpace)
-                {
-                    if (!password.empty())
-                        password.pop_back();
-                    redraw();
-                }
-                else if ((keysym == XK_v || keysym == XK_V) && (event.xkey.state & ControlMask))
-                {
+                else if (keysym == XK_v && (event.xkey.state & ControlMask))
                     XConvertSelection(display, clipboardAtom, utf8Atom, pasteTargetAtom, win, event.xkey.time);
-                }
-                else if (len > 0 && static_cast<unsigned char>(buffer[0]) >= 0x20)
+                else
                 {
-                    password.append(buffer, len);
+                    editor.Key(password, key, event.xkey, clipboard, true);
                     redraw();
                 }
                 break;
@@ -269,6 +309,8 @@ std::optional<std::string> PromptForPassword(
         }
     }
 
+    if (ic) XDestroyIC(ic);
+    if (im) XCloseIM(im);
     XUngrabKeyboard(display, CurrentTime);
     XUngrabPointer(display, CurrentTime);
     XftDrawDestroy(xftDraw);
@@ -300,8 +342,20 @@ bool NetworkWindow::Initialize()
 
     m_notifications.Connect();
 
-    m_networkManager.Connect(); // fine if this fails - RebuildPage() just shows an unavailable message, see its own comment
-    m_networkManager.SetChangeHandler([this] { ScheduleRebuild(); });
+    m_networkManager.Connect(
+        true); // fine if this fails - RebuildPage() just shows an unavailable message, see its own comment
+    m_networkManager.SetChangeHandler(
+        [this, initial = true]() mutable
+        {
+            if (initial && m_networkManager.Available() && m_networkManager.WirelessEnabled())
+            {
+                initial = false;
+                m_networkManager.RequestWiFiScanAsync(
+                    [this](const OperationResult& result)
+                    { OnOperationDone(NetworkManagerClient::ScanKey(), result); });
+            }
+            ScheduleRebuild();
+        });
 
     RebuildChrome();
 
@@ -309,11 +363,8 @@ bool NetworkWindow::Initialize()
 
     m_window.WatchFd(m_instanceLock.Fd(), [this] { m_instanceLock.Dispatch(); });
 
-    if (m_networkManager.Available())
-    {
+    if (m_networkManager.Fd() >= 0)
         m_window.WatchFd(m_networkManager.Fd(), [this] { m_networkManager.Dispatch(); });
-        m_networkManager.RequestWiFiScanAsync([this](const OperationResult& r) { OnOperationDone(NetworkManagerClient::ScanKey(), r); });
-    }
 
     // Results of the slow operations arrive on this fd (an eventfd the
     // worker thread signals when it finishes); the loop sleeps in
@@ -336,21 +387,22 @@ void NetworkWindow::ScheduleRebuild()
     // it - see IsInteracting()'s own comment. It used to be registered
     // for the life of the window; now it exists only while a rebuild is
     // actually waiting and cancels itself once that has run.
-    m_rebuildTimer = m_window.SetInterval(300, [this]
-    {
-        if (m_networkDirty && !m_window.IsInteracting())
-        {
-            m_networkDirty = false;
-            RebuildPage();
-            m_window.RequestRedraw();
-        }
+    m_rebuildTimer = m_window.SetInterval(300,
+                                          [this]
+                                          {
+                                              if (m_networkDirty && !m_window.Pressed())
+                                              {
+                                                  m_networkDirty = false;
+                                                  RebuildPage();
+                                                  m_window.RequestRedraw();
+                                              }
 
-        if (!m_networkDirty && m_rebuildTimer)
-        {
-            m_window.CancelInterval(*m_rebuildTimer);
-            m_rebuildTimer.reset();
-        }
-    });
+                                              if (!m_networkDirty && m_rebuildTimer)
+                                              {
+                                                  m_window.CancelInterval(*m_rebuildTimer);
+                                                  m_rebuildTimer.reset();
+                                              }
+                                          });
 }
 
 void NetworkWindow::OnOperationDone(const std::string& target, const OperationResult& result)
@@ -443,7 +495,7 @@ int NetworkWindow::AppendToolbar(Widget& content, int y, int contentWidth)
         cursorX += 34 + 8;
 
         auto vpnState = std::make_unique<Label>();
-        vpnState->text = vpnActive ? "On" : "Off";
+        vpnState->text = !available ? "–" : vpnActive ? "On" : "Off";
         vpnState->color = vpnActive ? UiTheme::Default().accent : UiTheme::Default().muted;
         vpnState->bounds = { cursorX, row1.y, 40, rowHeight };
         content.AddChild(std::move(vpnState));
@@ -451,7 +503,8 @@ int NetworkWindow::AppendToolbar(Widget& content, int y, int contentWidth)
 
     auto refresh = std::make_unique<IconButton>();
     refresh->iconName = "view-refresh";
-    refresh->enabled = available;
+    refresh->tooltip = "Scan for networks";
+    refresh->enabled = wirelessEnabled;
     refresh->bounds = { row1.Right() - rowHeight, row1.y, rowHeight, rowHeight };
     refresh->onClick = [this]
     {
@@ -475,7 +528,7 @@ int NetworkWindow::AppendToolbar(Widget& content, int y, int contentWidth)
         content.AddChild(std::move(shieldIcon));
 
         auto vpnRow = std::make_unique<Label>();
-        vpnRow->text = std::string("VPN \u2022 ") + (vpnActive ? "On" : "Off");
+        vpnRow->text = std::string("VPN \u2022 ") + (!available ? "–" : vpnActive ? "On" : "Off");
         vpnRow->color = vpnActive ? UiTheme::Default().accent : UiTheme::Default().muted;
         vpnRow->bounds = { row2.x + 16 + 8, row2.y, contentWidth - 24, row2Height };
         content.AddChild(std::move(vpnRow));
@@ -721,7 +774,8 @@ int NetworkWindow::AppendNetworkSection(Widget& content, int y, int contentWidth
         card->bounds = { 0, y, contentWidth, emptyHeight };
 
         auto label = std::make_unique<Label>();
-        label->text = !available ? "NetworkManager is not available." : "Turn Wi-Fi on to see nearby networks.";
+        label->text = !available ? "NetworkManager unavailable. Check the network service."
+                                 : "Turn Wi-Fi on to see nearby networks.";
         label->color = UiTheme::Default().muted;
         label->bounds = { 20, y, contentWidth - 40, emptyHeight };
         card->AddChild(std::move(label));
@@ -885,7 +939,7 @@ int NetworkWindow::RebuildMainPage(Widget& content, int contentWidth)
 {
     int y = AppendToolbar(content, 0, contentWidth);
 
-    const int searchHeight = 44;
+    const int searchHeight = 36;
     auto search = std::make_unique<TextField>();
     search->iconName = "edit-find";
     search->placeholder = "Search networks...";
@@ -910,7 +964,7 @@ int NetworkWindow::RebuildMainPage(Widget& content, int contentWidth)
     auto advancedRow = std::make_unique<ListRow>();
     advancedRow->flat = true;
     advancedRow->showDivider = false;
-    advancedRow->title = "Advanced Settings";
+    advancedRow->title = "Ethernet and VPN";
     advancedRow->onClick = [this] { m_page = Page::Advanced; RebuildPage(); m_window.RequestRedraw(); };
 
     auto chevron = std::make_unique<Label>();
@@ -974,7 +1028,7 @@ int NetworkWindow::RebuildAdvancedPage(Widget& content, int contentWidth)
         if (!available)
         {
             auto label = std::make_unique<Label>();
-            label->text = "NetworkManager is not available.";
+            label->text = "NetworkManager unavailable. Check the network service.";
             label->color = UiTheme::Default().muted;
             label->bounds = { 0, y, contentWidth, 24 };
             content.AddChild(std::move(label));
@@ -1020,7 +1074,7 @@ int NetworkWindow::RebuildAdvancedPage(Widget& content, int contentWidth)
         if (!available)
         {
             auto label = std::make_unique<Label>();
-            label->text = "NetworkManager is not available.";
+            label->text = "NetworkManager unavailable. Check the network service.";
             label->color = UiTheme::Default().muted;
             label->bounds = { 0, y, contentWidth, 24 };
             content.AddChild(std::move(label));
@@ -1098,6 +1152,9 @@ int NetworkWindow::RebuildAdvancedPage(Widget& content, int contentWidth)
 void NetworkWindow::RebuildPage()
 {
     bool searchWasFocused = m_searchField && m_searchField->focused;
+    TextEdit previous;
+    if (searchWasFocused) previous = m_searchField->editor;
+    m_searchField = nullptr;
 
     m_window.ClearFocus();
 
@@ -1112,7 +1169,10 @@ void NetworkWindow::RebuildPage()
     m_scrollView->SetContent(std::move(content));
 
     if (searchWasFocused && m_searchField)
+    {
+        m_searchField->editor = std::move(previous);
         m_window.SetFocus(m_searchField);
+    }
 }
 
 void NetworkWindow::PromptAndConnect(const std::string& devicePath, const std::string& apPath, const std::string& ssid, bool /*secured*/)

@@ -1,4 +1,5 @@
 #pragma once
+#include <map>
 
 #include "AppConfigStore.h"
 #include "AppInstanceLock.h"
@@ -53,7 +54,8 @@ private:
     // Devices or Input Devices) to `content`, starting at `y`
     // (already absolute-in-content), and returns the y position just
     // past it.
-    int AppendDeviceSection(Widget& content, int y, int contentWidth, const std::string& headerText, bool wantSource);
+    int AppendDeviceSection(Widget& content, int y, int contentWidth, const std::string& headerText,
+                            bool wantSource, bool playback = false);
 
     std::unique_ptr<Widget> BuildDeviceRow(const AudioNode& node, const Rect& rowBounds, bool narrow, bool showDivider);
     std::unique_ptr<Widget> BuildMeterCard(bool isSource, const Rect& cardBounds);
@@ -84,7 +86,15 @@ private:
     Page m_page = Page::Main;
     ScrollView* m_scrollView = nullptr;
 
-    bool m_pipewireDirty = false;
+    struct Binding
+    {
+        Slider* slider = nullptr;
+        Button* mute = nullptr;
+    };
+    std::map<unsigned, Binding> m_bindings;
+    std::vector<AudioNode> m_snapshot;
+    std::optional<UiWindow::TimerId> m_update, m_meter;
+    void ScheduleUpdate();
 
     // Tracks the default output's description across rebuilds purely
     // to detect a genuine *change* (as opposed to every routine

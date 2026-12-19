@@ -76,6 +76,8 @@ file(GLOB KOHIKO_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/*.cpp)
 # the GUI-only exclusion, for the same "lightweight WM binary" reason.
 list(REMOVE_ITEM KOHIKO_SOURCES
     ${CMAKE_SOURCE_DIR}/src/Applications.cpp
+    ${CMAKE_SOURCE_DIR}/src/OpenWithDialog.cpp
+    ${CMAKE_SOURCE_DIR}/src/ColorPicker.cpp
     ${CMAKE_SOURCE_DIR}/src/SettingsWindow.cpp
     ${CMAKE_SOURCE_DIR}/src/WindowRuleDraft.cpp
     ${CMAKE_SOURCE_DIR}/src/ChooseWindowDialog.cpp
@@ -153,12 +155,16 @@ add_library(kohiko-applications STATIC src/Applications.cpp src/AppIndex.cpp src
 target_include_directories(kohiko-applications PUBLIC include)
 target_link_libraries(kohiko-applications PUBLIC PkgConfig::Gio)
 target_compile_options(kohiko-applications PRIVATE -Wall -Wextra)
-add_executable(kohiko-open tools/kohiko-open.cpp)
-target_link_libraries(kohiko-open PRIVATE kohiko-applications)
+add_library(kohiko-dialogs STATIC src/UiWindow.cpp src/UiWidget.cpp src/UiIconCache.cpp
+    src/SvgRenderer.cpp src/Config.cpp src/Font.cpp src/TextEdit.cpp src/OperationWorker.cpp)
+target_link_libraries(kohiko-dialogs PUBLIC kohiko-applications PkgConfig::Rsvg PkgConfig::Imlib2 ${X11_LIBRARIES} PkgConfig::Xft)
+add_executable(kohiko-open tools/kohiko-open.cpp src/OpenWithDialog.cpp)
+target_link_libraries(kohiko-open PRIVATE kohiko-dialogs)
 
 add_executable(kohiko-settings
     tools/kohiko-settings.cpp
     src/SettingsWindow.cpp
+    src/ColorPicker.cpp
     src/SearchPaths.cpp
     src/WindowRuleDraft.cpp
     src/ConfigWriter.cpp
@@ -170,7 +176,7 @@ add_executable(kohiko-settings
     src/Logger.cpp
 )
 target_include_directories(kohiko-settings PRIVATE ${CMAKE_SOURCE_DIR}/include ${X11_INCLUDE_DIR})
-target_link_libraries(kohiko-settings PRIVATE kohiko-applications PkgConfig::Imlib2 ${X11_LIBRARIES} PkgConfig::Xft)
+target_link_libraries(kohiko-settings PRIVATE kohiko-dialogs PkgConfig::Imlib2 ${X11_LIBRARIES} PkgConfig::Xft)
 target_compile_options(kohiko-settings PRIVATE -Wall -Wextra)
 
 # --- kohiko-choose-window: the explicit per-application window rule chooser ------
@@ -235,6 +241,7 @@ if(KOHIKO_DESKTOP_APPS_AVAILABLE)
         src/AppInstanceLock.cpp
         src/AppConfigStore.cpp
         src/NotificationClient.cpp
+        src/TextEdit.cpp
         src/UiWindow.cpp
         src/UiWidget.cpp
         src/UiListRow.cpp
@@ -334,6 +341,9 @@ add_executable(test_launcherscoring
 )
 target_include_directories(test_launcherscoring PRIVATE ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(test_launcherscoring PRIVATE PkgConfig::Gio)
+add_executable(test_textedit tests/test_textedit.cpp)
+target_link_libraries(test_textedit PRIVATE kohiko-dialogs)
+add_test(NAME TextEdit COMMAND test_textedit)
 add_executable(test_fileindex tests/test_fileindex.cpp src/FileIndex.cpp src/SearchPaths.cpp
     src/LauncherScoring.cpp src/Config.cpp src/WindowRule.cpp src/Logger.cpp)
 target_link_libraries(test_fileindex PRIVATE kohiko-applications PkgConfig::SQLite)

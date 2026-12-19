@@ -5,18 +5,8 @@
 namespace Kohiko
 {
 
-// Plain 0xRRGGBB colors, same convention as every other color value
-// in Kohiko's own config (bar.background=, general.border_color_active=,
-// ...) - see Config.h. Kept as a simple struct with sensible built-in
-// defaults rather than parsed out of Kohiko's main config file: these
-// three apps are meant to look like natural Kohiko citizens without
-// coupling their own layout to config keys the window manager's own
-// bar/border config was never meant to serve (a config key named
-// `bar.background` visually driving a control-panel window body would
-// be a coincidence, not a real shared setting) - a real themeable
-// palette (see the spec's own "future additions" framing) is exactly
-// the kind of thing that can be layered on top of this struct later
-// without changing anything that reads from it.
+// The native clients share the Settings and launcher palette.
+class Config;
 struct UiTheme
 {
     std::uint32_t background = 0x121318;
@@ -31,11 +21,12 @@ struct UiTheme
     std::uint32_t danger = 0xe0554f;
     std::uint32_t success = 0x4fbf7a;
 
-    static const UiTheme& Default()
+    static UiTheme& Default()
     {
         static UiTheme theme;
         return theme;
     }
+    static UiTheme From(const Config& config);
 };
 
 }

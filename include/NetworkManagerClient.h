@@ -110,7 +110,7 @@ public:
     NetworkManagerClient();
     ~NetworkManagerClient();
 
-    bool Connect();
+    bool Connect(bool asyncSnapshots = false);
     bool Available() const;
 
     int Fd() const;
@@ -239,19 +239,18 @@ public:
     void SetChangeHandler(ChangeHandler handler);
 
 private:
+  bool m_asyncSnapshots = false;
+  bool m_again = false;
+  bool m_service = false;
+  DBusClient m_bus;
+  DBusOperationQueue m_ops{DBusClient::Bus::System};
+  std::vector<NetworkDevice> m_devices;
+  std::vector<SavedConnection> m_savedConnections;
+  bool m_networkingEnabled = true;
+  bool m_wirelessEnabled = true;
+  bool m_wwanEnabled = true;
+  ChangeHandler m_changeHandler;
 
-    DBusClient m_bus;
-    DBusOperationQueue m_ops{ DBusClient::Bus::System };
-    std::vector<NetworkDevice> m_devices;
-    std::vector<SavedConnection> m_savedConnections;
-    bool m_networkingEnabled = true;
-    bool m_wirelessEnabled = true;
-    bool m_wwanEnabled = true;
-    ChangeHandler m_changeHandler;
-
-    void RefreshDevices();
-    void RefreshSavedConnections();
-    void RefreshGlobalState();
 };
 
 }

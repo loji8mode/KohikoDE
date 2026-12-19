@@ -141,6 +141,8 @@ private:
     bool m_bluezDirty = false;
 
     std::string m_selectedDevicePath;
+    std::string m_confirm;
+    bool Confirm(const std::string& action);
 };
 
 }

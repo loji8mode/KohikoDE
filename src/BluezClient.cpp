@@ -19,8 +19,9 @@ constexpr const char* kBatteryIface = "org.bluez.Battery1";
 BluezClient::BluezClient() = default;
 BluezClient::~BluezClient() = default;
 
-bool BluezClient::Connect()
+bool BluezClient::Connect(bool asyncSnapshots)
 {
+    m_asyncSnapshots = asyncSnapshots;
     if (!m_bus.Connect(DBusClient::Bus::System))
         return false;
 
@@ -35,19 +36,19 @@ bool BluezClient::Connect()
     m_bus.Subscribe("org.freedesktop.DBus.ObjectManager", "InterfacesAdded", [this](const std::string&, const std::string&, const std::string&, const std::vector<DBusValue>&)
     {
         Refresh();
-        if (m_changeHandler) m_changeHandler();
+        if (!m_asyncSnapshots && m_changeHandler) m_changeHandler();
     });
 
     m_bus.Subscribe("org.freedesktop.DBus.ObjectManager", "InterfacesRemoved", [this](const std::string&, const std::string&, const std::string&, const std::vector<DBusValue>&)
     {
         Refresh();
-        if (m_changeHandler) m_changeHandler();
+        if (!m_asyncSnapshots && m_changeHandler) m_changeHandler();
     });
 
     m_bus.Subscribe("org.freedesktop.DBus.Properties", "PropertiesChanged", [this](const std::string&, const std::string&, const std::string&, const std::vector<DBusValue>&)
     {
         Refresh();
-        if (m_changeHandler) m_changeHandler();
+        if (!m_asyncSnapshots && m_changeHandler) m_changeHandler();
     });
 
     Refresh();
@@ -56,7 +57,7 @@ bool BluezClient::Connect()
 
 bool BluezClient::Available() const
 {
-    return m_bus.Available();
+    return m_bus.Available() && (!m_asyncSnapshots || m_service);
 }
 
 int BluezClient::Fd() const
@@ -69,18 +70,26 @@ void BluezClient::Dispatch()
     m_bus.Dispatch();
 }
 
-void BluezClient::Refresh()
+namespace
 {
-    if (!m_bus.Available())
-        return;
+struct BluetoothSnapshot
+{
+    bool online = false;
+    std::vector<BluetoothAdapter> m_adapters;
+    std::vector<BluetoothDevice> m_devices;
+    void Read(DBusClient& bus);
+};
 
+void BluetoothSnapshot::Read(DBusClient& bus)
+{
     m_adapters.clear();
     m_devices.clear();
 
     DBusValue managedObjects;
-    if (!m_bus.GetManagedObjects(kBluezService, kRootPath, managedObjects))
+    if (!bus.GetManagedObjects(kBluezService, kRootPath, managedObjects))
         return; // bluetoothd not running / no adapter - Adapters() and Devices() just stay empty
 
+    online = true;
     for (auto& [objectPath, interfaces] : managedObjects.Entries())
     {
         if (interfaces.Has(kAdapterIface))
@@ -137,6 +146,51 @@ void BluezClient::Refresh()
         if (a.paired != b.paired) return a.paired;
         return a.name < b.name;
     });
+}
+
+}
+
+void BluezClient::Refresh()
+{
+    if (!m_bus.Available()) return;
+    if (m_asyncSnapshots && m_ops.IsBusy("snapshot"))
+    {
+        m_again = true;
+        return;
+    }
+    auto snapshot = std::make_shared<BluetoothSnapshot>();
+    auto publish = [this, snapshot]
+    {
+        m_service = snapshot->online;
+        m_adapters = std::move(snapshot->m_adapters);
+        m_devices = std::move(snapshot->m_devices);
+    };
+    if (!m_asyncSnapshots)
+    {
+        snapshot->Read(m_bus);
+        publish();
+        return;
+    }
+    // The job owns only the snapshot and a private bus. Publish on the
+    // event loop and coalesce signals received during a slow refresh.
+    m_ops.Submit(
+        "snapshot",
+        [snapshot](DBusClient& bus)
+        {
+            snapshot->Read(bus);
+            return OperationResult{true, {}};
+        },
+        [this, publish](const OperationResult&)
+        {
+            publish();
+            if (m_changeHandler) m_changeHandler();
+            if (m_again)
+            {
+                m_again = false;
+                Refresh();
+            }
+        },
+        3);
 }
 
 const std::vector<BluetoothAdapter>& BluezClient::Adapters() const

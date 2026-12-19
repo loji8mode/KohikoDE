@@ -44,6 +44,7 @@ void ListRow::Draw(UiWindow& window)
 
     if (flat)
     {
+        if (!selected && window.Hover(*this) && onClick) window.FillRect(bounds, theme.surfaceHover);
         if (selected)
         {
             window.FillRect(bounds, theme.surfaceHover);

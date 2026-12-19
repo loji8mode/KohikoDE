@@ -265,6 +265,27 @@ void PopupMenu::Show(
                 KeySym keysym = XLookupKeysym(&event.xkey, 0);
                 if (keysym == XK_Escape)
                     dismissed = true;
+                else if (keysym == XK_Up || keysym == XK_Down)
+                {
+                    int n = int(m_items.size());
+                    for (int i = 0; i < n; i++)
+                    {
+                        hoveredIndex = hoveredIndex < 0 ? (keysym == XK_Up ? n - 1 : 0)
+                                                        : (hoveredIndex + n + (keysym == XK_Up ? -1 : 1)) % n;
+                        auto& item = m_items[hoveredIndex];
+                        if (!item.separator && item.enabled && item.onClick) break;
+                    }
+                    redraw();
+                }
+                else if ((keysym == XK_Return || keysym == XK_space) && hoveredIndex >= 0)
+                {
+                    auto& item = m_items[hoveredIndex];
+                    if (!item.separator && item.enabled && item.onClick)
+                    {
+                        chosen = item.onClick;
+                        dismissed = true;
+                    }
+                }
                 break;
             }
 

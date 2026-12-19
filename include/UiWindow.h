@@ -38,10 +38,13 @@ public:
     UiWindow(const UiWindow&) = delete;
     UiWindow& operator=(const UiWindow&) = delete;
 
-    bool Create(const std::string& title, const std::string& wmClass, int width, int height);
+    bool Create(const std::string& title, const std::string& wmClass, int width, int height, ::Window parent = 0,
+                Display* shared = nullptr);
 
     // Ownership of the whole widget tree - Redraw() draws `root` and
     // every descendant; input events are hit-tested against it.
+    bool KeyboardFocus() const { return m_tab >= 0; }
+    bool Hover(const Widget& widget) const { return widget.bounds.Contains(m_pointer); }
     void SetRoot(std::unique_ptr<Widget> root);
     Widget* Root() const { return m_root.get(); }
 
@@ -135,9 +138,11 @@ public:
     // outright - see ClearFocus()'s comment). See e.g. AudioWindow's
     // throttled-rebuild timer for the pattern this is meant to
     // support.
+    bool Pressed() const { return m_pressedWidget != nullptr; }
     bool IsInteracting() const { return m_pressedWidget != nullptr || m_focusedWidget != nullptr; }
 
     void Run();
+    void RunModal(::Window parent, EditClipboard& clipboard);
     void Quit() { m_running = false; }
 
     // Brings this window to the front and gives it input focus -
@@ -192,12 +197,25 @@ public:
 private:
 
     void Redraw();
+    std::vector<Widget*> Controls() const;
+    void Edit(const EditKey&, const XKeyEvent&, const std::string& paste = {});
+    XIM m_im = nullptr;
+    XIC m_ic = nullptr;
+    EditClipboard m_clip;
+    int m_tab = -1;
+    std::string m_tip;
+    TimerId m_tipTimer = 0;
+    void HideTip();
+    Point m_pointer{-1, -1};
+    std::vector<Rect> m_clips;
+    void ApplyClip();
     void HandleEvent(XEvent& event);
     void ResizeBacking(int width, int height);
 
     struct FdWatch { int fd; FdCallback callback; };
     struct Timer { std::chrono::milliseconds interval; std::chrono::steady_clock::time_point next; TimerCallback callback; TimerId id; bool cancelled; };
 
+    bool m_borrowed = false;
     Display* m_display = nullptr;
     int m_screen = 0;
     ::Window m_window = 0;

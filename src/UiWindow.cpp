@@ -1,5 +1,6 @@
 #include "UiWindow.h"
 #include "Config.h"
+#include "ConfigPath.h"
 
 #include <X11/Xatom.h>
 #include <X11/Xutil.h>
@@ -13,6 +14,39 @@
 namespace Kohiko
 {
 
+UiTheme UiTheme::From(const Config& config)
+{
+    auto color = [&](const char* key, const char* fallback)
+    {
+        auto value = config.GetString(key, fallback);
+        char* end = nullptr;
+        auto rgb = std::strtoul(value.c_str(), &end, 0);
+        return unsigned(end != value.c_str() && !*end && rgb <= 0xffffff ? rgb
+                                                                         : std::strtoul(fallback, nullptr, 0));
+    };
+    auto mix = [](unsigned a, unsigned b, int percent)
+    {
+        unsigned result = 0;
+        for (int i : {0, 8, 16})
+            result |= ((((a >> i) & 255) * (100 - percent) + ((b >> i) & 255) * percent) / 100) << i;
+        return result;
+    };
+    UiTheme t;
+    t.background = color("bar.background", "0x1e1e2e");
+    t.foreground = color("bar.foreground", "0xcdd6f4");
+    t.accent = color("bar.active", "0x89b4fa");
+    t.border = color("general.border_color_inactive", "0x45475a");
+    t.danger = color("lockscreen.error_color", "0xf38ba8");
+    t.surface = mix(t.background, color("lockscreen.field_color", "0x313244"), 55);
+    t.surfaceHover = mix(t.surface, t.foreground, 8);
+    t.surfaceActive = mix(t.surface, t.accent, 32);
+    t.muted = mix(t.foreground, t.background, 28);
+    t.accentForeground = ((t.accent >> 16) * 299 + ((t.accent >> 8) & 255) * 587 + (t.accent & 255) * 114) > 145000
+                             ? 0x121318
+                             : 0xffffff;
+    return t;
+}
+
 UiWindow::UiWindow() = default;
 
 UiWindow::~UiWindow()
@@ -23,13 +57,17 @@ UiWindow::~UiWindow()
     if (m_xftDraw) XftDrawDestroy(m_xftDraw);
     if (m_backing) XFreePixmap(m_display, m_backing);
     if (m_gc) XFreeGC(m_display, m_gc);
+    if (m_ic) XDestroyIC(m_ic);
+    if (m_im) XCloseIM(m_im);
     if (m_window) XDestroyWindow(m_display, m_window);
-    if (m_display) XCloseDisplay(m_display);
+    if (m_display && !m_borrowed) XCloseDisplay(m_display);
 }
 
-bool UiWindow::Create(const std::string& title, const std::string& wmClass, int width, int height)
+bool UiWindow::Create(const std::string& title, const std::string& wmClass, int width, int height, ::Window parent,
+                      Display* shared)
 {
-    m_display = XOpenDisplay(nullptr);
+    m_borrowed = shared != nullptr;
+    m_display = shared ? shared : XOpenDisplay(nullptr);
     if (!m_display)
         return false;
 
@@ -48,8 +86,8 @@ bool UiWindow::Create(const std::string& title, const std::string& wmClass, int 
     );
 
     XSelectInput(m_display, m_window,
-        ExposureMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask |
-        KeyPressMask | StructureNotifyMask);
+                 ExposureMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask | KeyPressMask |
+                     StructureNotifyMask | LeaveWindowMask | FocusChangeMask);
 
     XStoreName(m_display, m_window, title.c_str());
 
@@ -80,19 +118,26 @@ bool UiWindow::Create(const std::string& title, const std::string& wmClass, int 
     XSetWMNormalHints(m_display, m_window, &sizeHints);
 
     m_gc = XCreateGC(m_display, m_window, 0, nullptr);
+    XSetGraphicsExposures(m_display, m_gc, False);
 
     ResizeBacking(width, height);
 
-    const char* home = std::getenv("HOME");
-    std::string configPath = (home ? std::string(home) : std::string(".")) + "/.config/kohiko/kohiko.conf";
+    auto configPath = ConfigPath();
     Config config;
     config.Load(configPath); // fine if this doesn't exist yet - GetString()'s fallback covers it
 
+    UiTheme::Default() = m_theme = UiTheme::From(config);
+    XSetWindowBackground(m_display, m_window, m_theme.background);
+    m_im = XOpenIM(m_display, nullptr, nullptr, nullptr);
+    if (m_im)
+        m_ic = XCreateIC(m_im, XNInputStyle, XIMPreeditNothing | XIMStatusNothing, XNClientWindow, m_window,
+                         XNFocusWindow, m_window, nullptr);
     std::string fontPattern = config.GetString("general.font", "monospace:pixelsize=14");
     m_font.Load(m_display, m_screen, fontPattern);
 
     m_iconCache = std::make_unique<UiIconCache>(m_display, m_visual, m_colormap, m_window);
 
+    if (parent) XSetTransientForHint(m_display, m_window, parent);
     XMapWindow(m_display, m_window);
     return true;
 }
@@ -112,6 +157,7 @@ void UiWindow::ResizeBacking(int width, int height)
 void UiWindow::SetRoot(std::unique_ptr<Widget> root)
 {
     ClearFocus();
+    m_tab = -1;
     m_pressedWidget = nullptr;
 
     // See ScrollView::SetContent()'s comment for why this can't just
@@ -127,6 +173,7 @@ void UiWindow::SetRoot(std::unique_ptr<Widget> root)
 
 void UiWindow::SetFocus(Widget* widget)
 {
+    m_clip.Cancel();
     if (widget == m_focusedWidget)
         return;
 
@@ -141,8 +188,18 @@ void UiWindow::SetFocus(Widget* widget)
     m_dirty = true;
 }
 
+void UiWindow::HideTip()
+{
+    if (m_tipTimer) CancelInterval(m_tipTimer);
+    m_tipTimer = 0;
+    if (!m_tip.empty()) m_dirty = true;
+    m_tip.clear();
+}
+
 void UiWindow::ClearFocus()
 {
+    HideTip();
+    m_clip.Cancel();
     if (m_focusedWidget)
     {
         m_focusedWidget->OnBlur();
@@ -272,7 +329,27 @@ void UiWindow::DrawIcon(const Rect& rect, const std::string& iconName)
 
     Pixmap pixmap = None, mask = None;
     if (!m_iconCache->Get(iconName, size, pixmap, mask))
+    {
+        XSetForeground(m_display, m_gc, m_theme.muted);
+        int cx = rect.x + size / 2, cy = rect.y + size / 2;
+        if (iconName == "edit-find" || iconName == "view-refresh")
+        {
+            int r = std::max(2, size / 3);
+            bool search = iconName == "edit-find";
+            XDrawArc(m_display, m_backing, m_gc, cx - r - 1, cy - r - 1, 2 * r, 2 * r, 0,
+                     (search ? 360 : 295) * 64);
+            if (search)
+                XDrawLine(m_display, m_backing, m_gc, cx + r / 2, cy + r / 2, cx + r + 2, cy + r + 2);
+            else
+                XFillRectangle(m_display, m_backing, m_gc, cx + r - 4, cy - 3, 5, 4);
+        }
+        else
+        {
+            DrawBorder(rect.Shrunk(2), m_theme.muted);
+            FillRect({rect.x + 3, rect.y + 4, size - 6, 2}, m_theme.muted);
+        }
         return;
+    }
 
     int x = rect.x + (rect.width - size) / 2;
     int y = rect.y + (rect.height - size) / 2;
@@ -285,23 +362,72 @@ void UiWindow::DrawIcon(const Rect& rect, const std::string& iconName)
 
     XCopyArea(m_display, pixmap, m_backing, m_gc, 0, 0, size, size, x, y);
 
-    if (mask != None)
-        XSetClipMask(m_display, m_gc, None);
+    if (mask != None) ApplyClip();
 }
 
 void UiWindow::SetClip(const Rect& rect)
 {
-    XRectangle xr{ static_cast<short>(rect.x), static_cast<short>(rect.y),
-                   static_cast<unsigned short>(std::max(0, rect.width)),
-                   static_cast<unsigned short>(std::max(0, rect.height)) };
+    Rect area = rect;
+    if (!m_clips.empty())
+    {
+        auto parent = m_clips.back();
+        area.x = std::max(area.x, parent.x);
+        area.y = std::max(area.y, parent.y);
+        area.width = std::max(0, std::min(rect.Right(), parent.Right()) - area.x);
+        area.height = std::max(0, std::min(rect.Bottom(), parent.Bottom()) - area.y);
+    }
+    m_clips.push_back(area);
+    ApplyClip();
+}
+
+void UiWindow::ApplyClip()
+{
+    if (m_clips.empty())
+    {
+        XSetClipMask(m_display, m_gc, None);
+        XftDrawSetClip(m_xftDraw, None);
+        return;
+    }
+    auto rect = m_clips.back();
+    XRectangle xr{short(rect.x), short(rect.y), static_cast<unsigned short>(std::max(0, rect.width)),
+                  static_cast<unsigned short>(std::max(0, rect.height))};
     XSetClipRectangles(m_display, m_gc, 0, 0, &xr, 1, Unsorted);
     XftDrawSetClipRectangles(m_xftDraw, 0, 0, &xr, 1);
 }
 
 void UiWindow::ClearClip()
 {
-    XSetClipMask(m_display, m_gc, None);
-    XftDrawSetClip(m_xftDraw, None);
+    if (!m_clips.empty()) m_clips.pop_back();
+    ApplyClip();
+}
+
+std::vector<Widget*> UiWindow::Controls() const
+{
+    std::vector<Widget*> controls;
+    auto visit = [&](auto&& self, Widget* w) -> void
+    {
+        if (!w || !w->visible) return;
+        auto b = w->bounds;
+        Point p{b.x + b.width / 2, b.y + b.height / 2};
+        bool any = false;
+        if (w->WantsInput() && !w->WantsScroll() && p.x >= 0 && p.x < m_width && p.y >= 0 && p.y < m_height &&
+            HitTest(m_root.get(), p, any) == w)
+            controls.push_back(w);
+        for (auto& child : w->Children())
+            self(self, child.get());
+    };
+    visit(visit, m_root.get());
+    return controls;
+}
+
+void UiWindow::Edit(const EditKey& key, const XKeyEvent& event, const std::string& paste)
+{
+    auto field = dynamic_cast<TextField*>(m_focusedWidget);
+    if (!field) return;
+    bool changed = paste.empty() ? field->editor.Key(field->text, key, event, m_clip)
+                                 : field->editor.Insert(field->text, paste);
+    m_dirty = true;
+    if (changed && field->onChange) field->onChange(field->text);
 }
 
 // --- input dispatch ------------------------------------------------------------
@@ -371,83 +497,121 @@ Widget* UiWindow::HitTestForScroll(Widget* widget, Point p)
 
 void UiWindow::HandleEvent(XEvent& event)
 {
+    std::string paste;
+    if (m_clip.Handle(event, m_window, paste))
+    {
+        if (!paste.empty()) Edit({}, {}, paste);
+        return;
+    }
+    if (event.type == LeaveNotify || event.type == ButtonPress || event.type == KeyPress) HideTip();
     switch (event.type)
     {
-        case Expose:
-            if (event.xexpose.count == 0 && event.xexpose.window == m_window)
-                m_dirty = true;
-            break;
+    case FocusIn:
+        if (m_ic) XSetICFocus(m_ic);
+        break;
+    case FocusOut:
+        if (m_ic) XUnsetICFocus(m_ic);
+        m_clip.Cancel();
+        break;
+    case LeaveNotify:
+        m_pointer = {-1, -1};
+        m_dirty = true;
+        break;
+    case Expose:
+        if (event.xexpose.count == 0 && event.xexpose.window == m_window) m_dirty = true;
+        break;
 
-        case ConfigureNotify:
-            if (event.xconfigure.width != m_width || event.xconfigure.height != m_height)
-            {
-                ResizeBacking(event.xconfigure.width, event.xconfigure.height);
-                if (m_resizeHandler)
-                    m_resizeHandler(m_width, m_height);
-                m_dirty = true;
-            }
-            break;
-
-        case ButtonPress:
+    case ConfigureNotify:
+        if (event.xconfigure.width != m_width || event.xconfigure.height != m_height)
         {
-            Point p{ event.xbutton.x, event.xbutton.y };
+            ResizeBacking(event.xconfigure.width, event.xconfigure.height);
+            if (m_resizeHandler) m_resizeHandler(m_width, m_height);
+            m_dirty = true;
+        }
+        break;
 
-            if (event.xbutton.button == Button4 || event.xbutton.button == Button5)
-            {
-                Widget* target = HitTestForScroll(m_root.get(), p);
-                if (target)
-                    target->OnScroll(p, event.xbutton.button == Button4 ? 1 : -1);
-                m_dirty = true;
-                break;
-            }
+    case ButtonPress:
+    {
+        Point p{event.xbutton.x, event.xbutton.y};
 
-            bool hit = false;
-            m_pressedWidget = HitTest(m_root.get(), p, hit);
-
-            // A click moves keyboard focus: to the pressed widget if
-            // it accepts focus (see TextField), otherwise away from
-            // whatever had it before - the same "click outside a text
-            // field to leave it" behaviour as any other text input.
-            SetFocus(m_pressedWidget);
-
-            if (m_pressedWidget)
-                m_pressedWidget->OnPress(p);
+        if (event.xbutton.button == Button4 || event.xbutton.button == Button5)
+        {
+            Widget* target = HitTestForScroll(m_root.get(), p);
+            if (target) target->OnScroll(p, event.xbutton.button == Button4 ? 1 : -1);
             m_dirty = true;
             break;
         }
 
+        bool hit = false;
+        m_pressedWidget = HitTest(m_root.get(), p, hit);
+
+        // A click moves keyboard focus: to the pressed widget if
+        // it accepts focus (see TextField), otherwise away from
+        // whatever had it before - the same "click outside a text
+        // field to leave it" behaviour as any other text input.
+        m_tab = -1;
+        SetFocus(m_pressedWidget);
+        if (auto field = dynamic_cast<TextField*>(m_pressedWidget))
+            field->editor.PointAt(field->text, m_font, p.x - field->TextStart(), event.xbutton.state & ShiftMask);
+
+        if (m_pressedWidget) m_pressedWidget->OnPress(p);
+        m_dirty = true;
+        break;
+    }
+
         case KeyPress:
         {
-            if (!m_focusedWidget)
-                break;
-
-            char buffer[32];
-            KeySym keysym = NoSymbol;
-            int len = XLookupString(&event.xkey, buffer, sizeof(buffer) - 1, &keysym, nullptr);
-
-            switch (keysym)
+            auto key = EditKey::Lookup(m_ic, event.xkey);
+            auto k = key.sym;
+            if (k == XK_Tab || k == XK_ISO_Left_Tab)
             {
-                case XK_BackSpace: m_focusedWidget->OnKeyInput(KeyAction::Backspace); break;
-                case XK_Delete:    m_focusedWidget->OnKeyInput(KeyAction::Delete); break;
-                case XK_Return:
-                case XK_KP_Enter:  m_focusedWidget->OnKeyInput(KeyAction::Enter); break;
-                case XK_Escape:    m_focusedWidget->OnKeyInput(KeyAction::Escape); break;
-                case XK_Left:      m_focusedWidget->OnKeyInput(KeyAction::Left); break;
-                case XK_Right:     m_focusedWidget->OnKeyInput(KeyAction::Right); break;
-                case XK_Home:      m_focusedWidget->OnKeyInput(KeyAction::Home); break;
-                case XK_End:       m_focusedWidget->OnKeyInput(KeyAction::End); break;
-
-                default:
-                    // Anything XLookupString resolved to a printable
-                    // byte sequence (letters, digits, punctuation,
-                    // space, ...) - control characters below 0x20
-                    // (other than the named keys above) are ignored
-                    // rather than inserted as literal bytes.
-                    if (len > 0 && static_cast<unsigned char>(buffer[0]) >= 0x20)
-                        m_focusedWidget->OnKeyInput(KeyAction::Printable, std::string(buffer, len));
-                    break;
+                auto list = Controls();
+                int n = int(list.size());
+                if (!n) break;
+                bool back = event.xkey.state & ShiftMask;
+                m_tab = m_tab < 0 ? (back ? n - 1 : 0) : (m_tab + n + (back ? -1 : 1)) % n;
+                SetFocus(list[m_tab]);
+                m_dirty = true;
+                break;
             }
-
+            if (k == XK_Page_Down || k == XK_Page_Up)
+            {
+                Point p{m_width / 2, m_height / 2};
+                if (auto scroll = HitTestForScroll(m_root.get(), p))
+                {
+                    scroll->OnScroll(p, (k == XK_Page_Up ? 1 : -1) * std::max(1, (m_height - 90) / 48));
+                    m_tab = -1;
+                    m_dirty = true;
+                }
+                break;
+            }
+            if (m_focusedWidget)
+            {
+                Edit(key, event.xkey);
+                break;
+            }
+            if (m_tab < 0) break;
+            auto list = Controls();
+            if (m_tab >= int(list.size()))
+            {
+                m_tab = -1;
+                break;
+            }
+            auto w = list[m_tab];
+            if (auto slider = dynamic_cast<Slider*>(w))
+            {
+                if (k != XK_Left && k != XK_Right) break;
+                slider->value = std::clamp(slider->value + (k == XK_Left ? -.05f : .05f), 0.f, slider->maxValue);
+                if (slider->onChange) slider->onChange(slider->value);
+                if (slider->onCommit) slider->onCommit(slider->value);
+            }
+            else if (k == XK_space || k == XK_Return || k == XK_KP_Enter)
+            {
+                auto b = w->bounds;
+                Point p{b.x + b.width / 2, b.y + b.height / 2};
+                w->OnPress(p);
+                w->OnRelease(p);
+            }
             m_dirty = true;
             break;
         }
@@ -467,6 +631,25 @@ void UiWindow::HandleEvent(XEvent& event)
         case MotionNotify:
         {
             Point p{ event.xmotion.x, event.xmotion.y };
+            bool any = false;
+            auto hover = HitTest(m_root.get(), p, any);
+            if (hover != HitTest(m_root.get(), m_pointer, any))
+            {
+                m_dirty = true;
+                HideTip();
+                if (!m_borrowed && !m_pressedWidget && hover && !hover->tooltip.empty())
+                    m_tipTimer = SetInterval(450,
+                                             [this, tip = hover->tooltip]
+                                             {
+                                                 CancelInterval(m_tipTimer);
+                                                 m_tipTimer = 0;
+                                                 m_tip = tip;
+                                                 m_dirty = true;
+                                             });
+            }
+            m_pointer = p;
+            if (auto field = dynamic_cast<TextField*>(m_pressedWidget))
+                field->editor.PointAt(field->text, m_font, p.x - field->TextStart(), true);
             if (m_pressedWidget)
             {
                 m_pressedWidget->OnMotion(p, true);
@@ -496,12 +679,69 @@ void UiWindow::Redraw()
     {
         m_root->bounds = { 0, 0, m_width, m_height };
         m_root->Draw(*this);
+        if (m_tab >= 0)
+        {
+            auto list = Controls();
+            if (m_tab < int(list.size()))
+                DrawBorder(list[m_tab]->bounds, m_theme.accent, 2);
+            else
+                m_tab = -1;
+        }
     }
 
+    if (!m_tip.empty())
+    {
+        int width = std::min(m_width, TextWidth(m_tip) + 20);
+        Rect box{std::clamp(m_pointer.x, 0, m_width - width),
+                 std::max(0, std::min(m_height - 30, m_pointer.y + 22)), width, 28};
+        FillRect(box, m_theme.surfaceActive);
+        DrawBorder(box, m_theme.border);
+        DrawTextClipped(box, m_tip, m_theme.foreground, Label::Align::Center);
+    }
     XCopyArea(m_display, m_backing, m_window, m_gc, 0, 0, m_width, m_height, 0, 0);
     XFlush(m_display);
 
     m_dirty = false;
+}
+
+// A transient dialog shares the parent's X connection. Leave the parent's
+// expose/configure events queued and keep serving clipboard requests.
+void UiWindow::RunModal(::Window parent, EditClipboard& clipboard)
+{
+    struct Windows
+    {
+        ::Window dialog, parent;
+    } windows{m_window, parent};
+    m_running = true;
+    while (m_running)
+    {
+        if (m_dirty) Redraw();
+        XEvent event;
+        XIfEvent(
+            m_display, &event,
+            [](Display*, XEvent* e, XPointer data) -> Bool
+            {
+                auto& ids = *reinterpret_cast<Windows*>(data);
+                return e->xany.window == ids.dialog ||
+                       (e->xany.window == ids.parent &&
+                        (e->type == ButtonPress || e->type == KeyPress || e->type == SelectionRequest ||
+                         e->type == SelectionClear || e->type == ClientMessage));
+            },
+            reinterpret_cast<XPointer>(&windows));
+        if (event.xany.window == parent)
+        {
+            if (event.type == ClientMessage)
+            {
+                XPutBackEvent(m_display, &event);
+                break;
+            }
+            std::string ignored;
+            clipboard.Handle(event, parent, ignored);
+            continue;
+        }
+        HandleEvent(event);
+        if (m_extraEventHandler) m_extraEventHandler(event);
+    }
 }
 
 void UiWindow::Run()
@@ -582,7 +822,9 @@ void UiWindow::Run()
             haveDeadline = true;
         }
 
-        poll(pfds.data(), pfds.size(), haveDeadline ? timeoutMs : -1);
+        // Drawing icons and text may have queued X input during a synchronous
+        // server round trip. Poll other sources too, without sleeping past it.
+        poll(pfds.data(), pfds.size(), XPending(m_display) ? 0 : (haveDeadline ? timeoutMs : -1));
 
         drainXEvents();
 
