@@ -64,6 +64,5 @@ private:
     int m_offset = 0, m_contentHeight = 0;
     int m_hovered = -1, m_pressed = -1;
     bool m_keyboardGrab = false;
-    Time m_opened = CurrentTime;
 };
 }

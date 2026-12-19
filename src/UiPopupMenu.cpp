@@ -3,6 +3,9 @@
 
 #include <X11/Xatom.h>
 #include <X11/keysym.h>
+#ifdef KOHIKO_HAVE_XRANDR
+#include <X11/extensions/Xrandr.h>
+#endif
 #include <algorithm>
 
 namespace Kohiko
@@ -11,6 +14,38 @@ namespace
 {
 constexpr int kTop = 43;
 constexpr int kInset = 8;
+
+Rect PopupScreen(Display* display, int screen, const Rect& anchor)
+{
+#ifdef KOHIKO_HAVE_XRANDR
+    int eventBase = 0, errorBase = 0, major = 0, minor = 0;
+    if (XRRQueryExtension(display, &eventBase, &errorBase) &&
+        XRRQueryVersion(display, &major, &minor) && (major > 1 || (major == 1 && minor >= 5)))
+    {
+        int count = 0;
+        if (auto* monitors = XRRGetMonitors(display, RootWindow(display, screen), True, &count))
+        {
+            Rect output{};
+            for (int i = 0; i < count; ++i)
+            {
+                const auto& mon = monitors[i];
+                Rect candidate{mon.x, mon.y, mon.width, mon.height};
+                Point center{anchor.x + anchor.width / 2, anchor.y + anchor.height / 2};
+                if (candidate.Contains(center))
+                {
+                    output = candidate;
+                    break;
+                }
+            }
+            XRRFreeMonitors(monitors);
+            if (output.width > 0 && output.height > 0) return output;
+        }
+    }
+#else
+    (void)anchor;
+#endif
+    return {0, 0, DisplayWidth(display, screen), DisplayHeight(display, screen)};
+}
 }
 
 PopupMenu::~PopupMenu() { Close(); }
@@ -87,15 +122,15 @@ bool PopupMenu::Show(Display* d, int screen, ::Window anchor, const Config& conf
     m_font.Load(d, screen, NativeFont(config, 13));
     m_title.Load(d, screen, NativeFont(config, 15, "semibold"));
     for (const auto& item : m_items) m_contentHeight += Height(item);
-    const int screenWidth = DisplayWidth(d, screen), screenHeight = DisplayHeight(d, screen);
-    if (screenWidth < 160 || screenHeight < 100) return false;
-    const int width = std::min(332, screenWidth - 12);
-    const int height = std::min(kTop + m_contentHeight + kInset, std::min(530, screenHeight - 12));
+    const auto output = PopupScreen(d, screen, m_anchor);
+    if (output.width < 160 || output.height < 100) return false;
+    const int width = std::min(332, output.width - 12);
+    const int height = std::min(kTop + m_contentHeight + kInset, std::min(530, output.height - 12));
     const int below = m_anchor.Bottom() + 6;
     const int above = m_anchor.y - height - 6;
-    const int x = std::clamp(m_anchor.Right() - width, 6, screenWidth - width - 6);
-    const int y = std::clamp(below + height <= screenHeight - 6 || above < 6 ? below : above,
-                             6, screenHeight - height - 6);
+    const int x = std::clamp(m_anchor.Right() - width, output.x + 6, output.Right() - width - 6);
+    const int y = std::clamp(below + height <= output.Bottom() - 6 || above < output.y + 6 ? below : above,
+                             output.y + 6, output.Bottom() - height - 6);
     m_bounds = {x, y, width, height};
 
     XSetWindowAttributes attrs{};
@@ -317,13 +352,9 @@ bool PopupMenu::Handle(XEvent& e)
             break;
         }
         case ButtonPress:
-            if (m_opened == CurrentTime) m_opened = e.xbutton.time;
             if (!Rect{0, 0, m_bounds.width, m_bounds.height}.Contains({e.xbutton.x, e.xbutton.y}))
             {
-                if (e.xbutton.button != Button3 ||
-                    !m_anchor.Contains({e.xbutton.x_root, e.xbutton.y_root}) ||
-                    e.xbutton.time - m_opened > 350)
-                    Close();
+                Close();
                 break;
             }
             if (e.xbutton.button == Button4 || e.xbutton.button == Button5)
