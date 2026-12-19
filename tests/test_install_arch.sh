@@ -30,7 +30,7 @@ case $tool in
                 if [[ $CASE == optional_error ]]; then exit 1; fi
                 if [[ $CASE == optional ]]; then echo bluez-tools; exit 127; fi ;;
             '-T '*)
-                for pkg in glib2 shared-mime-info xdg-utils gcc make pkgconf libx11 pam xorg-server xorg-server-common xf86-input-libinput libinput; do
+                for pkg in glib2 sqlite shared-mime-info xdg-utils gcc make pkgconf libx11 pam xorg-server xorg-server-common xf86-input-libinput libinput; do
                     [[ " $* " == *" $pkg "* ]] || exit 2
                 done
                 case $CASE in
@@ -53,7 +53,7 @@ case $tool in
                 echo "TRANSACTION xorg-server $SERVER -> 26.1.0-1" >> "$LOG"; exit 90 ;;
             *) echo "FORBIDDEN pacman $*" >> "$LOG"; exit 91 ;;
         esac ;;
-    pkg-config) [[ $* == *gio-unix-2.0* && $CASE != modules ]] ;;
+    pkg-config) [[ $* == *gio-unix-2.0* && $* == *sqlite3* && $CASE != modules ]] ;;
     make) [[ $CASE != build ]] ;;
     sudo)
         if [[ $CASE == uninstall && $* == 'make uninstall' ]]; then exit 0; fi

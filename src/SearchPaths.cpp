@@ -43,15 +43,18 @@ Mounts::Mounts()
 
 Mounts::Mounts(std::istream& input)
 {
-    static const std::set<std::string> local{"ext2","ext3","ext4","xfs","btrfs","vfat","exfat",
-        "ntfs","ntfs3","fuseblk","f2fs","zfs","bcachefs","udf","iso9660"};
+    static const std::set<std::string> local{"ext2", "ext3",  "ext4",     "xfs",   "btrfs",
+                                             "vfat", "exfat", "ntfs",     "ntfs3", "fuseblk",
+                                             "f2fs", "zfs",   "bcachefs", "udf",   "iso9660"};
     std::string line;
     while (std::getline(input, line))
     {
         std::istringstream row(line);
         std::string token, root, path, type, source;
         if (!(row >> token >> token >> token >> root >> path)) continue;
-        while (row >> token && token != "-") {}
+        while (row >> token && token != "-")
+        {
+        }
         if (!(row >> type >> source)) continue;
         path = Decode(path);
         all.insert(path);
@@ -82,8 +85,8 @@ bool Mounts::Local(const std::string& path) const
 SearchPaths SearchPaths::From(const Config& config)
 {
     return {config.GetBool("launcher.file_search", true), config.GetBool("launcher.default_exclusions", true),
-        config.GetString("launcher.search_directories"), config.GetString("launcher.excluded_directories"),
-        config.GetString("launcher.disabled_volumes")};
+            config.GetString("launcher.search_directories"), config.GetString("launcher.excluded_directories"),
+            config.GetString("launcher.disabled_volumes")};
 }
 
 fs::path SearchPaths::Cache()
@@ -94,10 +97,11 @@ fs::path SearchPaths::Cache()
 bool SearchPaths::Allowed(const fs::path& input)
 {
     auto path = Normalize(input);
-    if (!input.is_absolute() || path == "/" || path == "/home" || path == "/mnt" ||
-        path == "/media" || path == "/run/media" || path == "/tmp") return false;
-    for (auto base : {"/usr","/etc","/var","/proc","/sys","/dev","/boot","/root","/opt","/bin","/lib",
-                      "/lib64","/sbin","/srv","/snap","/lost+found"})
+    if (!input.is_absolute() || path == "/" || path == "/home" || path == "/mnt" || path == "/media" ||
+        path == "/run/media" || path == "/tmp")
+        return false;
+    for (auto base : {"/usr", "/etc", "/var", "/proc", "/sys", "/dev", "/boot", "/root", "/opt", "/bin", "/lib",
+                      "/lib64", "/sbin", "/srv", "/snap", "/lost+found"})
         if (Under(path, base)) return false;
     if (Under(path, "/run") && !path.starts_with("/run/media/")) return false;
     return !Under(path, "/home") || Under(path, Normalize(Xdg::Home()));
@@ -107,11 +111,15 @@ std::vector<std::string> SearchPaths::Volumes()
 {
     std::vector<std::string> result{Normalize(Xdg::Home())};
     // Disposable profiles must never discover the login user's storage.
-    auto user = getpwuid(getuid());
-    if (!user || result.front() != user->pw_dir || getenv("KOHIKO_NO_AUTO_VOLUMES")) return result;
+    if (getenv("KOHIKO_NO_AUTO_VOLUMES")) return result;
+    passwd entry{}, *user = nullptr;
+    char buffer[16384];
+    if (getpwuid_r(getuid(), &entry, buffer, sizeof(buffer), &user) || !user || result.front() != user->pw_dir)
+        return result;
     for (auto& path : Mounts().personal)
     {
-        if (path.starts_with("/run/media/") && !path.starts_with("/run/media/" + std::string(user->pw_name) + "/")) continue;
+        if (path.starts_with("/run/media/") && !path.starts_with("/run/media/" + std::string(user->pw_name) + "/"))
+            continue;
         if (Allowed(path) && access(path.c_str(), R_OK | X_OK) == 0) result.push_back(path);
     }
     return result;
@@ -120,7 +128,8 @@ std::vector<std::string> SearchPaths::Volumes()
 std::vector<std::string> SearchPaths::Roots() const
 {
     auto candidates = Volumes();
-    for (auto& path : Utils::Split(extra, ';')) candidates.push_back(Normalize(Utils::Trim(path)));
+    for (auto& path : Utils::Split(extra, ';'))
+        candidates.push_back(Normalize(Utils::Trim(path)));
     Mounts mounts;
     std::vector<std::string> roots;
     for (auto& path : candidates)
@@ -139,20 +148,48 @@ bool SearchPaths::Skip(const fs::path& path) const
         for (auto& part : Utils::Split(*list, ';'))
             if (!part.empty() && Under(path, Normalize(Utils::Trim(part)))) return true;
     if (!defaults) return false;
-    static const std::set<std::string> noise{".git",".svn",".hg","node_modules","__pycache__",
-        ".venv","venv",".tox",".pytest_cache",".mypy_cache",".gradle",".cargo-cache",".npm",".cache",
-        ".Trash","Trash",".thumbnails",".ccache","CMakeFiles","build","target","dist","lost+found",
-        ".pnpm-store",".yarn",".flatpak-builder",".wine",".steam",".rustup",".vscode-server",
-        ".snapshots","$RECYCLE.BIN","System Volume Information"};
+    static const std::set<std::string> noise{".git",
+                                             ".svn",
+                                             ".hg",
+                                             "node_modules",
+                                             "__pycache__",
+                                             ".venv",
+                                             "venv",
+                                             ".tox",
+                                             ".pytest_cache",
+                                             ".mypy_cache",
+                                             ".gradle",
+                                             ".cargo-cache",
+                                             ".npm",
+                                             ".cache",
+                                             ".Trash",
+                                             "Trash",
+                                             ".thumbnails",
+                                             ".ccache",
+                                             "CMakeFiles",
+                                             "build",
+                                             "target",
+                                             "dist",
+                                             "lost+found",
+                                             ".pnpm-store",
+                                             ".yarn",
+                                             ".flatpak-builder",
+                                             ".wine",
+                                             ".steam",
+                                             ".rustup",
+                                             ".vscode-server",
+                                             ".snapshots",
+                                             "$RECYCLE.BIN",
+                                             "System Volume Information"};
     auto name = path.filename().string();
     auto value = path.string();
     if (noise.contains(name) || name.starts_with(".Trash-") || name.starts_with("cmake-build-") ||
-        name.starts_with(".~lock.") || name.ends_with("~") || name.ends_with(".tmp") ||
-        name.ends_with(".part") || name.ends_with(".crdownload") || name.ends_with(".pyc") ||
-        name.ends_with(".o") || name.ends_with(".swp")) return true;
-    for (auto tail : {"/.local/share/flatpak", "/.local/share/Trash", "/.local/share/Steam",
-                      "/.cargo/registry","/.local/share/containers","/.config/Code/Cache","/.var/app",
-                      "/.local/share/pnpm/store","/.local/share/baloo","/.local/share/akonadi"})
+        name.starts_with(".~lock.") || name.ends_with("~") || name.ends_with(".tmp") || name.ends_with(".part") ||
+        name.ends_with(".crdownload") || name.ends_with(".pyc") || name.ends_with(".o") || name.ends_with(".swp"))
+        return true;
+    for (auto tail : {"/.local/share/flatpak", "/.local/share/Trash", "/.local/share/Steam", "/.cargo/registry",
+                      "/.local/share/containers", "/.config/Code/Cache", "/.var/app", "/.local/share/pnpm/store",
+                      "/.local/share/baloo", "/.local/share/akonadi"})
         if (value.ends_with(tail)) return true;
     return false;
 }
