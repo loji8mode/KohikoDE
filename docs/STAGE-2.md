@@ -6,7 +6,7 @@
 
 This release fixes the reproduced stacking and activation failures, adds reversible maximization and remembers manual floating sizes in both modes. Adaptive can learn each placement decision separately. There is one WM, one event loop and one layout engine. Stage 3 has not started.
 
-The requested project path was absent at the start of this work. An independent clone of the existing Unified checkout at `~/KohikoDE-Unified` restored its Git history through 0.23.1 (`5b826b6`) at `/home/nelyvant/Documents/Codex/new/KohikoDE-Unified`. The original checkout, production installation, user profile, system packages and historical archives were left in place.
+The requested project path was absent at the start of this work. An independent clone of the existing Unified checkout at `~/KohikoDE-Unified` restored its Git history through 0.23.1 (`5b826b6`) in the requested project directory. The original checkout, production installation, user profile, system packages and historical archives were left in place.
 
 ## Evidence and causes
 
