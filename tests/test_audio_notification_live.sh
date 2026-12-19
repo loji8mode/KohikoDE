@@ -162,7 +162,8 @@ sleep 1
 pipewire-pulse > "$WORKDIR/pipewire-pulse.log" 2>&1 &
 PWP_PID=$!
 sleep 1
-wireplumber > "$WORKDIR/wireplumber.log" 2>&1 &
+# Policy only. Never enumerate physical ALSA, Bluetooth or video devices.
+wireplumber -p policy > "$WORKDIR/wireplumber.log" 2>&1 &
 WP_PID=$!
 
 waited=0
