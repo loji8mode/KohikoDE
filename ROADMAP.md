@@ -22,11 +22,11 @@ Implemented shared XDG and Flatpak discovery, cache invalidation, MIME and URI d
 
 ## Stage 4 · Launcher design and rendering
 
-Implemented in 0.23.4. The launcher shares the Stage 3 inventory, uses Unicode search, loads visible icons asynchronously, and buffers X11 drawing. See the [launcher report](docs/STAGE-4.md). Physical GPU, scaling, monitor and real-profile checks remain open.
+Implemented in 0.23.4. The launcher shares the Stage 3 inventory, uses Unicode search, loads visible icons asynchronously, and buffers X11 drawing. See the [launcher report](docs/STAGE-4.md). The user reported nine of ten physical checks passed. Slow file search and the large default size led to the Stage 5 follow-up.
 
-## Stage 5 · Application integration follow-up
+## Stage 5 · Native applications and personal search
 
-Review real third-party applications, native editing, keyboard focus traversal, clipboard operations and reusable UI controls. Check cross-source autostart identities and intentional multiple instances. Keep device workers and event handling responsive.
+Implemented in 0.23.5. Compact dimensions, a persistent filename index, an immediate applications-only switch, shared editing, native color and Open With dialogs and device UI changes are covered in the [Stage 5 report](docs/STAGE-5.md). Real desktop, hardware and third-party portal verification remain separate. Further work includes richer accessibility support and broader device coverage.
 
 ## Stage 6 · Panel and power
 

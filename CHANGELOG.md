@@ -1,5 +1,17 @@
 # KohikoDE Unified changelog
 
+## Version 0.23.5
+
+Release date: 2026-12-19
+
+- Restore the compact launcher and keep explicit dimensions. Separate application ranking from cancellable local filename queries.
+- Index personal storage asynchronously with SQLite, inotify and mount notifications. Configure locations, exclusions and rebuilding in Settings.
+- Add an immediate **Search files and folders** switch in **Launcher & Search**. Applications-only mode stops file work and preserves the index for resume.
+- Share Unicode editing, clipboard handling, keyboard navigation and colors. Add the native HEX, RGB and HSV picker.
+- Add a native Open With dialog for explicit requests, with Just Once and Always.
+- Update audio sliders in place, show playback streams, defer device snapshots and confirm Bluetooth pairing and removal.
+- Validate SQLite in the existing read-only installer preflight.
+
 ## Version 0.23.4
 
 Release date: 2026-12-19

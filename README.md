@@ -1,12 +1,12 @@
 # KohikoDE Unified
 
-**Current version: 0.23.4**
+**Current version: 0.23.5**
 
 KohikoDE is an X11 desktop for Arch Linux with a single BSP window manager and two placement modes. It includes a panel, XEmbed tray, launcher, notepad, lock screen, clipboard keeper and native Settings, Audio, Network and Bluetooth apps.
 
 ## Choose a mode
 
-Open **Kohiko Settings → General → Window management mode**, click the value to cycle between **Rules** and **Adaptive**, then click **Save**. Run `kohikoctl mode` to read the active mode. A mode change takes effect on the running WM. Open windows stay where they are.
+Open **Kohiko Settings → General → Window management mode**, select **Rules** or **Adaptive**, then click **Save**. Run `kohikoctl mode` to read the active mode. A mode change takes effect on the running WM. Open windows stay where they are.
 
 | Mode | What happens when a window opens |
 | --- | --- |
@@ -60,15 +60,23 @@ The recent model counts the last choice per live window per field. Predictions n
 
 ## Launcher
 
-Press **Super+D** and type a name, translated name, keyword, generic name, desktop ID or executable. An exact name outranks a prefix even for a frequently launched alternative. Up and Down select a row. Page Up and Page Down move by the number of visible rows. The mouse wheel scrolls and a click selects. Enter accepts the visible selection. Escape closes the launcher. Ctrl+U clears the query. The web prefixes, command fallback and containing-folder shortcuts are still available.
+Press **Super+D** and type a name, translated name, keyword, generic name, desktop ID or executable. An exact name outranks a prefix even for a frequently launched alternative. Up and Down select a row. Page Up and Page Down move by the number of visible rows. The mouse wheel scrolls and a click selects. Enter accepts the visible selection. Escape closes the launcher. Ctrl+U clears the query. The full search mode also offers web prefixes, command fallback and containing-folder shortcuts.
 
-Application changes update the open view. Use **Super+Shift+D** or `kohikoctl reloadlauncher` to request a fresh home-file scan and reset launcher icon caches. The launcher follows `general.font` for row and icon sizing and reads the GTK 3 icon theme from the XDG configuration directory. A four-square placeholder remains when no usable image exists. See the [Stage 4 report](docs/STAGE-4.md) for measurements and the physical checklist.
+Application changes update the open view. Use **Super+Shift+D** or `kohikoctl reloadlauncher` to request a rebuild of the local filename index and reset launcher icon caches. The launcher follows `general.font` for row and icon sizing and reads the GTK 3 icon theme from the XDG configuration directory. A four-square placeholder remains when no usable image exists. See the [Stage 4 report](docs/STAGE-4.md) for measurements and the physical checklist.
+
+### Search files and folders
+
+Open **Kohiko Settings → Launcher & Search**. **Search files and folders** is on by default. Switching it off immediately saves just that preference, changes the prompt to **Search apps**, removes other results and pauses indexing. Installed apps and live desktop-entry updates keep working. Switching it back on restores **Search apps, files and folders** and reconciles changes against the saved index. If you edit `launcher.file_search` by hand, run `kohikoctl reloadsearch`.
+
+Select local volumes or edit the semicolon-separated absolute paths under **Search directories**, **Excluded directories** and **Disabled volumes**, then **Save**. **Reset** followed by **Save** restores defaults on this page, including dimensions and web preferences. Home and eligible local storage under `/mnt`, `/media` and `/run/media` are discovered automatically. Set `launcher.file_search=false` in the profile before first launch for application-only search from startup.
+
+The private filename cache lives under `$XDG_CACHE_HOME/kohiko/files-v1` (normally `~/.cache/kohiko/files-v1`). It includes paths and no document contents. Use **Rebuild** when enabled to recreate the entries for saved locations. Keep this directory out of shared backups. Zero width and height select compact automatic dimensions. See the [Stage 5 report](docs/STAGE-5.md) for limits, exclusions, screenshots, performance and verification.
 
 ## Default Applications and Open With
 
 Open **Kohiko Settings → Default Applications**. Expand a row to see compatible applications and their desktop IDs. Choose one and click **Save** on this page. **Reload** discards pending handler choices and reads the current associations. A missing handler leaves the row unavailable. Browser schemes, HTML documents and individual media formats are independent. For Zen Browser choose its installed entry for both web schemes. The installer makes no browser selection.
 
-`kohiko-open` accepts files, directories and URIs. Open With results are tab-separated desktop ID, localized name and resolved icon path. Use the desktop ID exactly as listed, including `.desktop`. These examples use a placeholder ID.
+`kohiko-open` accepts files, directories and URIs. Use `kohiko-open --ask -- "./Annual report.pdf"` to choose a compatible app. **Just Once** opens the target with the selected app. **Always** also remembers the choice for that MIME type. **Escape** cancels. External portal choosers remain under their provider’s control. Command-line list results are tab-separated desktop ID, localized name and resolved icon path. Use the desktop ID exactly as listed, including `.desktop`. These examples use a placeholder ID.
 
 ```sh
 kohiko-open --default x-scheme-handler/https
@@ -94,7 +102,7 @@ New profiles use `launcher.file_manager=default` for the containing folder of a 
 
 ## Build and stage on Arch
 
-Use a C++20 compiler, Make and pkgconf. The core needs libx11, libxft, fontconfig, imlib2, PAM, GLib with gio-unix-2.0, librsvg with GdkPixbuf and Cairo with cairo-xlib. Use shared-mime-info and xdg-utils for desktop integration. Install libxrandr and libxss for output management and idle detection. D-Bus and libpipewire also enable all six device app and tray targets. The clipboard keeper uses libXfixes when available. Use a working X11 installation, fonts, NetworkManager, BlueZ and PipeWire with a session manager for hardware integration.
+Use a C++20 compiler, Make and pkgconf. The core needs libx11, libxft, fontconfig, imlib2, PAM, SQLite with FTS5 trigrams, GLib with gio-unix-2.0, librsvg with GdkPixbuf and Cairo with cairo-xlib. Use shared-mime-info and xdg-utils for desktop integration. Install libxrandr and libxss for output management and idle detection. D-Bus and libpipewire also enable all six device app and tray targets. The clipboard keeper uses libXfixes when available. Use a working X11 installation, fonts, NetworkManager, BlueZ and PipeWire with a session manager for hardware integration.
 
 ```sh
 make -j3 all
@@ -118,7 +126,7 @@ The helper checks for a full desktop build and a standard Arch Xorg/libinput ses
 
 ```text
 gcc make pkgconf libx11 imlib2 libxft fontconfig pam libxrandr libxss
-dbus glib2 shared-mime-info xdg-utils libpipewire pipewire librsvg ttf-dejavu
+dbus glib2 sqlite shared-mime-info xdg-utils libpipewire pipewire librsvg ttf-dejavu
 xorg-server xorg-server-common xf86-input-libinput libinput
 ```
 

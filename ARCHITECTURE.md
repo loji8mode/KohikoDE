@@ -64,13 +64,23 @@ The version 5 atomic snapshot in `$XDG_CACHE_HOME/kohiko/app_index.cache` holds 
 
 Settings and the CLI share the same compatibility and default editor. The editor rereads user configuration, changes only selected keys, preserves fallback IDs and writes private temporary files before atomic replacement. Existing desktop-specific user keys keep precedence. Edits are atomic per file. A selection affecting multiple preference files is not a cross-file transaction.
 
-## Launcher · 0.23.4
+## Launcher · 0.23.5
 
-The application worker publishes a searchable AppIndex snapshot before walking the home directory. It prepares normalized names and popularity once per snapshot. The foreground thread sorts copied matches, resolves selection by identity on refresh and uses the same visible range for rendering, browsing and scrolling. Enter still freezes a LaunchRequest. The UI owns X11 input, the backing pixmap, Xft draw context and the final Cairo Xlib composite.
+The application worker publishes a searchable AppIndex snapshot independently of the personal filename database. It prepares normalized names and popularity once per snapshot. The foreground thread sorts copied matches, resolves selection by identity on refresh and uses the same visible range for rendering, browsing and scrolling. Enter still freezes a LaunchRequest. The UI owns X11 input, the backing pixmap, Xft draw context and the final Cairo Xlib composite.
 
-The first visible batch starts a sleeping icon worker in the WM process. Its eventfd mailbox holds the latest viewport. A generation number prevents publishing a stale batch after new input. The worker resolves icon names for physical pixel sizes, loads images, and monitors the relevant directories using inotify. A source or theme event clears its resolution snapshot and raster cache. It repeats the current request. A shared completion eventfd also carries index changes into the main select loop. Shutdown stops the file walk, joins the workers and closes their descriptors.
+The first visible batch starts a sleeping icon worker in the WM process. Its eventfd mailbox holds the latest viewport. A generation number prevents publishing a stale batch after new input. The worker resolves icon names for physical pixel sizes, loads images, and monitors the relevant directories using inotify. A source or theme event clears its resolution snapshot and raster cache. It repeats the current request. A shared completion eventfd also carries index changes into the main select loop. Shutdown cancels the file index, joins the workers and closes their descriptors.
 
 The 128-entry raster LRU holds Cairo image surfaces keyed by path and size. A generation can additionally hold the current and pending visible batches. Negative lookups are cached. The resolver bounds its name cache at 1,024 keys. The renderer reuses its pixmap until resize and copies existing pixels on Expose. Caret blink changes a two-pixel strip. See [Stage 4](docs/STAGE-4.md) for limits, cache lifetime and measurements.
+
+### Personal storage
+
+SearchPaths validates local roots against mountinfo. FileIndex uses a low-priority SQLite writer, an independent reader and eventfd notifications. Folder stamps let startup and resume reuse unchanged rows. Directory events reconcile affected parents. Mount events re-evaluate the root set and detach missing trees. Prefix and trigram queries return bounded candidates. The reader rechecks file type, access and exclusions before publication. Configuration and query generations invalidate stale work, including SQL progress callbacks. No file traversal runs inside launcher painting or application scoring.
+
+Settings saves the search switch separately and calls `kohikoctl reloadsearch`. The WM reloads only search preferences and recomputes the open view. The disabled state clears the file query, suppresses every non-application fallback and wakes the workers for cancellation. Closing the writer scope releases SQLite and directory and mount watches. The idle workers wait indefinitely until needed. Starting disabled skips worker creation. The database stays on disk. The [Stage 5 report](docs/STAGE-5.md) lists limits and test coverage.
+
+### Native controls
+
+UiWindow owns its top-level X resources and dispatches events, focus, timers and worker descriptors. A modal color picker borrows the parent display. UiTheme derives surfaces and accent contrast from the profile. TextEdit and EditClipboard supply UTF-8 selection, editing and X11 clipboard handling to both widget and custom renderers. OpenWithDialog loads compatible handlers and delegates opening to Applications through OperationWorker. Native device applications request snapshots over separate worker connections and marshal completion back to the display thread.
 
 ## Extension points and costs
 

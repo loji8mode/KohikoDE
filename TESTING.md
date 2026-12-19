@@ -1,4 +1,4 @@
-# Validation record · 0.23.4 · 2026-12-19
+# Validation record · 0.23.5 · 2026-12-19
 
 ## Reproduce
 
@@ -14,6 +14,7 @@ cmake --build build-cmake -j3
     export TMPDIR="$sandbox" DESTDIR="$sandbox/stage"
     trap 'rm -rf "$sandbox"' EXIT
     unset DISPLAY WAYLAND_DISPLAY XAUTHORITY KOHIKO_CONFIG_PATH KOHIKO_STATE_DIR XDG_SESSION_ID
+    export KOHIKO_NO_AUTO_VOLUMES=1 DBUS_SYSTEM_BUS_ADDRESS="unix:path=$sandbox/no-bus"
     export HOME="$sandbox/home" XDG_RUNTIME_DIR="$sandbox/run"
     export XDG_CONFIG_HOME="$HOME/.config" XDG_CONFIG_DIRS="$sandbox/empty"
     export XDG_CACHE_HOME="$HOME/.cache" XDG_DATA_HOME="$HOME/.local/share" XDG_STATE_HOME="$HOME/.local/state"
@@ -25,6 +26,29 @@ cmake --build build-cmake -j3
 ```
 
 The Make recipe starts individual Xvfb instances for live tests. CTest also uses an outer Xvfb for standalone X clients. For a focused run after Make has built the helpers, use `sh tests/test_mode_switch_live.sh`, `sh tests/test_adaptive_live.sh`, `sh tests/test_window_rules_live.sh`, `sh tests/test_native_startup_live.sh` or `make clipboard-test` in the same isolated environment. Inspect logs for skips even on success. Never point a live test at an existing graphical login.
+
+## Stage 5 · 0.23.5
+
+All 54 CTest cases passed. The full Make sequence passed after resuming at native startup following a terminated runner. The eight focused CTest reruns and targeted Clang ASan and UBSan probes passed. The installer passed 25 mock cases. The named monitor subcase remains unverified on Xvfb.
+
+Use the same private environment. Add xclip for live clipboard interaction. Test both launch modes and keep workloads serial. Choose an empty test directory on each intended device as the storage parent. Only generated children of that directory serve as HOME. A separate temporary directory holds the database. Use a local SSD for TMPDIR. The final device argument names the whole block device for sector samples. Check the mapping first and omit the argument if unavailable.
+
+```sh
+./build/test_textedit
+./build/test_fileindex
+bash tests/test_install_arch.sh
+sh tests/test_applications.sh
+sh tests/test_native_startup_live.sh
+sh tests/test_launcher_frames.sh
+sh tests/benchmark_launcher.sh ./kohiko 5
+KOHIKO_BENCH_FILE_SEARCH=0 sh tests/benchmark_launcher.sh ./kohiko 5
+export KOHIKO_TEST_XVFB=1
+mkdir -p "$sandbox/shots"
+xvfb-run -a -s '-screen 0 1920x1080x24' python3 tests/benchmark_native.py . "$sandbox/shots" 5
+xvfb-run -a -s '-screen 0 1920x1080x24' python3 tests/benchmark_files.py "$old_wm" ./kohiko "$fixture_parent" 20000 "$device"
+```
+
+Use a separate 0.23.4 build for `old_wm`. The frame tests inspect X pixels, XTEST, IPC, cache identity and live discovery. FileIndex checks actual Linux watch removal through its own fdinfo. The native startup test connects Settings to the matching local kohikoctl. See [Stage 5](docs/STAGE-5.md) for measured results, sanitizer scope, safety and remaining physical checks.
 
 ## Stage 4 · 0.23.4
 
