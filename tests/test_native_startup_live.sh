@@ -28,11 +28,37 @@ i=0
 until "$BIN/kohikoctl" mode >/dev/null 2>&1; do
     i=$((i+1)); [ "$i" -lt 80 ] || { cat "$tmp/wm"; exit 1; }; sleep 0.1
 done
+export PATH="$BIN:$PATH"
 for name in settings network bluetooth audio; do
     "$BIN/kohiko-$name" >"$tmp/log" 2>&1 & app=$!
     id=$(timeout 8 xdotool search --sync --onlyvisible --class "^kohiko-$name$" | head -1)
     [ -n "$id" ] || { echo "FAIL: $name did not map"; cat "$tmp/log"; "$BIN/kohikoctl" clients; exit 1; }
     "$BIN/kohikoctl" activewindow | grep -q "\"id\":$id," || exit 1
+    if [ "$name" = settings ]; then
+        xdotool mousemove --window "$id" 55 132 click 1
+        for state in false true; do
+            xdotool mousemove --window "$id" 300 75 click 1
+            i=0
+            until "$BIN/kohikoctl" launcher | grep -q "\"file_search\":$state"; do
+                i=$((i+1)); [ "$i" -lt 50 ] || { cat "$tmp/log"; exit 1; }; sleep 0.05
+            done
+            grep -q "^launcher.file_search=$state" "$HOME/.config/kohiko/kohiko.conf"
+        done
+        echo 'PASS: Settings applies file search switches to the running WM without Save'
+    fi
+    if [ "$name" = network ] && command -v xclip >/dev/null; then
+        width=$(xdotool getwindowgeometry --shell "$id" | sed -n 's/^WIDTH=//p')
+        left=24
+        if [ "$width" -gt 1008 ]; then left=$(( (width-960)/2 )); fi
+        xdotool mousemove --window "$id" "$((left+84))" 96 click 1 type --delay 12 'wifi search'
+        xdotool key Home ctrl+Right ctrl+shift+End ctrl+c
+        test "$(timeout 3 xclip -selection clipboard -target UTF8_STRING -o)" = search
+        xdotool mousemove --window "$id" "$((left+40))" 96 mousedown 1 mousemove --window "$id" "$((left+320))" 96 mouseup 1 key ctrl+c
+        test "$(timeout 3 xclip -selection clipboard -target UTF8_STRING -o)" = 'wifi search'
+        xdotool key ctrl+x ctrl+z ctrl+a ctrl+c
+        test "$(timeout 3 xclip -selection clipboard -target UTF8_STRING -o)" = 'wifi search'
+        echo 'PASS: network keyboard, drag selection, clipboard and undo after filtering'
+    fi
     "$BIN/kohikoctl" dispatch close
     i=0
     while kill -0 "$app" 2>/dev/null; do

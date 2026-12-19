@@ -175,32 +175,32 @@ const std::vector<ConfigOption>& ConfigSchema::All()
         // ==================================================================
         // Launcher
         // ==================================================================
-        {"Launcher", "", "launcher.width", ConfigValueType::Int, "0",
-            "Width in pixels. Zero uses the compact monitor size.", {}},
-        {"Launcher", "", "launcher.height", ConfigValueType::Int, "0",
-            "Height in pixels. Zero uses the compact default.", {}},
-        {"Search", "", "launcher.file_search", ConfigValueType::Boolean, "true",
-            "Search local filenames in the background.", {}},
-        {"Search", "", "launcher.default_exclusions", ConfigValueType::Boolean, "true",
+        {"Launcher & Search", "", "launcher.file_search", ConfigValueType::Boolean, "true",
+            "Applies immediately. Turn off to search installed apps only and pause indexing.", {}},
+        {"Launcher & Search", "", "launcher.default_exclusions", ConfigValueType::Boolean, "true",
             "Skip caches, trash, build output and dependencies.", {}},
-        {"Search", "", "launcher.search_directories", ConfigValueType::String, "",
+        {"Launcher & Search", "", "launcher.search_directories", ConfigValueType::String, "",
             "Extra local folders. Separate absolute paths with semicolons.", {}},
-        {"Search", "", "launcher.excluded_directories", ConfigValueType::String, "",
+        {"Launcher & Search", "", "launcher.excluded_directories", ConfigValueType::String, "",
             "Skip these folders and descendants. Separate absolute paths with semicolons.", {}},
-        {"Search", "", "launcher.disabled_volumes", ConfigValueType::String, "",
+        {"Launcher & Search", "", "launcher.disabled_volumes", ConfigValueType::String, "",
             "Storage to leave out of searches. Separate absolute paths with semicolons.", {}},
+        {"Launcher & Search", "Dimensions", "launcher.width", ConfigValueType::Int, "0",
+            "Width in pixels. Zero uses the compact monitor size.", {}},
+        {"Launcher & Search", "Dimensions", "launcher.height", ConfigValueType::Int, "0",
+            "Height in pixels. Zero uses the compact default.", {}},
         {
-            "Launcher", "", "launcher.file_manager", ConfigValueType::String, "default",
+            "Launcher & Search", "", "launcher.file_manager", ConfigValueType::String, "default",
             "Use default for the directory handler, or specify a file manager command.",
             {}
         },
         {
-            "Launcher", "", "launcher.show_hidden", ConfigValueType::Boolean, "false",
+            "Launcher & Search", "", "launcher.show_hidden", ConfigValueType::Boolean, "false",
             "Include NoDisplay applications. Hidden desktop entries remain disabled.",
             {}
         },
         {
-            "Launcher", "", "launcher.strict_filtering", ConfigValueType::Boolean, "true",
+            "Launcher & Search", "", "launcher.strict_filtering", ConfigValueType::Boolean, "true",
             "On top of Hidden=/NoDisplay=, skips a handful of well-known "
             "non-app helper entries (MIME handlers, updater UIs, "
             "uninstallers, ...) that don't set either. Turn off if it ever "
@@ -208,29 +208,29 @@ const std::vector<ConfigOption>& ConfigSchema::All()
             {}
         },
         {
-            "Launcher", "Web search", "launcher.internet_search", ConfigValueType::Boolean, "true",
+            "Launcher & Search", "Web search", "launcher.internet_search", ConfigValueType::Boolean, "true",
             "Offer web-search suggestions from the launcher at all.",
             {}
         },
         {
-            "Launcher", "Web search", "launcher.search_when_no_results", ConfigValueType::Boolean, "true",
+            "Launcher & Search", "Web search", "launcher.search_when_no_results", ConfigValueType::Boolean, "true",
             "Only actually show a web-search suggestion once nothing local "
             "matches what's typed, rather than alongside every result.",
             {}
         },
         {
-            "Launcher", "Web search", "launcher.default_search_engine", ConfigValueType::Enum, "duckduckgo",
+            "Launcher & Search", "Web search", "launcher.default_search_engine", ConfigValueType::Enum, "duckduckgo",
             "Which engine an unprefixed web search uses.",
             {"google", "duckduckgo", "brave", "wikipedia", "archwiki", "github", "youtube", "custom"}
         },
         {
-            "Launcher", "Web search", "launcher.fallback_search_engine", ConfigValueType::Enum, "google",
+            "Launcher & Search", "Web search", "launcher.fallback_search_engine", ConfigValueType::Enum, "google",
             "Backup engine, used if the default one above is 'custom' but "
             "launcher.custom_search_url is empty.",
             {"google", "duckduckgo", "brave", "wikipedia", "archwiki", "github", "youtube", "custom"}
         },
         {
-            "Launcher", "Web search", "launcher.custom_search_url", ConfigValueType::String, "",
+            "Launcher & Search", "Web search", "launcher.custom_search_url", ConfigValueType::String, "",
             "Only used when default/fallback_search_engine=custom. \"{query}\" "
             "is replaced with the URL-encoded search text, or appended to the "
             "end if no \"{query}\" placeholder is present.",

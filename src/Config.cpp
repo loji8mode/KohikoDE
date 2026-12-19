@@ -54,7 +54,9 @@ bool Config::OnlyModeChanged(const Config& next) const
     auto withoutMode = [](const Config& config) {
         auto entries = config.m_entries;
         std::erase_if(entries, [](const auto& item) {
-            return item.first == ModeKey || item.first == LegacyModeKey;
+            // The live search switch is applied independently by reloadsearch.
+            // It must not turn the next mode switch into a full layout reload.
+            return item.first == ModeKey || item.first == LegacyModeKey || item.first == "launcher.file_search";
         });
         return entries;
     };
@@ -63,6 +65,8 @@ bool Config::OnlyModeChanged(const Config& next) const
 
 bool Config::ValidInteger(const std::string& key, int value)
 {
+    if (key == "launcher.width") return value == 0 || (value >= 240 && value <= 16384);
+    if (key == "launcher.height") return value == 0 || (value >= 120 && value <= 16384);
     if (key == "workspace.count") return value >= 1 && value <= 64;
     if (key == "general.bar_height") return value >= 1 && value <= 512;
     if (key == "general.border_size") return value >= 0 && value <= 256;

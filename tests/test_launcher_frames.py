@@ -64,7 +64,7 @@ def exercise(root):
     desktop(flat/'flat.desktop', 'Flatpak Viewer', 'flat')
     desktop(apps/'void.desktop', 'Missing Glyph', 'missing-glyph')
     desktop(apps/'wide.desktop', 'Wide ' + 'W'*120, native)
-    env = dict(os.environ, HOME=str(root), XDG_CONFIG_HOME=str(config), XDG_DATA_HOME=str(data),
+    env = dict(os.environ, KOHIKO_NO_AUTO_VOLUMES='1', HOME=str(root), XDG_CONFIG_HOME=str(config), XDG_DATA_HOME=str(data),
                XDG_DATA_DIRS=str(root/'empty'), XDG_CONFIG_DIRS=str(root/'empty'),
                XDG_STATE_HOME=str(root/'state'), XDG_CACHE_HOME=str(root/'cache'),
                XDG_RUNTIME_DIR=str(root/'runtime'), DBUS_SESSION_BUS_ADDRESS='unix:path='+str(root/'none'))
@@ -175,6 +175,66 @@ def exercise(root):
             check(not ipc()['selected_label'], 'live removal clears stale selection')
             key('Escape')
             wait(lambda: not ipc()['open'])
+            (root/'canvas.svg').touch()
+            select('canvas')
+            wait(lambda: ipc()['files'] and not ipc()['file_pending'])
+            check(ipc()['selected_label'].startswith('Canvas '), 'application ranking independent of appended file')
+            (root/'zzpaper.pdf').touch()
+            select('zzpaper')
+            wait(lambda:ipc()['files']==1)
+            check(ipc()['selected_label'].startswith('zzpaper.pdf'), 'watcher delivers created file')
+            (root/'zzpaper.pdf').unlink()
+            wait(lambda:ipc()['matches']==0)
+            check(not ipc()['selected_label'],'watcher removes deleted file')
+            prefs = config/'kohiko/kohiko.conf'
+            base = prefs.read_text()
+            select('canvas')
+            wait(lambda: ipc()['files'] and not ipc()['file_pending'])
+            check(ipc()['placeholder']=='Search apps, files and folders', 'enabled placeholder')
+            prefs.write_text(base.replace('internet_search=false','internet_search=true')+'launcher.file_search=false\n')
+            ipc('reloadsearch')
+            wait(lambda: not ipc()['index_active'])
+            state = ipc()
+            check(not state['file_search'] and not state['file_pending'] and state['matches']==30
+                  and not state['files'] and state['open'] and state['placeholder']=='Search apps'
+                  and state['query']=='canvas', 'live disable removes file results and keeps current app query')
+            db = root/'cache/kohiko/files-v1/index.sqlite'
+            original = db.stat()
+            assert all('files-v1/' not in os.readlink(fd) for fd in Path(f'/proc/{wm.pid}/fd').glob('*') if fd.exists())
+            (root/'canvas.svg').rename(root/'zzoffline.pdf')
+            select('zzoffline')
+            ipc('reload')
+            key('Return')
+            time.sleep(.15)
+            check(ipc()['open'] and ipc()['matches']==0 and not ipc()['file_pending'], 'no file, web or command fallback')
+            desktop(entry, 'Zzoffline editor', native)
+            wait(lambda: ipc()['selected_label']=='Zzoffline editor')
+            check(ipc()['matches']==1 and db.stat().st_mtime_ns==original.st_mtime_ns,
+                  'app discovery remains live with idle database')
+            prefs.write_text(base+'launcher.file_search=true\n')
+            ipc('reloadsearch')
+            wait(lambda:ipc()['files']==1 and not ipc()['file_pending'])
+            check(ipc()['matches']==2 and ipc()['open'] and db.stat().st_ino==original.st_ino,
+                  'resuming reconciles rename in saved index without reopening launcher')
+            prefs.write_text(base)
+            key('Escape')
+            wait(lambda:not ipc()['open'])
+            with (config/'kohiko/kohiko.conf').open('a') as f:
+                f.write('launcher.width=480\nlauncher.height=245\nlauncher.file_search=false\n')
+            ipc('reload')
+            wait(lambda:ipc()['height']==245)
+            select('canvas')
+            wait(lambda:ipc()['matches']==30)
+            check(not ipc()['files'] and snapshot().size==(480,245),'explicit dimensions and disabled file search')
+            key('Escape')
+            wait(lambda:not ipc()['open'])
+            ipc('dispatch notepad_toggle')
+            wait(lambda: d.get_input_focus().focus not in (0,1,win,d.screen().root))
+            for name in ['a','b','Return','c','d','Left','Delete','Escape']:
+                key(name)
+            note=config/'kohiko/notepad.txt'
+            wait(note.exists)
+            check(note.read_text()=='ab\nc','multiline note editing and persistence')
             ipc('dispatch quit')
             assert wm.wait(5) == 0
             print(count, 'launcher frame checks passed')

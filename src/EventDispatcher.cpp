@@ -34,6 +34,8 @@ void EventDispatcher::Dispatch(
         return;
     }
 
+    if (m_windowManager.LauncherView().EditEvent(event) || m_windowManager.NotepadView().EditEvent(event)) return;
+
     switch (event.type)
     {
         case MapRequest:

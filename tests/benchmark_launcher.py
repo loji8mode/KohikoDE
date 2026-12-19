@@ -51,6 +51,9 @@ def run(wm, root):
                XDG_STATE_HOME=str(path('state')), XDG_CONFIG_DIRS=str(path('etc')))
     config=path('home/.config/kohiko')/'kohiko.conf'
     config.write_text('workspace.count=4\nauto_start_programs=\nbind=SUPER+D launcher_toggle\nlauncher.internet_search=false\n')
+    enabled = os.environ.get('KOHIKO_BENCH_FILE_SEARCH', '1') != '0'
+    with config.open('a') as f:
+        print('launcher.file_search=' + str(enabled).lower(), file=f)
     icons=path('icons')
     apps=path('data/applications')
     # Mask only in the disposable higher-priority profile. PrepareDesktop
@@ -96,6 +99,10 @@ def run(wm, root):
             cache=root/'cache/kohiko/app_index.cache'
             wait(cache.exists)
             time.sleep(.25)
+            state = ipc()
+            assert state.get('file_search', True) == enabled
+            if not enabled:
+                assert not state['index_active'] and not (root/'cache/kohiko/files-v1').exists()
             before=rss()
             first=measure()
             assert ipc()['matches']==500,ipc()

@@ -266,7 +266,7 @@ Rect Launcher::ComputeGeometry(
     int width = m_width > 0 ? m_width : std::max(320, std::min(int(raw * 1.5), monitorGeometry.width * 9 / 10));
     width = std::min(width, std::max(1, monitorGeometry.width - 12));
     int height = std::min(m_height > 0 ? m_height : 300, std::max(1, monitorGeometry.height - 16));
-    int top = int((monitorGeometry.height - (m_height > 0 ? height : std::clamp(raw,180,350))) / 2.5);
+    int top = int((monitorGeometry.height - (m_height > 0 ? height : std::clamp(raw, 180, 350))) / 2.5);
     return {monitorGeometry.x + (monitorGeometry.width - width) / 2,
             monitorGeometry.y + std::clamp(top, 0, monitorGeometry.height - height), width, height};
 }
@@ -287,6 +287,20 @@ void Launcher::Reposition(
     }
 }
 
+void Launcher::ConfigureSearch(const SearchPaths& paths)
+{
+    m_fileSearch = paths.enabled;
+    m_fileIndex.Query("");
+    m_fileIndex.Configure(paths);
+    m_fileQuery.clear();
+    m_fileHits.clear();
+    if (m_open)
+    {
+        UpdateMatches();
+        Redraw();
+    }
+}
+
 void Launcher::Configure(
     const Config& config,
     const Rect& monitorGeometry)
@@ -295,7 +309,6 @@ void Launcher::Configure(
     int screen = m_connection.Screen();
     m_width = config.GetInt("launcher.width", 0);
     m_height = config.GetInt("launcher.height", 0);
-    m_fileIndex.Configure(SearchPaths::From(config));
     m_font.Load(display, screen, config.GetString("general.font", "monospace:pixelsize=14"));
     m_geometry = ComputeGeometry(monitorGeometry);
 
@@ -323,7 +336,7 @@ void Launcher::Configure(
         attrs.override_redirect = True; // this is *our* window - never redirect it back to ourselves as a MapRequest
         attrs.background_pixel = m_backgroundPixel;
         attrs.border_pixel = m_borderPixel;
-        attrs.event_mask = ExposureMask | KeyPressMask | ButtonPressMask | StructureNotifyMask;
+        attrs.event_mask = ExposureMask | KeyPressMask | ButtonPressMask | Button1MotionMask | StructureNotifyMask;
 
         m_window = XCreateWindow(
             display,
@@ -375,6 +388,7 @@ void Launcher::Configure(
         XSetWindowBorder(display, m_window, m_borderPixel);
     }
 
+    ConfigureSearch(SearchPaths::From(config));
     if (!m_indexRequested)
     {
         m_indexRequested = true;
@@ -398,7 +412,7 @@ void Launcher::Open()
     m_scrollOffset = 0;
 
     UpdateMatches();
-    m_cursor = 0;
+    m_editor.Reset();
     m_caretOn = true;
     m_open = true;
 
@@ -414,6 +428,7 @@ void Launcher::Close()
         return;
 
     m_open = false;
+    m_clip.Cancel();
     m_fileIndex.Query("");
     m_fileQuery.clear();
     m_fileHits.clear();
@@ -437,8 +452,7 @@ const std::string& Launcher::Query() const
 
 std::string Launcher::SelectedCommand()
 {
-    if (m_matches.empty())
-        return m_appsReady && !FilePending() ? m_query : "";
+    if (m_matches.empty()) return m_fileSearch && m_appsReady && !FilePending() ? m_query : "";
 
     if (m_selectedIndex >= m_matches.size())
         return "";
@@ -506,38 +520,8 @@ LaunchRequest Launcher::TakeLaunchRequest()
 LauncherResult Launcher::HandleKeyPress(
     const XKeyEvent& event)
 {
-    char buffer[32];
-    KeySym keysym = NoSymbol;
-
-    XKeyEvent mutableEvent = event; // Xutf8LookupString wants a non-const pointer
-    Status status;
-
-    int len;
-
-    if (m_xic)
-    {
-        len = Xutf8LookupString(
-            m_xic,
-            &mutableEvent,
-            buffer,
-            sizeof(buffer) - 1,
-            &keysym,
-            &status);
-    }
-    else
-    {
-        // No input method could be opened (e.g. none configured on
-        // this system) - fall back to plain, non-UTF-8 lookup rather
-        // than passing a null XIC to Xutf8LookupString.
-        len = XLookupString(
-            &mutableEvent,
-            buffer,
-            sizeof(buffer) - 1,
-            &keysym,
-            nullptr);
-    }
-
-    if (len < 0 || len >= static_cast<int>(sizeof(buffer))) return LauncherResult::Editing;
+    auto key = EditKey::Lookup(m_xic, event);
+    KeySym keysym = key.sym;
     m_caretOn = true;
 
     switch (keysym)
@@ -565,93 +549,39 @@ LauncherResult Launcher::HandleKeyPress(
 
         case XK_Return:
         case XK_KP_Enter:
-            if (m_matches.empty() && FilePending()) return LauncherResult::Editing;
+            if (m_matches.empty() && (!m_fileSearch || FilePending())) return LauncherResult::Editing;
             return LauncherResult::Confirmed;
-
-        case XK_BackSpace:
-            if (m_cursor > 0)
-            {
-                // Erase the whole UTF-8 codepoint before the cursor,
-                // not just its last byte - otherwise a single
-                // backspace on a multi-byte character (e.g. Cyrillic,
-                // accented Latin) leaves the string as invalid UTF-8
-                // and takes 2-4 presses to actually remove.
-                std::size_t start = Utils::Utf8PrevBoundary(m_query, m_cursor);
-                m_query.erase(start, m_cursor - start);
-                m_cursor = start;
-            }
-            UpdateMatches();
-            Redraw();
-            return LauncherResult::Editing;
-
-        case XK_Delete:
-            if (m_cursor < m_query.size())
-            {
-                std::size_t end = Utils::Utf8NextBoundary(m_query, m_cursor);
-                m_query.erase(m_cursor, end - m_cursor);
-            }
-            UpdateMatches();
-            Redraw();
-            return LauncherResult::Editing;
-
-        case XK_Left:
-            if (m_cursor > 0)
-                m_cursor = Utils::Utf8PrevBoundary(m_query, m_cursor);
-            Redraw();
-            return LauncherResult::Editing;
-
-        case XK_Right:
-            if (m_cursor < m_query.size())
-                m_cursor = Utils::Utf8NextBoundary(m_query, m_cursor);
-            Redraw();
-            return LauncherResult::Editing;
-
-        case XK_Home:
-            m_cursor = 0;
-            Redraw();
-            return LauncherResult::Editing;
-
-        case XK_End:
-            m_cursor = m_query.size();
-            Redraw();
-            return LauncherResult::Editing;
-
-        case XK_u:
-
-            // Ctrl+U: clear the line - a small, well-known readline-ism
-            // that's handy given there's no undo otherwise. Only fires
-            // with Control actually held, so plain "u" still types.
-            if (event.state & ControlMask)
-            {
-                m_query.clear();
-                m_cursor = 0;
-                UpdateMatches();
-                Redraw();
-                return LauncherResult::Editing;
-            }
-            break;
 
         default:
             break;
-    }
+        }
 
-    auto before = m_cursor;
-    // Anything else that produced printable text - Xutf8LookupString
-    // already resolves Shift/level via the active keyboard mapping.
-    for (int i = 0; i < len; ++i)
+        auto old = m_editor.caret;
+        auto anchor = m_editor.anchor;
+        if (m_editor.Key(m_query, key, event, m_clip))
+            UpdateMatches();
+        else if (old == m_editor.caret && anchor == m_editor.anchor)
+            return LauncherResult::Editing;
+        Redraw();
+        return LauncherResult::Editing;
+}
+
+bool Launcher::EditEvent(const XEvent& event)
+{
+    if (event.type == MotionNotify && event.xmotion.window == m_window && m_open)
     {
-        unsigned char c = static_cast<unsigned char>(buffer[i]);
-
-        if (c < 0x20 || c == 0x7f) // control character, e.g. an unhandled Ctrl+combo - not text
-            continue;
-
-        m_query.insert(m_query.begin() + static_cast<long>(m_cursor), static_cast<char>(c));
-        ++m_cursor;
+        m_editor.PointAt(m_query, m_font, event.xmotion.x - 32 - IconSize(), true);
+        Redraw();
+        return true;
     }
-    if (m_cursor == before) return LauncherResult::Editing;
-    UpdateMatches();
-    Redraw();
-    return LauncherResult::Editing;
+    std::string paste;
+    if (!m_clip.Handle(event, m_window, paste)) return false;
+    if (m_open && !paste.empty() && m_editor.Insert(m_query, paste))
+    {
+        UpdateMatches();
+        Redraw();
+    }
+    return true;
 }
 
 int Launcher::IconSize() const { return std::clamp(m_font.Height() + 6, 24, 56); }
@@ -723,6 +653,12 @@ void Launcher::HandleExpose()
 
 void Launcher::HandleButtonPress(const XButtonEvent& event)
 {
+    if (m_open && event.button == Button1 && event.y < Header())
+    {
+        m_editor.PointAt(m_query, m_font, event.x - 32 - IconSize(), event.state & ShiftMask);
+        Redraw();
+        return;
+    }
     if (!m_open || m_matches.empty()) return;
     auto rows = std::size_t(VisibleRows());
     if (event.button == Button4 && m_scrollOffset) --m_scrollOffset;
@@ -827,10 +763,16 @@ void Launcher::Redraw(bool present)
     XDrawLine(display, m_frame, m_gc, cx+3, center+3, cx+9, center+9);
     XSetLineAttributes(display, m_gc, 0, LineSolid, CapButt, JoinMiter);
     clip(start, right-12, 0, Header()-8);
-    int advance = m_font.TextWidth(m_query.substr(0, m_cursor));
-    m_caretX = std::min(start + advance, right - 14);
-    if (m_query.empty()) text(start + 6, center, "Search apps and files", secondary);
-    else text(m_caretX - advance, center, m_query, fg);
+    auto line = m_editor.Measure(m_query, m_font, start, right - start - 12);
+    m_caretX = line.cursor;
+    if (line.left < line.right)
+        fill(std::max(start, line.left), center - m_font.Height() / 2,
+             std::max(0, std::min(right - 12, line.right) - std::max(start, line.left)), m_font.Height(),
+             blend(m_borderPixel, 40));
+    if (m_query.empty())
+        text(start + 6, center, Placeholder(), secondary);
+    else
+        text(line.x, center, m_query, fg);
     XftDrawSetClip(m_xftDraw, nullptr);
     fill(16, Header()-8, width-32, 1, blend(m_foregroundPixel, 22));
 
@@ -838,7 +780,9 @@ void Launcher::Redraw(bool present)
     auto end = std::min(m_matches.size(), m_scrollOffset + rows);
     std::vector<std::string> names;
     if (m_matches.empty())
-        text(20, Header() + RowHeight()/2, m_appsReady ? (FilePending() ? "Searching files…" : "No matches") : "Loading applications…", secondary);
+        text(20, Header() + RowHeight() / 2,
+             m_appsReady ? (FilePending() ? "Searching files…" : "No matches") : "Loading applications…",
+             secondary);
     for (auto i = m_scrollOffset; i < end; ++i)
     {
         int y = Header() + int(i - m_scrollOffset)*RowHeight();
@@ -897,7 +841,7 @@ void Launcher::UpdateMatches()
     m_scrollOffset = 0;
 
     std::string queryLower = Scoring::Fold(m_query);
-    if (m_fileQuery != queryLower)
+    if (m_fileSearch && m_fileQuery != queryLower)
     {
         m_fileQuery = queryLower;
         m_fileHits.clear();
@@ -938,7 +882,6 @@ void Launcher::UpdateMatches()
             match.score = score;
             m_matches.push_back(std::move(match));
         }
-
     }
 
     for (const auto& file : m_fileHits)
@@ -957,7 +900,7 @@ void Launcher::UpdateMatches()
     // A pasted URI is an open request, including non-web schemes.
     // It must never reach the raw command or web-search fallback.
     const auto colon = m_query.find(':');
-    if (colon != std::string::npos && colon > 0 &&
+    if (m_fileSearch && colon != std::string::npos && colon > 0 &&
         std::isalpha(static_cast<unsigned char>(m_query[0])) &&
         m_query.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+.-") == colon)
     {
@@ -970,7 +913,7 @@ void Launcher::UpdateMatches()
         match.score = 1000;
         m_matches.push_back(std::move(match));
     }
-    else
+    else if (m_fileSearch)
         BuildInternetMatches(!m_matches.empty() || FilePending());
 
     std::sort(

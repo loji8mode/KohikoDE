@@ -93,7 +93,7 @@ void Notepad::Configure(
         attrs.override_redirect = True; // this is *our* window - never redirect it back to ourselves as a MapRequest
         attrs.background_pixel = m_backgroundPixel;
         attrs.border_pixel = m_borderPixel;
-        attrs.event_mask = ExposureMask | KeyPressMask;
+        attrs.event_mask = ExposureMask | KeyPressMask | ButtonPressMask | Button1MotionMask;
 
         m_window = XCreateWindow(
             display,
@@ -174,12 +174,8 @@ void Notepad::Open()
     m_open = true;
     m_caretOn = true;
 
-    if (m_lines.empty())
-        m_lines.push_back(std::string());
-
-    m_row = std::min(m_row, m_lines.size() - 1);
-    m_col = std::min(m_col, m_lines[m_row].size());
-
+    m_edit.multiline = true;
+    if (m_xic) XSetICFocus(m_xic);
     m_connection.MapWindow(m_window);
     m_connection.Raise(m_window);
 
@@ -192,6 +188,8 @@ void Notepad::Close()
         return;
 
     m_open = false;
+    m_clip.Cancel();
+    if (m_xic) XUnsetICFocus(m_xic);
     Save();
 
     m_connection.UnmapWindow(m_window);
@@ -207,7 +205,7 @@ bool Notepad::HasContent() const
     if (m_open)
         return true;
 
-    return !JoinedText().empty();
+    return !m_text.empty();
 }
 
 ::Window Notepad::WindowId() const
@@ -215,221 +213,41 @@ bool Notepad::HasContent() const
     return m_window;
 }
 
-std::size_t Notepad::PreviousWordBoundary(
-    std::size_t col) const
+bool Notepad::EditEvent(const XEvent& event)
 {
-    const std::string& line = m_lines[m_row];
-
-    // Skip any whitespace directly before the cursor, then the word
-    // itself - so Ctrl+Backspace after "foo bar  " (trailing spaces,
-    // cursor at the end) removes the spaces and "bar" in one go, the
-    // same as most editors.
-    while (col > 0 && std::isspace(static_cast<unsigned char>(line[col - 1])))
-        col = Utils::Utf8PrevBoundary(line, col);
-
-    while (col > 0 && !std::isspace(static_cast<unsigned char>(line[col - 1])))
-        col = Utils::Utf8PrevBoundary(line, col);
-
-    return col;
-}
-
-std::size_t Notepad::NextWordBoundary(
-    std::size_t col) const
-{
-    const std::string& line = m_lines[m_row];
-
-    while (col < line.size() && !std::isspace(static_cast<unsigned char>(line[col])))
-        col = Utils::Utf8NextBoundary(line, col);
-
-    while (col < line.size() && std::isspace(static_cast<unsigned char>(line[col])))
-        col = Utils::Utf8NextBoundary(line, col);
-
-    return col;
-}
-
-NotepadResult Notepad::HandleKeyPress(
-    const XKeyEvent& event)
-{
-    char buffer[32];
-    KeySym keysym = NoSymbol;
-
-    XKeyEvent mutableEvent = event; // Xutf8LookupString wants a non-const pointer
-    Status status;
-
-    int len;
-
-    if (m_xic)
+    if (m_open && (event.type == ButtonPress || event.type == MotionNotify) && event.xany.window == m_window)
     {
-        len = Xutf8LookupString(
-            m_xic,
-            &mutableEvent,
-            buffer,
-            sizeof(buffer) - 1,
-            &keysym,
-            &status);
-    }
-    else
-    {
-        // No input method could be opened (e.g. none configured on
-        // this system) - fall back to plain, non-UTF-8 lookup rather
-        // than passing a null XIC to Xutf8LookupString.
-        len = XLookupString(
-            &mutableEvent,
-            buffer,
-            sizeof(buffer) - 1,
-            &keysym,
-            nullptr);
-    }
-
-    if (len < 0)
-        len = 0;
-
-    switch (keysym)
-    {
-        case XK_Escape:
-            return NotepadResult::Closed;
-
-        case XK_Return:
-        case XK_KP_Enter:
+        bool drag = event.type == MotionNotify;
+        if (!drag && event.xbutton.button != Button1) return true;
+        int y = drag ? event.xmotion.y : event.xbutton.y;
+        int x = drag ? event.xmotion.x : event.xbutton.x;
+        size_t start = m_first;
+        for (int n = std::max(0, (y - 12) / 22); n > 0; --n)
         {
-            std::string tail = m_lines[m_row].substr(m_col);
-            m_lines[m_row].erase(m_col);
-            m_lines.insert(m_lines.begin() + static_cast<long>(m_row) + 1, tail);
-            ++m_row;
-            m_col = 0;
-            Redraw();
-            return NotepadResult::Editing;
+            auto next = m_text.find('\n', start);
+            if (next == m_text.npos) break;
+            start = next + 1;
         }
-
-        case XK_BackSpace:
-
-            if (m_col > 0 && (event.state & ControlMask))
-            {
-                std::size_t start = PreviousWordBoundary(m_col);
-                m_lines[m_row].erase(start, m_col - start);
-                m_col = start;
-            }
-            else if (m_col > 0)
-            {
-                // Erase the whole UTF-8 codepoint before the cursor,
-                // not just its last byte - otherwise a single
-                // backspace on a multi-byte character (e.g. Cyrillic,
-                // accented Latin) leaves the line as invalid UTF-8 and
-                // takes 2-4 presses to actually remove.
-                std::size_t start = Utils::Utf8PrevBoundary(m_lines[m_row], m_col);
-                m_lines[m_row].erase(start, m_col - start);
-                m_col = start;
-            }
-            else if (m_row > 0)
-            {
-                std::size_t previousLen = m_lines[m_row - 1].size();
-                m_lines[m_row - 1] += m_lines[m_row];
-                m_lines.erase(m_lines.begin() + static_cast<long>(m_row));
-                --m_row;
-                m_col = previousLen;
-            }
-
-            Redraw();
-            return NotepadResult::Editing;
-
-        case XK_Delete:
-
-            if (m_col < m_lines[m_row].size() && (event.state & ControlMask))
-            {
-                std::size_t end = NextWordBoundary(m_col);
-                m_lines[m_row].erase(m_col, end - m_col);
-            }
-            else if (m_col < m_lines[m_row].size())
-            {
-                std::size_t end = Utils::Utf8NextBoundary(m_lines[m_row], m_col);
-                m_lines[m_row].erase(m_col, end - m_col);
-            }
-            else if (m_row + 1 < m_lines.size())
-            {
-                m_lines[m_row] += m_lines[m_row + 1];
-                m_lines.erase(m_lines.begin() + static_cast<long>(m_row) + 1);
-            }
-
-            Redraw();
-            return NotepadResult::Editing;
-
-        case XK_Left:
-
-            if (m_col > 0)
-            {
-                m_col = Utils::Utf8PrevBoundary(m_lines[m_row], m_col);
-            }
-            else if (m_row > 0)
-            {
-                --m_row;
-                m_col = m_lines[m_row].size();
-            }
-
-            Redraw();
-            return NotepadResult::Editing;
-
-        case XK_Right:
-
-            if (m_col < m_lines[m_row].size())
-            {
-                m_col = Utils::Utf8NextBoundary(m_lines[m_row], m_col);
-            }
-            else if (m_row + 1 < m_lines.size())
-            {
-                ++m_row;
-                m_col = 0;
-            }
-
-            Redraw();
-            return NotepadResult::Editing;
-
-        case XK_Up:
-
-            if (m_row > 0)
-            {
-                --m_row;
-                m_col = Utils::Utf8ClampToBoundary(m_lines[m_row], m_col);
-            }
-
-            Redraw();
-            return NotepadResult::Editing;
-
-        case XK_Down:
-
-            if (m_row + 1 < m_lines.size())
-            {
-                ++m_row;
-                m_col = Utils::Utf8ClampToBoundary(m_lines[m_row], m_col);
-            }
-
-            Redraw();
-            return NotepadResult::Editing;
-
-        case XK_Home:
-            m_col = 0;
-            Redraw();
-            return NotepadResult::Editing;
-
-        case XK_End:
-            m_col = m_lines[m_row].size();
-            Redraw();
-            return NotepadResult::Editing;
-
-        default:
-            break;
+        TextEdit local;
+        local.scroll = m_edit.scroll;
+        local.PointAt(m_text.substr(start, m_text.find('\n', start) - start), m_font, x - 12, false);
+        m_edit.caret = start + local.caret;
+        if (!drag && !(event.xbutton.state & ShiftMask)) m_edit.anchor = m_edit.caret;
+        Redraw();
+        return true;
     }
+    std::string paste;
+    if (!m_clip.Handle(event, m_window, paste)) return false;
+    if (m_open && !paste.empty() && m_edit.Insert(m_text, paste)) Redraw();
+    return true;
+}
 
-    for (int i = 0; i < len; ++i)
-    {
-        unsigned char c = static_cast<unsigned char>(buffer[i]);
-
-        if (c < 0x20 || c == 0x7f) // control character - not text
-            continue;
-
-        m_lines[m_row].insert(m_lines[m_row].begin() + static_cast<long>(m_col), static_cast<char>(c));
-        ++m_col;
-    }
-
+NotepadResult Notepad::HandleKeyPress(const XKeyEvent& event)
+{
+    auto key = EditKey::Lookup(m_xic, event);
+    if (key.sym == XK_Escape) return NotepadResult::Closed;
+    m_edit.Key(m_text, key, event, m_clip);
+    m_caretOn = true;
     Redraw();
     return NotepadResult::Editing;
 }
@@ -472,99 +290,47 @@ void Notepad::Redraw()
     std::size_t maxLines =
         static_cast<std::size_t>(std::max(1, (m_geometry.height - padding * 2) / lineHeight));
 
-    // Keep-the-caret-on-screen scrolling: once there are more lines
-    // than fit, slide the top of the view down just enough to keep
-    // the current row visible. No smooth scrolling, no scrollbar -
-    // this is a quick-notes box, not a full editor.
-    std::size_t firstVisible = 0;
-
-    if (m_row >= maxLines)
-        firstVisible = m_row - maxLines + 1;
-
-    for (std::size_t i = firstVisible; i < m_lines.size() && (i - firstVisible) < maxLines; ++i)
+    auto caret = m_edit.caret;
+    size_t current = caret ? m_text.rfind('\n', caret - 1) + 1 : 0;
+    m_first = current;
+    for (size_t n = 1; n < maxLines && m_first; n++)
+        m_first = m_first > 1 ? m_text.rfind('\n', m_first - 2) + 1 : 0;
+    int advance = m_font.TextWidth(m_text.substr(current, caret - current));
+    m_edit.scroll =
+        std::clamp(m_edit.scroll, std::max(0, advance - std::max(1, m_geometry.width - 2 * padding - 2)), advance);
+    auto [left, right] = std::minmax(m_edit.anchor, m_edit.caret);
+    int origin = padding - m_edit.scroll;
+    size_t start = m_first;
+    for (size_t i = 0; i < maxLines && start <= m_text.size(); ++i)
     {
-        int lineTop = baseline + static_cast<int>(i - firstVisible) * lineHeight;
-
-        const std::string& text = m_lines[i];
-
-        if (!text.empty() && m_xftDraw)
+        int top = baseline + int(i) * lineHeight;
+        auto end = std::min(m_text.find('\n', start), m_text.size());
+        auto text = m_text.substr(start, end - start);
+        if (left < right && right > start && left <= end)
         {
-            m_font.DrawString(
-                m_xftDraw,
-                padding,
-                lineTop,
-                text,
-                textColor.Get());
+            int x = origin + m_font.TextWidth(text.substr(0, std::max(left, start) - start));
+            int limit = origin + m_font.TextWidth(text.substr(0, std::min(right, end) - start));
+            XSetForeground(display, m_gc,
+                           ((m_borderPixel & 0xfefefe) >> 1) + ((m_backgroundPixel & 0xfefefe) >> 1));
+            XFillRectangle(display, m_window, m_gc, x, top - m_font.Ascent(), std::max(3, limit - x),
+                           m_font.Height());
         }
-
-        // Drawn as a solid overlay bar rather than an inline '|'
-        // character inserted into the string above: inserting a
-        // glyph made every other character after the cursor jump
-        // sideways each time the caret blinked on/off, and a thin
-        // text-glyph caret is easy to lose against certain fonts. A
-        // fixed-width filled rectangle in the same foreground color
-        // already used for the text - so it's guaranteed to contrast
-        // with the background the same way the text itself does -
-        // sits still and stays visible regardless of font or blink
-        // state. Positioned by measuring the actual text before the
-        // cursor (TextWidth already walks the same per-character font
-        // fallback DrawString() uses, so this lines up exactly even
-        // with mixed-script text) rather than assuming a fixed
-        // per-character advance, which would drift on any
-        // non-monospace font.
-        if (i == m_row && m_caretOn)
+        if (!text.empty() && m_xftDraw) m_font.DrawString(m_xftDraw, origin, top, text, textColor.Get());
+        if (start == current && m_caretOn)
         {
-            int caretX = padding + m_font.TextWidth(text.substr(0, m_col));
-
-            XFillRectangle(
-                display,
-                m_window,
-                m_gc,
-                caretX,
-                lineTop - m_font.Ascent(),
-                2,
-                m_font.Height());
+            XSetForeground(display, m_gc, m_foregroundPixel);
+            XFillRectangle(display, m_window, m_gc, origin + advance, top - m_font.Ascent(), 2, m_font.Height());
         }
+        start = end + 1;
     }
-
     XFlush(display);
-}
-
-std::string Notepad::JoinedText() const
-{
-    std::string joined;
-
-    for (std::size_t i = 0; i < m_lines.size(); ++i)
-    {
-        joined += m_lines[i];
-
-        if (i + 1 < m_lines.size())
-            joined += '\n';
-    }
-
-    return joined;
 }
 
 void Notepad::Load()
 {
-    m_lines = { std::string() };
-
-    if (m_savePath.empty())
-        return;
-
+    if (m_savePath.empty()) return;
     std::ifstream in(m_savePath);
-
-    if (!in)
-        return;
-
-    m_lines.clear();
-    std::string line;
-
-    while (std::getline(in, line))
-        m_lines.push_back(line);
-
-    if (m_lines.empty())
-        m_lines.push_back(std::string());
+    if (in) m_text.assign(std::istreambuf_iterator<char>(in), {});
 }
 
 void Notepad::Save()
@@ -580,7 +346,7 @@ void Notepad::Save()
     if (!out)
         return;
 
-    out << JoinedText();
+    out << m_text;
 }
 
 }

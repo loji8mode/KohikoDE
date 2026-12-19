@@ -13,6 +13,7 @@ live_init 670
 live_write_config 'workspace.count=4
 auto_start_programs=
 general.focus_follows_mouse=false
+launcher.file_search=true
 general.window_management_mode=Rules
 windowrule=app:Float mode:floating
 windowrule=app:Full mode:fullscreen workspace:2
@@ -39,7 +40,7 @@ id=$(live_field kohiko-settings id)
 width=$(live_field kohiko-settings width)
 height=$(live_field kohiko-settings height)
 is_adaptive() { [ "$(mode)" = Adaptive ]; }
-xdotool mousemove --window "$id" "$((width-125))" 77 click 1
+xdotool mousemove --window "$id" "$((width-85))" 140 click 1
 xdotool mousemove --window "$id" "$((width-60))" "$((height-23))" click 1
 live_wait_for 40 is_adaptive
 check "$(mode)" Adaptive "Settings Save changes the running WM"
@@ -70,6 +71,11 @@ state > "$WORKDIR/before"
 check_true "client maximize hint present" grep -q MAXIMIZED_VERT "$WORKDIR/before"
 fd_count() { ls "/proc/$WM_PID/fd" | wc -l; }
 rss() { awk '/^VmRSS:/ {print $2}' "/proc/$WM_PID/status"; }
+# A previously applied search toggle must not force a full layout reload.
+sed -i 's/^launcher.file_search=.*/launcher.file_search=false/' "$CONF"
+"$KOHIKOCTL" reloadsearch >/dev/null || exit 1
+paused() { "$KOHIKOCTL" launcher | grep -q '"file_search":false,"index_active":false'; }
+live_wait_for 40 paused || exit 1
 before_fd=$(fd_count)
 before_rss=$(rss)
 i=0
@@ -88,6 +94,7 @@ echo "WM RSS KiB before $before_rss after $(rss), descriptors $before_fd"
 live_quit_wm
 live_start_wm
 check "$(mode)" Adaptive "restart reads selected mode"
+check_true "restart retains paused search without opening the index" paused
 check "$(live_field Float id)" "$float_id" "surviving window adopted once"
 sed -i 's/^general.window_management_mode=.*/general.window_management_mode=invalid/' "$CONF"
 "$KOHIKOCTL" reload >/dev/null

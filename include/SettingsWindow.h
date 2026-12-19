@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Applications.h"
+#include "TextEdit.h"
 #include "ConfigSchema.h"
 #include "ConfigWriter.h"
 #include "Font.h"
@@ -216,9 +217,20 @@ private:
         int clickX) const;
 
     void InsertCodepoint(const std::string& utf8Codepoint);
-    void HandleFieldKey(const XKeyEvent& event, KeySym keysym, const std::string& typed);
+    void EditValue(const EditKey& key, const XKeyEvent& event, bool pasted = false);
+    void DrawInput(const Rect& rect, const std::string& value, int start, int baseline, size_t caret);
+    void DrawSearch(int x, int& y, int width);
+    void ChooseColor(Field& field);
+    TextEdit m_edit;
+    EditClipboard m_clip;
+    Pixmap m_frame = 0;
+    Rect m_rebuild{};
+    std::vector<std::pair<Rect, std::string>> m_volumes;
+    std::vector<std::string> m_locations;
+    std::string m_value;
+    int m_start = 0;
+    bool m_selecting = false;
     void HandleRawBlockKey(const XKeyEvent& event, KeySym keysym, const std::string& typed);
-    void HandleSearchKey(const XKeyEvent& event, KeySym keysym, const std::string& typed);
 
     // Structured windowrule=/monitor= editing (panel.kind != RawText)
     // - see RawBlockPanel::Kind's comment and LayoutAndDrawStructuredBlock().
@@ -262,7 +274,8 @@ private:
     MonitorRuleDraft ParseMonitorRuleDraft(const std::string& line) const;
     std::string SerializeMonitorRuleDraft(const MonitorRuleDraft& draft) const;
 
-    void ToggleBoolField(Field& field) const;
+    void ToggleBoolField(Field& field);
+    bool FileSearchEnabled() const;
     void CycleEnumField(Field& field) const;
 
     void ValidateField(Field& field) const;
@@ -286,9 +299,9 @@ private:
     void LoadDefaults();
     void SaveDefaults();
     void DrawDefaults(int x, int& y, int width);
-    void Save();
+    bool Save(Field* immediate = nullptr);
     void ResetVisibleToDefault();
-    void ReloadRunningKohiko() const;
+    bool ReloadRunningKohiko(const char* action = "reload") const;
     void ShowStatus(const std::string& message);
 
     // --- layout & drawing -----------------------------------------------------------

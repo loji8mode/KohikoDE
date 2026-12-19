@@ -58,6 +58,7 @@ void PrintUsage()
         "  kohikoctl launcher             JSON state of the native Launcher (read-only)\n"
         "  kohikoctl notify <text>        show a native toast notification (bottom-right, 2.5s)\n"
         "  kohikoctl reload               re-read the config file\n"
+        "  kohikoctl reloadsearch         apply saved file search preferences immediately\n"
         "  kohikoctl reloadlauncher       re-scan applications/files for the native launcher\n"
         "  kohikoctl quit                 ask kohiko to exit\n"
         "  kohikoctl restore-config [path]\n"

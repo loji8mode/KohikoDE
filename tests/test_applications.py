@@ -234,6 +234,156 @@ finally:
     process.terminate()
     process.wait(timeout=4)
 
+# Public UI flows. Each service, MIME file and X selection belongs to this fixture.
+def desktop_window(name):
+    return run('search', '--sync', '--onlyvisible', '--class', name, exe='xdotool').splitlines()[0]
+
+def keys(*names):
+    run('windowfocus', window, 'key', '--delay', '25', *names, exe='xdotool')
+
+def snap(name):
+    if not os.getenv('KOHIKO_TEST_SHOTS'):
+        return
+    from Xlib import display
+    from PIL import Image
+    time.sleep(.15)
+    d = display.Display()
+    win = d.create_resource_object('window', int(window))
+    g = win.get_geometry()
+    raw = win.get_image(0, 0, g.width, g.height, 2, 0xffffffff)
+    Image.frombytes('RGB', (g.width,g.height), raw.data, 'raw','BGRX').save(Path(os.environ['KOHIKO_TEST_SHOTS'])/(name+'.png'))
+    d.close()
+
+def ask(action):
+    global window
+    with subprocess.Popen([opener, '--ask', '--', 'choose:notes'], cwd=home, env=env) as proc:
+        try:
+            window = desktop_window('kohiko-open-with')
+            # Discovery is asynchronous. Wait for the selection stripe on
+            # the first compatible row before sending selection or activation.
+            from Xlib import display
+            screen = display.Display()
+            try:
+                chooser = screen.create_resource_object('window', int(window))
+                end = time.monotonic()+5
+                while time.monotonic()<end:
+                    stripe = chooser.get_image(15, 70, 8, 1, 2, 0xffffffff).data
+                    if stripe[:3]!=stripe[-4:-1]:
+                        break
+                    time.sleep(.01)
+                else:
+                    raise AssertionError('Open With did not populate')
+            finally:
+                screen.close()
+            keys('Home','Down')
+            if action=='always':
+                snap('open-with')
+                click(420,350)
+            else:
+                keys(action)
+            assert proc.wait(5)==0
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+
+scheme='x-scheme-handler/choose'
+for name in ['Atlas','Birch','Cedar']:
+    color=['#91bafb','#a6e3a1','#fab387'][['Atlas','Birch','Cedar'].index(name)]
+    art=home/(name+'.svg')
+    art.write_text(f'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" rx="7" fill="{color}"/><path d="M7 9H25 M7 16H22 M7 23H16" stroke="#1e1e2e" stroke-width="3"/></svg>')
+    desktop(apps/(name+'.desktop'),name,'recorder '+name+' %u',[scheme],f'Icon={art}\n')
+run('--set','Atlas.desktop',scheme)
+prior=config_file.read_bytes()
+ask('Escape')
+check(not log.exists() and config_file.read_bytes()==prior,'Open With Cancel')
+ask('Return')
+check(record()==['Birch','choose:notes'] and config_file.read_bytes()==prior,'Just Once keeps original association')
+ask('always')
+check(record()==['Birch','choose:notes'] and run('--default',scheme)=='Birch.desktop','Always persists for new process')
+check('application/x-keep=keep.desktop;' in config_file.read_text(),'Open With preserves unrelated preferences')
+conf=home/'.config/kohiko/kohiko.conf'
+conf.parent.mkdir(parents=True,exist_ok=True)
+conf.write_text('# keep\ncustom.demo=retain\ngeneral.border_color_active=0x89b4fa\n')
+script(bin_dir/'kohikoctl','#!/bin/sh\necho "$@" >> "$HOME/request"\n')
+cache=home/'cache/kohiko/files-v1'
+cache.mkdir(mode=0o700,parents=True,exist_ok=True)
+(cache/'status').write_text('Ready  ·  20000 entries  ·  1 location')
+with subprocess.Popen([settings],cwd=home,env=env) as proc:
+    try:
+        window=desktop_window('kohiko-settings')
+        main_window=window
+        click(818,140)
+        keys('ctrl+s')
+        check('general.window_management_mode=Adaptive' in conf.read_text(),'Adaptive radio selection')
+        click(682,140)
+        keys('ctrl+s')
+        check('general.window_management_mode=Rules' in conf.read_text(),'Rules radio selection')
+        click(55,98)
+        snap('appearance')
+        click(652,325)
+        window=desktop_window('kohiko-color')
+        snap('color-picker')
+        click(280,85)
+        click(116,105)
+        keys('Escape')
+        window=main_window
+        keys('ctrl+s')
+        check('general.border_color_active=0x89b4fa' in conf.read_text(),'Color cancel restores original')
+        click(652,325)
+        window=desktop_window('kohiko-color')
+        click(350,150)
+        keys('ctrl+a','x','Return')
+        check(desktop_window('kohiko-color')==window,'Invalid HEX rejected')
+        keys('ctrl+a','a','a','b','b','c','c')
+        click(70,255)
+        keys('ctrl+a','1','7','Return')
+        window=main_window
+        keys('ctrl+s')
+        check('general.border_color_active=0x11bbcc' in conf.read_text(),'HEX and RGB editors stay synchronized')
+        click(55,132)
+        snap('search-settings')
+        click(790,366)
+        keys('ctrl+a','slash','t','m','p','slash','d','e','m','o')
+        click(860,75)
+        check('launcher.file_search=false' in conf.read_text() and 'launcher.search_directories=' not in conf.read_text()
+              and (home/'request').read_text().splitlines()[-1]=='reloadsearch', 'Immediate toggle saves only the switch')
+        snap('search-disabled')
+        click(840,108)
+        check('reloadlauncher' not in (home/'request').read_text(),'Rebuild inactive while paused')
+        click(300,75)
+        check('launcher.file_search=true' in conf.read_text(),'Label restores file search immediately')
+        keys('ctrl+s')
+        check('launcher.search_directories=/tmp/demo\n' in conf.read_text(),'Toggle retains staged directory edits')
+        click(840,108)
+        check('reloadlauncher' in (home/'request').read_text(),'Explicit index rebuild')
+        click(790,366)
+        keys('ctrl+a','slash','t','m','p','slash','a','b','c','ctrl+a','ctrl+c','End','ctrl+v')
+        time.sleep(.1)
+        keys('ctrl+z','ctrl+shift+z','ctrl+z','Home','shift+Right','ctrl+x','ctrl+v')
+        time.sleep(.1)
+        keys('ctrl+s')
+        check('launcher.search_directories=/tmp/abc\n' in conf.read_text(), 'Edit, select, undo, redo, cut, paste and save')
+        if shutil.which('xclip'):
+            clip=subprocess.Popen(['xclip','-selection','clipboard','-quiet','-loops','1'],env=env,stdin=subprocess.PIPE,stderr=subprocess.DEVNULL)
+            try:
+                clip.stdin.write('/tmp/Київ'.encode())
+                clip.stdin.close()
+                time.sleep(.08)
+                keys('ctrl+a','ctrl+v')
+                clip.wait(3)
+                keys('End','BackSpace','ctrl+s')
+                check('launcher.search_directories=/tmp/Киї\n' in conf.read_text(),'UTF-8 clipboard and codepoint deletion')
+            finally:
+                if clip.poll() is None:
+                    clip.terminate()
+        click(210,191)
+        keys('ctrl+s')
+        check('launcher.disabled_volumes='+str(home) in conf.read_text() and 'custom.demo=retain' in conf.read_text(),
+              'Volume choice persisted and unknown keys preserved')
+    finally:
+        proc.terminate()
+        proc.wait(5)
+
 desktop(apps/'org.test.Service.desktop', 'D-Bus service', 'recorder fallback %U', ['x-scheme-handler/demo'],
         'DBusActivatable=true\nActions=New;\n[Desktop Action New]\nName=New\nExec=recorder fallback\n')
 run('--set', 'org.test.Service.desktop', 'x-scheme-handler/demo')

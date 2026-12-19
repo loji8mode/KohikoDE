@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include "FileIndex.h"
+#include "TextEdit.h"
 
 #include "AppIndex.h"
 #include "Font.h"
@@ -129,6 +130,7 @@ public:
     void Resize(int width, int height);
     int ReadyFd() const { return m_icons.Fd(); }
     void OnReady();
+    bool EditEvent(const XEvent&);
     int VisibleRows() const;
     unsigned Decodes() const { return m_icons.Decodes(); }
     std::string SelectedLabel() const
@@ -140,6 +142,10 @@ public:
     // caret - cheap enough not to need a dedicated timer.
     void Blink();
 
+    void ConfigureSearch(const SearchPaths& paths);
+    bool FileSearch() const { return m_fileSearch; }
+    bool IndexActive() const { return m_fileIndex.Active(); }
+    const char* Placeholder() const { return m_fileSearch ? "Search apps, files and folders" : "Search apps"; }
     bool FilePending() const { return m_fileIndex.Pending(); }
     size_t FileCount() const { return m_fileHits.size(); }
     void ReloadDesktopEntries(bool includeFiles = true);
@@ -180,7 +186,7 @@ private:
     void StartIndexRebuild();
     void RebuildApps(bool includeHidden, bool strictFiltering);
 
-private:
+  private:
 
     XConnection& m_connection;
 
@@ -192,6 +198,7 @@ private:
     int m_frameWidth = 0, m_frameHeight = 0;
     int m_caretX = 0;
     LauncherIcons m_icons;
+    bool m_fileSearch = true;
     FileIndex m_fileIndex{[this] { m_icons.Notify(); }};
     std::vector<FileHit> m_fileHits;
     std::string m_fileQuery;
@@ -206,7 +213,8 @@ private:
     bool m_open = false;
 
     std::string m_query;
-    std::size_t m_cursor = 0;
+    TextEdit m_editor;
+    EditClipboard m_clip;
     bool m_caretOn = true;
 
     unsigned long m_backgroundPixel = 0;

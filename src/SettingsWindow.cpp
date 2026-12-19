@@ -1,5 +1,11 @@
 #include "ConfigPath.h"
 #include "SettingsWindow.h"
+#include "NativeDialogs.h"
+#include "SearchPaths.h"
+#include "UiTheme.h"
+#include <fstream>
+#include <poll.h>
+#include <sys/inotify.h>
 #include "WindowRule.h"
 
 #include "Config.h"
@@ -37,7 +43,7 @@ constexpr int kWindowMinHeight     = 420;
 constexpr int kTopBarHeight     = 46;
 constexpr int kBottomBarHeight  = 54;
 constexpr int kRowPaddingX      = 18;
-constexpr int kRowHeight        = 38;
+constexpr int kRowHeight = 35;
 constexpr int kGroupHeaderGap   = 26;
 constexpr int kWidgetWidth      = 260;
 constexpr int kCheckboxSize     = 18;
@@ -133,6 +139,7 @@ SettingsWindow::~SettingsWindow()
     m_font.Unload();
     m_boldFont.Unload();
 
+    if (m_frame) XFreePixmap(m_display, m_frame);
     if (m_gc)
         XFreeGC(m_display, m_gc);
 
@@ -170,14 +177,15 @@ bool SettingsWindow::Initialize()
         }
     }
 
-    m_backgroundPixel = ParseColorLiteral(config.GetString("bar.background", "0x1e1e2e"), 0x1e1e2e);
-    m_foregroundPixel = ParseColorLiteral(config.GetString("bar.foreground", "0xcdd6f4"), 0xcdd6f4);
-    m_accentPixel     = ParseColorLiteral(config.GetString("bar.active", "0x89b4fa"), 0x89b4fa);
-    m_fieldPixel      = ParseColorLiteral(config.GetString("lockscreen.field_color", "0x313244"), 0x313244);
-    m_errorPixel      = ParseColorLiteral(config.GetString("lockscreen.error_color", "0xf38ba8"), 0xf38ba8);
-    m_borderPixel     = ParseColorLiteral(config.GetString("general.border_color_inactive", "0x45475a"), 0x45475a);
-    m_panelPixel      = BlendPixels(m_backgroundPixel, m_fieldPixel, 0.5f);
-    m_mutedPixel      = BlendPixels(m_foregroundPixel, m_backgroundPixel, 0.45f);
+    auto theme = UiTheme::From(config);
+    m_backgroundPixel = theme.background;
+    m_foregroundPixel = theme.foreground;
+    m_accentPixel = theme.accent;
+    m_fieldPixel = theme.surfaceHover;
+    m_errorPixel = theme.danger;
+    m_borderPixel = theme.border;
+    m_panelPixel = theme.surface;
+    m_mutedPixel = theme.muted;
 
     BuildFields();
     BuildWorkspaceFields();
@@ -223,7 +231,8 @@ void SettingsWindow::CreateWindow()
 
     XSetWindowAttributes attrs{};
     attrs.background_pixel = m_backgroundPixel;
-    attrs.event_mask = ExposureMask | KeyPressMask | ButtonPressMask | StructureNotifyMask;
+    attrs.event_mask =
+        ExposureMask | KeyPressMask | ButtonPressMask | Button1MotionMask | StructureNotifyMask | FocusChangeMask;
 
     m_window = XCreateWindow(
         m_display,
@@ -279,6 +288,7 @@ void SettingsWindow::SetWmProperties()
 std::string SettingsWindow::HumanizeKey(
     const std::string& key)
 {
+    if (key == "launcher.file_search") return "Search files and folders";
     // "lockscreen.show_clock" -> "Show clock" - drop the namespace
     // prefix (everything through the last '.' before the final
     // segment - or, for something like "auto_start_programs" with no
@@ -310,23 +320,15 @@ void SettingsWindow::BuildFields()
     // this loop's tail) so a future schema addition never silently
     // fails to show up just because SettingsWindow.cpp wasn't updated
     // in lockstep.
-    static const std::vector<std::pair<std::string, bool>> kOrder =
-    {
-        {"General", false},
-        {"Default Applications", false},
-        {"Appearance", false},
-        {"Launcher", false},
-        {"Bar", false},
-        {"Input", true},
-        {"Monitors", true},
-        {"Workspaces", false},
-        {"Autostart", false},
-        {"Window Rules", true},
-        {"Power", false},
-        {"Notepad", false},
-        {"Scratchpad", false},
-        {"Developer", true},
-        {"Lock Screen", false},
+    static const std::vector<std::pair<std::string, bool>> kOrder = {
+        {"General", false},     {"Default Applications", false},
+        {"Appearance", false},  {"Launcher & Search", false},
+             {"Bar", false},
+        {"Input", true},        {"Monitors", true},
+        {"Workspaces", false},  {"Autostart", false},
+        {"Window Rules", true}, {"Power", false},
+        {"Notepad", false},     {"Scratchpad", false},
+        {"Developer", true},    {"Lock Screen", false},
     };
 
     for (const auto& [name, hasRawBlock] : kOrder)
@@ -366,7 +368,12 @@ void SettingsWindow::BuildFields()
 
 void SettingsWindow::BuildWorkspaceFields()
 {
-    m_focusedField = nullptr; // about to invalidate every Field::option this vector's growth might reallocate past
+    for (auto& workspace : m_workspaceFields)
+        if (m_focusedField == &workspace)
+        {
+            ClearFocus();
+            break;
+        }
     m_workspaceFields.clear();
     m_workspaceOptionStorage.clear();
 
@@ -523,163 +530,322 @@ namespace Kohiko
 void SettingsWindow::Run()
 {
     Redraw();
-
+    int fd = -1;
+    auto cache = SearchPaths::Cache();
     while (m_running)
     {
+        const bool watching = m_categories[m_selectedCategory].name == "Launcher & Search" &&
+                              m_searchText.empty() && FileSearchEnabled();
+        if (!watching && fd >= 0)
+        {
+            close(fd);
+            fd = -1;
+        }
+        if (watching && fd < 0)
+        {
+            fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+            if (fd >= 0 && inotify_add_watch(fd, cache.c_str(), IN_MOVED_TO) < 0)
+            {
+                close(fd);
+                fd = -1;
+            }
+        }
+        if (!XPending(m_display))
+        {
+            pollfd fds[] = {{ConnectionNumber(m_display), POLLIN, 0}, {fd, POLLIN, 0}};
+            if (poll(fds, 2, -1) < 0) continue;
+            if (fds[1].revents)
+            {
+                alignas(inotify_event) char buf[4096];
+                bool changed = false;
+                ssize_t n;
+                while ((n = read(fd, buf, sizeof(buf))) > 0)
+                    for (ssize_t i = 0; i < n;)
+                    {
+                        auto e = reinterpret_cast<inotify_event*>(buf + i);
+                        if (e->len && !std::strcmp(e->name, "status")) changed = true;
+                        i += sizeof(*e) + e->len;
+                    }
+                if (changed && m_categories[m_selectedCategory].name == "Launcher & Search")
+                {
+                    m_locations = SearchPaths::Volumes();
+                    Redraw();
+                }
+            }
+            if (!XPending(m_display)) continue;
+        }
         XEvent event;
         XNextEvent(m_display, &event);
         HandleEvent(event);
     }
+    if (fd >= 0) close(fd);
 }
 
 void SettingsWindow::HandleEvent(
     const XEvent& event)
 {
+    std::string paste;
+    if (m_clip.Handle(event, m_window, paste))
+    {
+        if (!paste.empty())
+        {
+            EditValue({NoSymbol, paste}, {}, true);
+            Redraw();
+        }
+        return;
+    }
     switch (event.type)
     {
-        case Expose:
+    case FocusIn:
+        if (m_xic) XSetICFocus(m_xic);
+        break;
+    case FocusOut:
+        if (m_xic) XUnsetICFocus(m_xic);
+        m_clip.Cancel();
+        break;
+    case MotionNotify:
+        if (m_selecting && (event.xmotion.state & Button1Mask))
+        {
+            m_edit.PointAt(m_value, m_font, event.xmotion.x - m_start, true);
+            if (m_searchFocused) m_searchCaret = m_edit.caret;
+            if (m_focusedField) m_fieldCaret = m_edit.caret;
+            if (m_focusedRawBlock) m_focusedRawBlock->caretCol = m_edit.caret;
+            Redraw();
+        }
+        break;
+    case Expose:
 
-            if (event.xexpose.count == 0)
-                Redraw();
+        if (event.xexpose.count == 0) Redraw();
 
-            break;
+        break;
 
-        case ConfigureNotify:
+    case ConfigureNotify:
 
-            if (event.xconfigure.width != m_geometry.width || event.xconfigure.height != m_geometry.height)
-            {
-                m_geometry.width = event.xconfigure.width;
-                m_geometry.height = event.xconfigure.height;
-                Redraw();
-            }
+        if (event.xconfigure.width != m_geometry.width || event.xconfigure.height != m_geometry.height)
+        {
+            if (m_frame) XFreePixmap(m_display, m_frame);
+            m_frame = 0;
+            m_geometry.width = event.xconfigure.width;
+            m_geometry.height = event.xconfigure.height;
+            Redraw();
+        }
 
-            break;
+        break;
 
-        case KeyPress:
-            HandleKeyPress(event.xkey);
-            break;
+    case KeyPress:
+        HandleKeyPress(event.xkey);
+        break;
 
-        case ButtonPress:
-            HandleButtonPress(event.xbutton);
-            break;
+    case ButtonPress:
+        m_selecting = false;
+        HandleButtonPress(event.xbutton);
+        if (event.xbutton.button == Button1 && (m_focusedField || m_focusedRawBlock || m_searchFocused))
+            m_selecting = true;
+        break;
 
-        case ClientMessage:
+    case ClientMessage:
 
-            if (static_cast<Atom>(event.xclient.data.l[0]) == m_wmDeleteWindow)
-                m_running = false;
+        if (static_cast<Atom>(event.xclient.data.l[0]) == m_wmDeleteWindow) m_running = false;
 
-            break;
+        break;
 
-        default:
-            break;
+    default:
+        break;
     }
 }
 
 void SettingsWindow::HandleKeyPress(
     const XKeyEvent& event)
 {
-    char buffer[32];
-    KeySym keysym = NoSymbol;
-    XKeyEvent mutableEvent = event; // Xutf8LookupString wants a non-const pointer
-    int len;
-
-    if (m_xic)
+    auto key = EditKey::Lookup(m_xic, event);
+    auto keysym = key.sym;
+    if ((event.state & ControlMask) && keysym == XK_s)
     {
-        Status status;
-        len = Xutf8LookupString(m_xic, &mutableEvent, buffer, sizeof(buffer) - 1, &keysym, &status);
+        if (DefaultsVisible())
+            SaveDefaults();
+        else
+            Save();
+        return;
     }
-    else
+    if ((event.state & ControlMask) && keysym == XK_f)
     {
-        len = XLookupString(&mutableEvent, buffer, sizeof(buffer) - 1, &keysym, nullptr);
+        ClearFocus();
+        m_searchFocused = true;
+        m_edit.caret = m_searchCaret = m_searchText.size();
+        Redraw();
+        return;
     }
-
-    if (len < 0)
-        len = 0;
-
-    buffer[len] = '\0';
-    std::string typed(buffer, static_cast<std::size_t>(len));
-
-    // Strip control characters (Enter/Backspace/Tab/... already
-    // arrive as `keysym`, not as text worth inserting).
-    std::string cleanTyped;
-    for (char c : typed)
+    if ((event.state & ControlMask) && (keysym == XK_Page_Up || keysym == XK_Page_Down))
     {
-        auto uc = static_cast<unsigned char>(c);
-        if (uc >= 0x20 && uc != 0x7f)
-            cleanTyped += c;
+        int next =
+            std::clamp(m_selectedCategory + (keysym == XK_Page_Up ? -1 : 1), 0, int(m_categories.size()) - 1);
+        XButtonEvent click{};
+        click.x = 4;
+        click.y = m_categoryRects[next].y + 4;
+        click.button = Button1;
+        HandleButtonPress(click);
+        return;
     }
-
     if (keysym == XK_Escape && DefaultsVisible() && m_expandedHandler >= 0)
     {
         m_expandedHandler = -1;
         Redraw();
         return;
     }
-    if (keysym == XK_Tab)
+    if (keysym == XK_Tab || keysym == XK_ISO_Left_Tab)
     {
-        // Cycles focus forward: search -> fields/raw blocks in this
-        // category (in layout order) -> back to search. A small
-        // keyboard-only convenience on top of click-to-focus, not a
-        // full tab-order implementation (Shift+Tab isn't handled -
-        // going backwards isn't common enough here to be worth the
-        // extra bookkeeping for a settings dialog with a handful of
-        // fields per screen).
-        std::vector<Field*> fields = VisibleFields();
-        std::vector<RawBlockPanel*> blocks = VisibleRawBlocks();
-
-        if (m_searchFocused)
+        auto fields = VisibleFields();
+        auto blocks = VisibleRawBlocks();
+        bool back = event.state & ShiftMask;
+        auto it = std::find(fields.begin(), fields.end(), m_focusedField);
+        if (m_focusedRawBlock && m_focusedRawBlock->kind != RawBlockPanel::Kind::RawText &&
+            !m_focusedRawBlock->lines.empty())
         {
-            m_searchFocused = false;
-
-            if (!fields.empty())
-                FocusField(fields.front(), true);
-            else if (!blocks.empty())
-                FocusRawBlock(blocks.front());
-        }
-        else if (m_focusedField)
-        {
-            auto it = std::find(fields.begin(), fields.end(), m_focusedField);
-            std::size_t index = (it == fields.end()) ? fields.size() : static_cast<std::size_t>(it - fields.begin());
-
-            if (index + 1 < fields.size())
-                FocusField(fields[index + 1], true);
-            else if (!blocks.empty())
-                FocusRawBlock(blocks.front());
-            else
-                ClearFocus();
-        }
-        else if (m_focusedRawBlock && m_focusedRawBlock->kind != RawBlockPanel::Kind::RawText)
-        {
-            // A structured windowrule=/monitor= row has its own,
-            // finer-grained Tab order across its individual cells -
-            // see MoveStructuredFocus(). Only once that runs out (its
-            // own last cell, on its own last row) does plain Tab
-            // fall through to defocusing, same as every other case
-            // here - there's nothing after the raw blocks to tab
-            // into.
-            MoveStructuredFocus(*m_focusedRawBlock, +1);
+            MoveStructuredFocus(*m_focusedRawBlock, back ? -1 : 1);
+            m_edit.Reset();
         }
         else
         {
+            int count = 1 + int(fields.size() + blocks.size());
+            int index = m_searchFocused      ? 0
+                        : it != fields.end() ? 1 + int(it - fields.begin())
+                        : m_focusedRawBlock
+                            ? 1 + int(fields.size()) +
+                                  int(std::find(blocks.begin(), blocks.end(), m_focusedRawBlock) - blocks.begin())
+                        : back ? 0
+                               : -1;
+            index = (index + count + (back ? -1 : 1)) % count;
+            ClearFocus();
+            if (!index)
+            {
+                m_searchFocused = true;
+                m_searchCaret = m_searchText.size();
+            }
+            else if (index <= int(fields.size()))
+            {
+                auto field = fields[index - 1];
+                FocusField(field, true);
+                auto rect = field->widgetRect;
+                if (rect.y < m_contentRect.y)
+                    m_scrollOffset = std::max(0, m_scrollOffset + rect.y - m_contentRect.y - 4);
+                if (rect.Bottom() > m_contentRect.Bottom())
+                    m_scrollOffset += rect.Bottom() - m_contentRect.Bottom() + 4;
+            }
+            else
+                FocusRawBlock(blocks[index - fields.size() - 1]);
+        }
+    }
+    else if (keysym == XK_Escape)
+    {
+        if (m_searchFocused)
+        {
+            m_searchText.clear();
+            m_searchCaret = 0;
+            m_scrollOffset = 0;
+        }
+        ClearFocus();
+    }
+    else if (m_focusedField && (m_focusedField->option->type == ConfigValueType::Boolean ||
+                                m_focusedField->option->type == ConfigValueType::Enum))
+    {
+        if (keysym == XK_space || keysym == XK_Return)
+        {
+            if (m_focusedField->option->type == ConfigValueType::Boolean)
+                ToggleBoolField(*m_focusedField);
+            else
+                CycleEnumField(*m_focusedField);
+        }
+    }
+    else if (keysym == XK_Return || keysym == XK_KP_Enter)
+    {
+        if (m_focusedRawBlock)
+        {
+            if (m_focusedRawBlock->kind == RawBlockPanel::Kind::RawText)
+                HandleRawBlockKey(event, keysym, {});
+            else
+                HandleStructuredBlockKey(event, keysym, {});
+            m_edit.Reset();
+        }
+        else
+        {
+            if (m_focusedField && m_focusedField->option->key == "workspace.count")
+                BuildWorkspaceFields();
+            else if (m_focusedField && m_focusedField->option->type == ConfigValueType::Color)
+                ChooseColor(*m_focusedField);
             ClearFocus();
         }
-
-        Redraw();
-        return;
     }
-
-    if (m_searchFocused)
-        HandleSearchKey(event, keysym, cleanTyped);
-    else if (m_focusedField)
-        HandleFieldKey(event, keysym, cleanTyped);
-    else if (m_focusedRawBlock && m_focusedRawBlock->kind != RawBlockPanel::Kind::RawText)
-        HandleStructuredBlockKey(event, keysym, cleanTyped);
-    else if (m_focusedRawBlock)
-        HandleRawBlockKey(event, keysym, cleanTyped);
     else
-        return;
-
+        EditValue(key, event);
     Redraw();
+}
+
+void SettingsWindow::EditValue(const EditKey& key, const XKeyEvent& event, bool pasted)
+{
+    auto edit = [&](std::string& value, size_t& pos, bool token = false)
+    {
+        if (m_edit.caret != pos) m_edit.Reset(pos);
+        auto input = key;
+        if (token)
+            std::erase_if(
+                input.text, [&](unsigned char c)
+                { return std::isspace(c) || (m_focusedCell == StructuredCell::Workspace && !std::isdigit(c)); });
+        if (pasted)
+        {
+            if (!input.text.empty()) m_edit.Insert(value, input.text);
+        }
+        else
+            m_edit.Key(value, input, event, m_clip);
+        pos = m_edit.caret;
+    };
+    if (m_searchFocused)
+    {
+        edit(m_searchText, m_searchCaret);
+        m_scrollOffset = 0;
+    }
+    else if (m_focusedField)
+    {
+        auto type = m_focusedField->option->type;
+        if (type == ConfigValueType::Boolean || type == ConfigValueType::Enum) return;
+        edit(m_focusedField->currentValue, m_fieldCaret);
+        ValidateField(*m_focusedField);
+    }
+    else if (m_focusedRawBlock)
+    {
+        auto& p = *m_focusedRawBlock;
+        if (p.caretRow >= p.lines.size()) return;
+        if (p.kind == RawBlockPanel::Kind::RawText)
+        {
+            auto& line = p.lines[p.caretRow];
+            if (key.sym == XK_Up || key.sym == XK_Down ||
+                (m_edit.anchor == m_edit.caret &&
+                 ((!p.caretCol && (key.sym == XK_BackSpace || key.sym == XK_Left)) ||
+                  (p.caretCol == line.size() && (key.sym == XK_Delete || key.sym == XK_Right)))))
+            {
+                HandleRawBlockKey(event, key.sym, {});
+                m_edit.Reset(p.caretCol);
+                return;
+            }
+            edit(line, p.caretCol);
+        }
+        else
+        {
+            auto value = StructuredCellText(p, p.caretRow, m_focusedCell);
+            edit(value, p.caretCol, true);
+            SetStructuredCellText(p, p.caretRow, m_focusedCell, value);
+        }
+        p.lineErrors.resize(p.lines.size());
+        ValidateRawBlockLine(p, p.lines[p.caretRow], p.lineErrors[p.caretRow]);
+    }
+}
+
+void SettingsWindow::ChooseColor(Field& field)
+{
+    if (auto value = PickColor(m_display, m_window, m_clip, ParseColorLiteral(field.currentValue, m_accentPixel)))
+    {
+        field.currentValue = *value;
+        ValidateField(field);
+    }
 }
 
 void SettingsWindow::HandleButtonPress(
@@ -704,6 +870,7 @@ void SettingsWindow::HandleButtonPress(
             m_expandedHandler = -1;
             m_statusMessage.clear();
             if (DefaultsVisible()) LoadDefaults();
+            if (m_categories[i].name == "Launcher & Search" && FileSearchEnabled()) m_locations = SearchPaths::Volumes();
             m_scrollOffset = 0;
             ClearFocus();
             Redraw();
@@ -714,9 +881,10 @@ void SettingsWindow::HandleButtonPress(
     // Search box
     if (m_searchRect.Contains(click))
     {
-        ClearFocus();
+        if (!m_searchFocused) ClearFocus();
         m_searchFocused = true;
-        m_searchCaret = m_searchText.size();
+        m_edit.PointAt(m_searchText, m_font, click.x - m_searchRect.x - 10, false);
+        m_searchCaret = m_edit.caret;
         Redraw();
         return;
     }
@@ -751,6 +919,36 @@ void SettingsWindow::HandleButtonPress(
         return;
     }
 
+    if (m_contentRect.Contains(click) && m_searchText.empty() && m_categories[m_selectedCategory].name == "Launcher & Search")
+    {
+        if (m_rebuild.Contains(click))
+        {
+            if (!FileSearchEnabled()) return;
+            ShowStatus(ReloadRunningKohiko("reloadlauncher")
+                           ? "Rebuild requested for saved locations."
+                           : "Could not reach Kohiko.");
+            return;
+        }
+        for (auto& [rect, path] : m_volumes)
+            if (rect.Contains(click))
+            {
+                for (auto field : VisibleFields())
+                    if (field->option->key == "launcher.disabled_volumes")
+                    {
+                        auto paths = Utils::Split(field->currentValue, ';');
+                        for (auto& p : paths)
+                            p = Utils::Trim(p);
+                        if (!std::erase(paths, path)) paths.push_back(path);
+                        field->currentValue.clear();
+                        for (auto& p : paths)
+                            if (!p.empty()) field->currentValue += (field->currentValue.empty() ? "" : ";") + p;
+                        ValidateField(*field);
+                    }
+                ClearFocus();
+                Redraw();
+                return;
+            }
+    }
     // Bottom bar buttons
     if (m_saveButtonRect.Contains(click))  { Save();  return; }
     if (m_resetButtonRect.Contains(click)) { ResetVisibleToDefault(); return; }
@@ -779,12 +977,22 @@ void SettingsWindow::HandleButtonPress(
                     break;
 
                 case ConfigValueType::Enum:
-                    CycleEnumField(*field);
+                    if (field->option->key == ModeKey)
+                        field->currentValue =
+                            click.x < field->widgetRect.x + field->widgetRect.width / 2 ? "Rules" : "Adaptive";
+                    else
+                        CycleEnumField(*field);
                     ClearFocus();
                     break;
 
                 default:
-                    FocusFieldAtClick(field, click);
+                    if (field->option->type == ConfigValueType::Color && click.x < field->widgetRect.x + 26)
+                    {
+                        ClearFocus();
+                        ChooseColor(*field);
+                    }
+                    else
+                        FocusFieldAtClick(field, click);
                     break;
             }
 
@@ -849,6 +1057,9 @@ void SettingsWindow::FocusRawBlock(
 
 void SettingsWindow::ClearFocus()
 {
+    m_clip.Cancel();
+    m_edit.Reset();
+    m_selecting = false;
     m_focusedField = nullptr;
     m_focusedRawBlock = nullptr;
     m_fieldCaret = 0;
@@ -888,7 +1099,7 @@ void SettingsWindow::FocusFieldAtClick(
     Field* field,
     const Point& click)
 {
-    ClearFocus();
+    if (m_focusedField != field) ClearFocus();
     m_focusedField = field;
 
     // Same left edge DrawField() itself starts text at - see its
@@ -899,7 +1110,8 @@ void SettingsWindow::FocusFieldAtClick(
     if (field->option->type == ConfigValueType::Color)
         textX = field->widgetRect.x + 4 + 18 + 8;
 
-    m_fieldCaret = CaretIndexForClick(field->currentValue, textX, click.x);
+    m_edit.PointAt(field->currentValue, m_font, click.x - textX, false);
+    m_fieldCaret = m_edit.caret;
 }
 
 void SettingsWindow::FocusRawBlockAtClick(
@@ -1016,98 +1228,6 @@ bool SettingsWindow::HandleStructuredBlockClick(
     }
 
     return true; // inside the panel but not any one control - see this method's own header comment
-}
-
-void SettingsWindow::HandleFieldKey(
-    const XKeyEvent& event,
-    KeySym keysym,
-    const std::string& typed)
-{
-    Field& field = *m_focusedField;
-    std::string& value = field.currentValue;
-
-    switch (keysym)
-    {
-        case XK_Escape:
-            ClearFocus();
-            return;
-
-        case XK_Return:
-        case XK_KP_Enter:
-            ValidateField(field);
-
-            if (field.option->key == "workspace.count")
-                BuildWorkspaceFields();
-
-            ClearFocus();
-            return;
-
-        case XK_BackSpace:
-
-            if (m_fieldCaret > 0)
-            {
-                if (event.state & ControlMask)
-                {
-                    std::size_t start = value.find_last_not_of(' ', m_fieldCaret > 0 ? m_fieldCaret - 1 : 0);
-                    start = (start == std::string::npos) ? 0 : value.find_last_of(' ', start);
-                    start = (start == std::string::npos) ? 0 : start + 1;
-                    value.erase(start, m_fieldCaret - start);
-                    m_fieldCaret = start;
-                }
-                else
-                {
-                    std::size_t start = Utils::Utf8PrevBoundary(value, m_fieldCaret);
-                    value.erase(start, m_fieldCaret - start);
-                    m_fieldCaret = start;
-                }
-            }
-
-            break;
-
-        case XK_Delete:
-
-            if (m_fieldCaret < value.size())
-            {
-                std::size_t end = Utils::Utf8NextBoundary(value, m_fieldCaret);
-                value.erase(m_fieldCaret, end - m_fieldCaret);
-            }
-
-            break;
-
-        case XK_Left:
-
-            if (m_fieldCaret > 0)
-                m_fieldCaret = Utils::Utf8PrevBoundary(value, m_fieldCaret);
-
-            break;
-
-        case XK_Right:
-
-            if (m_fieldCaret < value.size())
-                m_fieldCaret = Utils::Utf8NextBoundary(value, m_fieldCaret);
-
-            break;
-
-        case XK_Home:
-            m_fieldCaret = 0;
-            break;
-
-        case XK_End:
-            m_fieldCaret = value.size();
-            break;
-
-        default:
-
-            for (char c : typed)
-            {
-                value.insert(value.begin() + static_cast<long>(m_fieldCaret), c);
-                ++m_fieldCaret;
-            }
-
-            break;
-    }
-
-    ValidateField(field);
 }
 
 void SettingsWindow::HandleRawBlockKey(
@@ -1247,10 +1367,7 @@ void SettingsWindow::HandleRawBlockKey(
         ValidateRawBlockLine(panel, panel.lines[i], panel.lineErrors[i]);
 }
 
-void SettingsWindow::HandleStructuredBlockKey(
-    const XKeyEvent&,
-    KeySym keysym,
-    const std::string& typed)
+void SettingsWindow::HandleStructuredBlockKey(const XKeyEvent&, KeySym keysym, const std::string&)
 {
     RawBlockPanel& panel = *m_focusedRawBlock;
 
@@ -1288,164 +1405,27 @@ void SettingsWindow::HandleStructuredBlockKey(
         return;
     }
 
-    // Tab never reaches here - it's intercepted by HandleKeyPress()'s
-    // own top-level dispatcher (see its comment) before this function
-    // is even called, exactly like it already was for every other
-    // focus target.
-
-    std::string cellText = StructuredCellText(panel, panel.caretRow, m_focusedCell);
-
-    switch (keysym)
-    {
-        case XK_BackSpace:
-            if (panel.caretCol > 0)
-            {
-                std::size_t start = Utils::Utf8PrevBoundary(cellText, panel.caretCol);
-                cellText.erase(start, panel.caretCol - start);
-                panel.caretCol = start;
-            }
-            break;
-
-        case XK_Delete:
-            if (panel.caretCol < cellText.size())
-            {
-                std::size_t end = Utils::Utf8NextBoundary(cellText, panel.caretCol);
-                cellText.erase(panel.caretCol, end - panel.caretCol);
-            }
-            break;
-
-        case XK_Left:
-            if (panel.caretCol > 0)
-                panel.caretCol = Utils::Utf8PrevBoundary(cellText, panel.caretCol);
-            else
-                MoveStructuredFocus(panel, -1);
-            return; // MoveStructuredFocus already leaves the panel in a fully valid state
-
-        case XK_Right:
-            if (panel.caretCol < cellText.size())
-                panel.caretCol = Utils::Utf8NextBoundary(cellText, panel.caretCol);
-            else
-                MoveStructuredFocus(panel, +1);
-            return;
-
-        case XK_Home:
-            panel.caretCol = 0;
-            break;
-
-        case XK_End:
-            panel.caretCol = cellText.size();
-            break;
-
-        default:
-            for (char c : typed)
-            {
-                // Neither windowrule= nor monitor='s grammar can
-                // represent a space inside one whitespace-delimited
-                // token, so it's silently swallowed here rather than
-                // producing a value that would come back split/
-                // mangled the next time this line gets parsed.
-                if (c == ' ')
-                    continue;
-
-                // The two numeric-only cells (windowrule='s
-                // workspace:<N> action and monitor='s workspace=<N>)
-                // only ever accept digits.
-                if (m_focusedCell == StructuredCell::Workspace &&
-                    !std::isdigit(static_cast<unsigned char>(c)))
-                    continue;
-
-                cellText.insert(cellText.begin() + static_cast<long>(panel.caretCol), c);
-                ++panel.caretCol;
-            }
-            break;
-    }
-
-    SetStructuredCellText(panel, panel.caretRow, m_focusedCell, cellText);
-
-    panel.lineErrors.assign(panel.lines.size(), std::string());
-
-    for (std::size_t i = 0; i < panel.lines.size(); ++i)
-        ValidateRawBlockLine(panel, panel.lines[i], panel.lineErrors[i]);
 }
 
-void SettingsWindow::HandleSearchKey(
-    const XKeyEvent&,
-    KeySym keysym,
-    const std::string& typed)
+bool SettingsWindow::FileSearchEnabled() const
 {
-    switch (keysym)
-    {
-        case XK_Escape:
-            m_searchText.clear();
-            m_searchCaret = 0;
-            m_searchFocused = false;
-            return;
-
-        case XK_Return:
-        case XK_KP_Enter:
-            m_searchFocused = false;
-            return;
-
-        case XK_BackSpace:
-
-            if (m_searchCaret > 0)
-            {
-                std::size_t start = Utils::Utf8PrevBoundary(m_searchText, m_searchCaret);
-                m_searchText.erase(start, m_searchCaret - start);
-                m_searchCaret = start;
-            }
-
-            break;
-
-        case XK_Delete:
-
-            if (m_searchCaret < m_searchText.size())
-            {
-                std::size_t end = Utils::Utf8NextBoundary(m_searchText, m_searchCaret);
-                m_searchText.erase(m_searchCaret, end - m_searchCaret);
-            }
-
-            break;
-
-        case XK_Left:
-
-            if (m_searchCaret > 0)
-                m_searchCaret = Utils::Utf8PrevBoundary(m_searchText, m_searchCaret);
-
-            break;
-
-        case XK_Right:
-
-            if (m_searchCaret < m_searchText.size())
-                m_searchCaret = Utils::Utf8NextBoundary(m_searchText, m_searchCaret);
-
-            break;
-
-        case XK_Home:
-            m_searchCaret = 0;
-            break;
-
-        case XK_End:
-            m_searchCaret = m_searchText.size();
-            break;
-
-        default:
-
-            for (char c : typed)
-            {
-                m_searchText.insert(m_searchText.begin() + static_cast<long>(m_searchCaret), c);
-                ++m_searchCaret;
-            }
-
-            m_scrollOffset = 0;
-            break;
-    }
+    for (const auto& field : m_fields)
+        if (field.option->key == "launcher.file_search") return field.loadedValue == "true";
+    return false;
 }
 
-void SettingsWindow::ToggleBoolField(
-    Field& field) const
+void SettingsWindow::ToggleBoolField(Field& field)
 {
     field.currentValue = (field.currentValue == "true") ? "false" : "true";
+    if (field.option->key != "launcher.file_search") return;
+    if (!Save(&field))
+    {
+        field.currentValue = field.loadedValue;
+        return;
+    }
+    if (FileSearchEnabled()) m_locations = SearchPaths::Volumes();
+    ShowStatus(ReloadRunningKohiko("reloadsearch") ? "Search preference saved."
+                                                   : "Saved. Could not reach Kohiko to apply this change.");
 }
 
 void SettingsWindow::CycleEnumField(
@@ -1467,6 +1447,11 @@ void SettingsWindow::ValidateField(
 {
     const std::string& value = field.currentValue;
     field.error.clear();
+    if (field.option->key == "launcher.search_directories" ||
+        field.option->key == "launcher.excluded_directories" || field.option->key == "launcher.disabled_volumes")
+        for (auto& path : Utils::Split(value, ';'))
+            if (!Utils::Trim(path).empty() && !SearchPaths::Allowed(Utils::Trim(path)))
+                field.error = "Use absolute personal paths separated by semicolons";
 
     switch (field.option->type)
     {
@@ -1878,9 +1863,9 @@ void SettingsWindow::DrawDefaults(int x, int& y, int width)
     int labelWidth = std::clamp(width / 3, 160, 240);
     auto draw = [&](const Rect& box, std::string text, const std::string& icon, bool active) {
         XSetForeground(m_display, m_gc, m_fieldPixel);
-        XFillRectangle(m_display, m_window, m_gc, box.x, box.y, box.width, box.height);
+        XFillRectangle(m_display, m_frame, m_gc, box.x, box.y, box.width, box.height);
         XSetForeground(m_display, m_gc, active ? m_accentPixel : m_borderPixel);
-        XDrawRectangle(m_display, m_window, m_gc, box.x, box.y, box.width - 1, box.height - 1);
+        XDrawRectangle(m_display, m_frame, m_gc, box.x, box.y, box.width - 1, box.height - 1);
         if (!icon.empty() && box.y >= m_contentRect.y && box.Bottom() <= m_contentRect.Bottom())
         {
             if (auto image = imlib_load_image(icon.c_str()))
@@ -1888,7 +1873,7 @@ void SettingsWindow::DrawDefaults(int x, int& y, int width)
                 imlib_context_set_display(m_display);
                 imlib_context_set_visual(DefaultVisual(m_display, m_screen));
                 imlib_context_set_colormap(DefaultColormap(m_display, m_screen));
-                imlib_context_set_drawable(m_window);
+                imlib_context_set_drawable(m_frame);
                 imlib_context_set_image(image);
                 imlib_render_image_on_drawable_at_size(box.x + 7, box.y + 6, 18, 18);
                 imlib_free_image();
@@ -1915,8 +1900,8 @@ void SettingsWindow::DrawDefaults(int x, int& y, int width)
             int right = box.Right() - 15, mid = box.y + 14;
             int dy = i == m_expandedHandler ? -4 : 4;
             XSetForeground(m_display, m_gc, m_mutedPixel);
-            XDrawLine(m_display, m_window, m_gc, right - 4, mid, right, mid + dy);
-            XDrawLine(m_display, m_window, m_gc, right, mid + dy, right + 4, mid);
+            XDrawLine(m_display, m_frame, m_gc, right - 4, mid, right, mid + dy);
+            XDrawLine(m_display, m_frame, m_gc, right, mid + dy, right + 4, mid);
             m_appHits.push_back({box, i, -1});
         }
         y += 40;
@@ -1933,7 +1918,7 @@ void SettingsWindow::DrawDefaults(int x, int& y, int width)
     }
 }
 
-void SettingsWindow::Save()
+bool SettingsWindow::Save(Field* immediate)
 {
     // A chooser or editor may have saved new rules since this window
     // opened. Apply only our dirty controls to the current file.
@@ -1942,15 +1927,14 @@ void SettingsWindow::Save()
     if (!current.Load(m_configPath) && (std::filesystem::exists(m_configPath, readError) || readError))
     {
         ShowStatus("Could not read current configuration.");
-        return;
+        return false;
     }
     int applied = 0;
     int skipped = 0;
 
     auto applyField = [&](Field& field)
     {
-        if (!FieldDirty(field))
-            return;
+        if (immediate ? immediate != &field : !FieldDirty(field)) return;
 
         ValidateField(field);
 
@@ -1972,8 +1956,7 @@ void SettingsWindow::Save()
 
     for (RawBlockPanel& panel : m_rawBlocks)
     {
-        if (!RawBlockDirty(panel))
-            continue;
+        if (immediate || !RawBlockDirty(panel)) continue;
 
         bool anyError = std::any_of(
             panel.lineErrors.begin(), panel.lineErrors.end(),
@@ -2002,10 +1985,15 @@ void SettingsWindow::Save()
     if (error || !current.Save(m_configPath))
     {
         ShowStatus("Couldn't write " + m_configPath + " - check its permissions.");
-        return;
+        return false;
     }
 
     m_writer = std::move(current);
+    if (immediate)
+    {
+        immediate->loadedValue = immediate->currentValue;
+        return true;
+    }
     for (auto* fields : {&m_fields, &m_workspaceFields})
         for (auto& field : *fields)
             if (field.error.empty())
@@ -2040,10 +2028,12 @@ void SettingsWindow::Save()
     // merge was that you should never have to leave Settings, or
     // restart Kohiko, just to confirm a change actually took).
     ShowStatus(message.str());
+    return true;
 }
 
 void SettingsWindow::ResetVisibleToDefault()
 {
+    ClearFocus();
     for (Field* field : VisibleFields())
     {
         field->currentValue = field->option->defaultValue;
@@ -2066,25 +2056,16 @@ void SettingsWindow::ResetVisibleToDefault()
     ShowStatus("Reset to defaults - not yet saved. Click Save to write to disk.");
 }
 
-void SettingsWindow::ReloadRunningKohiko() const
+bool SettingsWindow::ReloadRunningKohiko(const char* action) const
 {
-    // Best-effort: kohikoctl silently no-ops (nonzero exit, ignored
-    // here) if Kohiko isn't actually running - e.g. someone poking at
-    // Kohiko Settings without a Kohiko session up at all. Reusing
-    // kohikoctl rather than talking IPCServer's protocol directly
-    // keeps this file from needing to know that protocol at all.
     pid_t pid = fork();
-
     if (pid == 0)
     {
-        execlp("kohikoctl", "kohikoctl", "reload", static_cast<char*>(nullptr));
+        execlp("kohikoctl", "kohikoctl", action, static_cast<char*>(nullptr));
         _exit(127);
     }
-    else if (pid > 0)
-    {
-        int status = 0;
-        waitpid(pid, &status, 0);
-    }
+    int status = 0;
+    return pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && !WEXITSTATUS(status);
 }
 
 void SettingsWindow::ShowStatus(
@@ -2162,20 +2143,20 @@ void SettingsWindow::DrawCheckbox(
     bool checked)
 {
     XSetForeground(m_display, m_gc, m_fieldPixel);
-    XFillRectangle(m_display, m_window, m_gc, rect.x, rect.y, static_cast<unsigned int>(rect.width), static_cast<unsigned int>(rect.height));
+    XFillRectangle(m_display, m_frame, m_gc, rect.x, rect.y, static_cast<unsigned int>(rect.width),
+                   static_cast<unsigned int>(rect.height));
 
     XSetForeground(m_display, m_gc, checked ? m_accentPixel : m_borderPixel);
-    XDrawRectangle(m_display, m_window, m_gc, rect.x, rect.y, static_cast<unsigned int>(rect.width - 1), static_cast<unsigned int>(rect.height - 1));
+    XDrawRectangle(m_display, m_frame, m_gc, rect.x, rect.y, static_cast<unsigned int>(rect.width - 1),
+                   static_cast<unsigned int>(rect.height - 1));
 
     if (checked)
     {
         int pad = 4;
         XSetForeground(m_display, m_gc, m_accentPixel);
-        XFillRectangle(
-            m_display, m_window, m_gc,
-            rect.x + pad, rect.y + pad,
-            static_cast<unsigned int>(std::max(1, rect.width - 2 * pad)),
-            static_cast<unsigned int>(std::max(1, rect.height - 2 * pad)));
+        XFillRectangle(m_display, m_frame, m_gc, rect.x + pad, rect.y + pad,
+                       static_cast<unsigned int>(std::max(1, rect.width - 2 * pad)),
+                       static_cast<unsigned int>(std::max(1, rect.height - 2 * pad)));
     }
 }
 
@@ -2188,10 +2169,12 @@ void SettingsWindow::DrawButton(
     unsigned long background = !enabled ? m_panelPixel : (primary ? m_accentPixel : m_fieldPixel);
 
     XSetForeground(m_display, m_gc, background);
-    XFillRectangle(m_display, m_window, m_gc, rect.x, rect.y, static_cast<unsigned int>(rect.width), static_cast<unsigned int>(rect.height));
+    XFillRectangle(m_display, m_frame, m_gc, rect.x, rect.y, static_cast<unsigned int>(rect.width),
+                   static_cast<unsigned int>(rect.height));
 
     XSetForeground(m_display, m_gc, m_borderPixel);
-    XDrawRectangle(m_display, m_window, m_gc, rect.x, rect.y, static_cast<unsigned int>(rect.width - 1), static_cast<unsigned int>(rect.height - 1));
+    XDrawRectangle(m_display, m_frame, m_gc, rect.x, rect.y, static_cast<unsigned int>(rect.width - 1),
+                   static_cast<unsigned int>(rect.height - 1));
 
     unsigned long textPixel = !enabled ? m_mutedPixel : (primary ? m_backgroundPixel : m_foregroundPixel);
     int textWidth = m_font.TextWidth(label);
@@ -2237,14 +2220,22 @@ void SettingsWindow::Redraw()
     if (!m_xftDraw || !m_gc)
         return;
 
+    if (!m_frame)
+    {
+        m_frame = XCreatePixmap(m_display, m_window, m_geometry.width, m_geometry.height,
+                                DefaultDepth(m_display, m_screen));
+        XftDrawChange(m_xftDraw, m_frame);
+    }
     XSetForeground(m_display, m_gc, m_backgroundPixel);
-    XFillRectangle(m_display, m_window, m_gc, 0, 0, static_cast<unsigned int>(m_geometry.width), static_cast<unsigned int>(m_geometry.height));
+    XFillRectangle(m_display, m_frame, m_gc, 0, 0, static_cast<unsigned int>(m_geometry.width),
+                   static_cast<unsigned int>(m_geometry.height));
 
     int sidebarWidth = 0;
     LayoutAndDrawSidebar(sidebarWidth);
     LayoutAndDrawTopBar(sidebarWidth);
     LayoutAndDrawContent(sidebarWidth);
     LayoutAndDrawBottomBar();
+    XCopyArea(m_display, m_frame, m_window, m_gc, 0, 0, m_geometry.width, m_geometry.height, 0, 0);
 
     XFlush(m_display);
 }
@@ -2258,7 +2249,8 @@ void SettingsWindow::LayoutAndDrawSidebar(
     m_sidebarRect = Rect{0, 0, width, m_geometry.height};
 
     XSetForeground(m_display, m_gc, m_panelPixel);
-    XFillRectangle(m_display, m_window, m_gc, 0, 0, static_cast<unsigned int>(width), static_cast<unsigned int>(m_geometry.height));
+    XFillRectangle(m_display, m_frame, m_gc, 0, 0, static_cast<unsigned int>(width),
+                   static_cast<unsigned int>(m_geometry.height));
 
     m_categoryRects.clear();
 
@@ -2274,7 +2266,7 @@ void SettingsWindow::LayoutAndDrawSidebar(
         if (selected)
         {
             XSetForeground(m_display, m_gc, m_accentPixel);
-            XFillRectangle(m_display, m_window, m_gc, 0, y, 3, static_cast<unsigned int>(rowH));
+            XFillRectangle(m_display, m_frame, m_gc, 0, y, 3, static_cast<unsigned int>(rowH));
         }
 
         unsigned long textPixel = selected ? m_foregroundPixel : m_mutedPixel;
@@ -2290,24 +2282,107 @@ void SettingsWindow::LayoutAndDrawTopBar(
     m_searchRect = Rect{sidebarWidth + 16, 10, std::max(100, m_geometry.width - sidebarWidth - 32), kTopBarHeight - 20};
 
     XSetForeground(m_display, m_gc, m_fieldPixel);
-    XFillRectangle(m_display, m_window, m_gc, m_searchRect.x, m_searchRect.y, static_cast<unsigned int>(m_searchRect.width), static_cast<unsigned int>(m_searchRect.height));
+    XFillRectangle(m_display, m_frame, m_gc, m_searchRect.x, m_searchRect.y,
+                   static_cast<unsigned int>(m_searchRect.width), static_cast<unsigned int>(m_searchRect.height));
 
     XSetForeground(m_display, m_gc, m_searchFocused ? m_accentPixel : m_borderPixel);
-    XDrawRectangle(m_display, m_window, m_gc, m_searchRect.x, m_searchRect.y, static_cast<unsigned int>(m_searchRect.width - 1), static_cast<unsigned int>(m_searchRect.height - 1));
+    XDrawRectangle(m_display, m_frame, m_gc, m_searchRect.x, m_searchRect.y,
+                   static_cast<unsigned int>(m_searchRect.width - 1),
+                   static_cast<unsigned int>(m_searchRect.height - 1));
 
     bool showPlaceholder = m_searchText.empty() && !m_searchFocused;
     std::string display = showPlaceholder ? "Search settings..." : m_searchText;
     unsigned long pixel = showPlaceholder ? m_mutedPixel : m_foregroundPixel;
 
     int baseline = m_searchRect.y + m_searchRect.height / 2 + m_font.Ascent() / 2;
-    DrawText(m_searchRect.x + 10, baseline, display, pixel);
-
     if (m_searchFocused)
+        DrawInput(m_searchRect, m_searchText, m_searchRect.x + 10, baseline, m_searchCaret);
+    else
+        DrawText(m_searchRect.x + 10, baseline, display, pixel);
+}
+
+void SettingsWindow::DrawInput(const Rect& rect, const std::string& value, int start, int baseline, size_t caret)
+{
+    m_start = start;
+    m_value = value;
+    if (m_edit.caret != caret) m_edit.Reset(caret);
+    bool top = rect.y == m_searchRect.y && m_searchFocused;
+    int y = top ? rect.y : std::max(rect.y, m_contentRect.y);
+    int h = (top ? rect.Bottom() : std::min(m_contentRect.Bottom(), rect.Bottom())) - y;
+    if (h <= 0) return;
+    auto line = m_edit.Measure(value, m_font, start, rect.Right() - start - 6);
+    XRectangle clip{short(start), short(y), static_cast<unsigned short>(std::max(1, rect.Right() - start - 4)),
+                    static_cast<unsigned short>(h)};
+    auto set = [&](XRectangle& area)
     {
-        int caretX = m_searchRect.x + 10 + m_font.TextWidth(m_searchText.substr(0, m_searchCaret));
-        XSetForeground(m_display, m_gc, m_foregroundPixel);
-        XFillRectangle(m_display, m_window, m_gc, caretX, m_searchRect.y + 6, 2, static_cast<unsigned int>(m_searchRect.height - 12));
+        XSetClipRectangles(m_display, m_gc, 0, 0, &area, 1, Unsorted);
+        XftDrawSetClipRectangles(m_xftDraw, 0, 0, &area, 1);
+    };
+    set(clip);
+    XSetForeground(m_display, m_gc, BlendPixels(m_accentPixel, m_backgroundPixel, .55f));
+    if (line.right > line.left)
+        XFillRectangle(m_display, m_frame, m_gc, line.left, baseline - m_font.Ascent(), line.right - line.left,
+                       m_font.Height());
+    DrawText(line.x, baseline, value, m_foregroundPixel);
+    XSetForeground(m_display, m_gc, m_accentPixel);
+    XFillRectangle(m_display, m_frame, m_gc, line.cursor, baseline - m_font.Ascent(), 2, m_font.Height());
+    if (top)
+    {
+        XSetClipMask(m_display, m_gc, None);
+        XftDrawSetClip(m_xftDraw, None);
     }
+    else
+    {
+        XRectangle content{short(m_contentRect.x), short(m_contentRect.y),
+                           static_cast<unsigned short>(m_contentRect.width),
+                           static_cast<unsigned short>(m_contentRect.height)};
+        set(content);
+    }
+}
+
+void SettingsWindow::DrawSearch(int x, int& y, int width)
+{
+    const bool enabled = FileSearchEnabled();
+    std::string status = "Apps only  ·  Indexing paused  ·  Saved index retained";
+    if (enabled)
+    {
+        std::ifstream input(SearchPaths::Cache() / "status");
+        if (!std::getline(input, status)) status = "Waiting for index status…";
+    }
+    DrawText(x, y + 19, "File index", m_accentPixel);
+    m_rebuild = {x + width - 108, y, 108, 28};
+    DrawButton(m_rebuild, "Rebuild", enabled, false);
+    y += 44;
+    DrawText(x, y, status, m_foregroundPixel);
+    y += 30;
+    DrawText(x, y, "Search locations", m_accentPixel);
+    y += 10;
+    m_volumes.clear();
+    std::vector<std::string> disabled;
+    for (auto f : VisibleFields())
+        if (f->option->key == "launcher.disabled_volumes") disabled = Utils::Split(f->currentValue, ';');
+    for (auto& p : disabled)
+        p = Utils::Trim(p);
+    for (const auto& path : m_locations)
+    {
+        Rect box{x, y, width, 31};
+        m_volumes.emplace_back(box, path);
+        DrawCheckbox({x, y + 6, 18, 18}, std::find(disabled.begin(), disabled.end(), path) == disabled.end());
+        std::string label = std::getenv("HOME") && path == std::getenv("HOME") ? "Home folder" : path;
+        DrawText(x + 30, y + 21, label, m_foregroundPixel);
+        y += 31;
+    }
+    y += 26;
+    DrawText(x, y, "Local folders and exclusions", m_accentPixel);
+    y += 24;
+    for (auto& text :
+         WrapText("Enter absolute paths separated by semicolons. Remove a path to undo it. Save applies changes.",
+                  width))
+    {
+        DrawText(x, y, text, m_mutedPixel);
+        y += 20;
+    }
+    y += 4;
 }
 
 void SettingsWindow::LayoutAndDrawContent(
@@ -2330,6 +2405,17 @@ void SettingsWindow::LayoutAndDrawContent(
     int width = std::max(100, m_contentRect.width - kRowPaddingX * 2);
     int y = m_contentRect.y - m_scrollOffset + 12;
 
+    if (m_searchText.empty() && m_categories[m_selectedCategory].name == "General")
+    {
+        DrawText(x, y + 18, "Window management", m_accentPixel);
+        y += 46;
+        for (auto& line :
+             WrapText("Rules uses explicit placement rules. Adaptive also learns from your changes.", width))
+        {
+            DrawText(x, y, line, m_mutedPixel);
+            y += 20;
+        }
+    }
     if (DefaultsVisible()) DrawDefaults(x, y, width);
     bool searching = !m_searchText.empty();
     std::string lastGroup;
@@ -2340,6 +2426,7 @@ void SettingsWindow::LayoutAndDrawContent(
 
     for (Field* field : fields)
     {
+        if (!searching && field->option->key == "launcher.default_exclusions") DrawSearch(x, y, width);
         if (searching && field->option->category != lastCategory)
         {
             lastCategory = field->option->category;
@@ -2379,6 +2466,14 @@ void SettingsWindow::LayoutAndDrawContent(
     }
 
     m_contentTotalHeight = (y + m_scrollOffset) - m_contentRect.y;
+    if (m_contentTotalHeight > m_contentRect.height)
+    {
+        int h = m_contentRect.height;
+        XSetForeground(m_display, m_gc, m_mutedPixel);
+        XFillRectangle(m_display, m_frame, m_gc, m_contentRect.Right() - 5,
+                       m_contentRect.y + m_scrollOffset * h / m_contentTotalHeight, 3,
+                       std::max(6, h * h / m_contentTotalHeight));
+    }
 
     XSetClipMask(m_display, m_gc, None);
     XftDrawSetClip(m_xftDraw, None);
@@ -2397,7 +2492,8 @@ void SettingsWindow::LayoutAndDrawField(
     field.infoIconRect = Rect{x, y + (rowH - kInfoIconSize) / 2, kInfoIconSize, kInfoIconSize};
 
     XSetForeground(m_display, m_gc, m_mutedPixel);
-    XFillArc(m_display, m_window, m_gc, field.infoIconRect.x, field.infoIconRect.y, kInfoIconSize, kInfoIconSize, 0, 360 * 64);
+    XFillArc(m_display, m_frame, m_gc, field.infoIconRect.x, field.infoIconRect.y, kInfoIconSize, kInfoIconSize, 0,
+             360 * 64);
 
     int iw = m_font.TextWidth("i");
     DrawText(
@@ -2411,20 +2507,58 @@ void SettingsWindow::LayoutAndDrawField(
     if (dirty)
     {
         XSetForeground(m_display, m_gc, m_accentPixel);
-        XFillArc(m_display, m_window, m_gc, labelX, y + rowH / 2 - 3, 6, 6, 0, 360 * 64);
+        XFillArc(m_display, m_frame, m_gc, labelX, y + rowH / 2 - 3, 6, 6, 0, 360 * 64);
         labelX += 12;
     }
 
     DrawText(labelX, y + rowH / 2 + m_font.Ascent() / 2, HumanizeKey(field.option->key), m_foregroundPixel);
 
     int widgetH = 26;
-    int widgetW = kWidgetWidth;
+    int widgetW = std::min(kWidgetWidth, std::max(120, width / 2));
     int widgetX = x + width - widgetW;
     int widgetY = y + (rowH - widgetH) / 2;
 
     bool isFocused = (m_focusedField == &field);
 
-    if (field.option->type == ConfigValueType::Boolean)
+    if (field.option->key == "launcher.file_search")
+    {
+        bool on = field.currentValue == "true";
+        field.widgetRect = {labelX, y, x + width - labelX, rowH};
+        int left = x + width - 48, top = widgetY + 1;
+        XSetForeground(m_display, m_gc, on ? m_accentPixel : m_mutedPixel);
+        XFillRectangle(m_display, m_frame, m_gc, left + 12, top, 24, 24);
+        for (int dx : {0, 24})
+            XFillArc(m_display, m_frame, m_gc, left + dx, top, 24, 24, 0, 360 * 64);
+        XSetForeground(m_display, m_gc, m_backgroundPixel);
+        XFillArc(m_display, m_frame, m_gc, left + (on ? 27 : 3), top + 3, 18, 18, 0, 360 * 64);
+        if (isFocused)
+        {
+            XSetForeground(m_display, m_gc, m_accentPixel);
+            XDrawRectangle(m_display, m_frame, m_gc, left - 3, top - 3, 53, 29);
+        }
+    }
+    else if (field.option->key == ModeKey)
+    {
+        widgetW = std::min(std::max(212, widgetW), width);
+        widgetX = x + width - widgetW;
+        field.widgetRect = {widgetX, widgetY, widgetW, widgetH};
+        for (int i = 0; i < 2; i++)
+        {
+            std::string label = i ? "Adaptive" : "Rules";
+            bool active = field.currentValue == label;
+            int left = widgetX + i * widgetW / 2;
+            XSetForeground(m_display, m_gc, active ? m_accentPixel : m_mutedPixel);
+            XDrawArc(m_display, m_frame, m_gc, left + 5, widgetY + 6, 13, 13, 0, 360 * 64);
+            if (active) XFillArc(m_display, m_frame, m_gc, left + 8, widgetY + 9, 8, 8, 0, 360 * 64);
+            DrawText(left + 26, widgetY + 18, label, active ? m_accentPixel : m_foregroundPixel);
+        }
+        if (isFocused)
+        {
+            XSetForeground(m_display, m_gc, m_accentPixel);
+            XDrawRectangle(m_display, m_frame, m_gc, widgetX, widgetY, widgetW - 1, widgetH - 1);
+        }
+    }
+    else if (field.option->type == ConfigValueType::Boolean)
     {
         widgetW = kCheckboxSize;
         widgetH = kCheckboxSize;
@@ -2432,6 +2566,11 @@ void SettingsWindow::LayoutAndDrawField(
         widgetY = y + (rowH - widgetH) / 2;
         field.widgetRect = Rect{widgetX, widgetY, widgetW, widgetH};
         DrawCheckbox(field.widgetRect, field.currentValue == "true");
+        if (isFocused)
+        {
+            XSetForeground(m_display, m_gc, m_accentPixel);
+            XDrawRectangle(m_display, m_frame, m_gc, widgetX - 3, widgetY - 3, widgetW + 5, widgetH + 5);
+        }
     }
     else
     {
@@ -2439,10 +2578,12 @@ void SettingsWindow::LayoutAndDrawField(
 
         bool hasError = !field.error.empty();
         XSetForeground(m_display, m_gc, m_fieldPixel);
-        XFillRectangle(m_display, m_window, m_gc, widgetX, widgetY, static_cast<unsigned int>(widgetW), static_cast<unsigned int>(widgetH));
+        XFillRectangle(m_display, m_frame, m_gc, widgetX, widgetY, static_cast<unsigned int>(widgetW),
+                       static_cast<unsigned int>(widgetH));
 
         XSetForeground(m_display, m_gc, hasError ? m_errorPixel : (isFocused ? m_accentPixel : m_borderPixel));
-        XDrawRectangle(m_display, m_window, m_gc, widgetX, widgetY, static_cast<unsigned int>(widgetW - 1), static_cast<unsigned int>(widgetH - 1));
+        XDrawRectangle(m_display, m_frame, m_gc, widgetX, widgetY, static_cast<unsigned int>(widgetW - 1),
+                       static_cast<unsigned int>(widgetH - 1));
 
         int textX = widgetX + 8;
 
@@ -2450,36 +2591,33 @@ void SettingsWindow::LayoutAndDrawField(
         {
             unsigned long swatch = ParseColorLiteral(field.currentValue, m_borderPixel);
             XSetForeground(m_display, m_gc, swatch);
-            XFillRectangle(m_display, m_window, m_gc, widgetX + 4, widgetY + 4, 18, static_cast<unsigned int>(widgetH - 8));
+            XFillRectangle(m_display, m_frame, m_gc, widgetX + 4, widgetY + 4, 18,
+                           static_cast<unsigned int>(widgetH - 8));
             XSetForeground(m_display, m_gc, m_borderPixel);
-            XDrawRectangle(m_display, m_window, m_gc, widgetX + 4, widgetY + 4, 17, static_cast<unsigned int>(widgetH - 9));
+            XDrawRectangle(m_display, m_frame, m_gc, widgetX + 4, widgetY + 4, 17,
+                           static_cast<unsigned int>(widgetH - 9));
             textX = widgetX + 4 + 18 + 8;
         }
 
-        std::string displayValue = field.currentValue;
-
-        if (!isFocused)
+        int baseline = widgetY + widgetH / 2 + m_font.Ascent() / 2;
+        if (isFocused && field.option->type != ConfigValueType::Enum)
+            DrawInput(field.widgetRect, field.currentValue, textX, baseline, m_fieldCaret);
+        else
         {
-            int maxTextWidth = widgetX + widgetW - 8 - textX;
-
-            while (!displayValue.empty() && m_font.TextWidth(displayValue) > maxTextWidth)
-                displayValue.pop_back();
-
-            if (displayValue.size() < field.currentValue.size() && displayValue.size() > 3)
-                displayValue = displayValue.substr(0, displayValue.size() - 3) + "...";
+            auto displayValue = field.currentValue;
+            int limit = widgetX + widgetW - textX - 24;
+            if (m_font.TextWidth(displayValue) > limit)
+            {
+                size_t p = 0;
+                while (p < displayValue.size() && m_font.TextWidth(displayValue.substr(0, p)) < limit - 10)
+                    p = Utils::Utf8NextBoundary(displayValue, p);
+                displayValue.resize(p);
+                displayValue += "…";
+            }
+            DrawText(textX, baseline, displayValue, m_foregroundPixel);
         }
-
-        DrawText(textX, widgetY + widgetH / 2 + m_font.Ascent() / 2, displayValue, m_foregroundPixel);
-
         if (field.option->type == ConfigValueType::Enum)
-            DrawText(widgetX + widgetW - 16, widgetY + widgetH / 2 + m_font.Ascent() / 2, "v", m_mutedPixel);
-
-        if (isFocused)
-        {
-            int caretX = textX + m_font.TextWidth(field.currentValue.substr(0, m_fieldCaret));
-            XSetForeground(m_display, m_gc, m_foregroundPixel);
-            XFillRectangle(m_display, m_window, m_gc, caretX, widgetY + 4, 2, static_cast<unsigned int>(widgetH - 8));
-        }
+            DrawText(widgetX + widgetW - 18, baseline, "▾", m_mutedPixel);
     }
 
     int consumed = rowH;
@@ -2521,7 +2659,8 @@ void SettingsWindow::LayoutAndDrawField(
             + 10;
 
         XSetForeground(m_display, m_gc, m_panelPixel);
-        XFillRectangle(m_display, m_window, m_gc, x, panelY, static_cast<unsigned int>(width), static_cast<unsigned int>(panelHeight));
+        XFillRectangle(m_display, m_frame, m_gc, x, panelY, static_cast<unsigned int>(width),
+                       static_cast<unsigned int>(panelHeight));
 
         int ty = panelY + 12 + m_font.Ascent();
 
@@ -2563,7 +2702,7 @@ void SettingsWindow::LayoutAndDrawRawBlock(
     {
         int tw = m_font.TextWidth(panel.title);
         XSetForeground(m_display, m_gc, m_accentPixel);
-        XFillArc(m_display, m_window, m_gc, x + tw + 10, y + 4, 6, 6, 0, 360 * 64);
+        XFillArc(m_display, m_frame, m_gc, x + tw + 10, y + 4, 6, 6, 0, 360 * 64);
     }
 
     int helpY = titleY + 20;
@@ -2582,10 +2721,12 @@ void SettingsWindow::LayoutAndDrawRawBlock(
     panel.textAreaRect = Rect{x, textAreaY, width, textAreaH};
 
     XSetForeground(m_display, m_gc, m_fieldPixel);
-    XFillRectangle(m_display, m_window, m_gc, x, textAreaY, static_cast<unsigned int>(width), static_cast<unsigned int>(textAreaH));
+    XFillRectangle(m_display, m_frame, m_gc, x, textAreaY, static_cast<unsigned int>(width),
+                   static_cast<unsigned int>(textAreaH));
 
     XSetForeground(m_display, m_gc, (m_focusedRawBlock == &panel) ? m_accentPixel : m_borderPixel);
-    XDrawRectangle(m_display, m_window, m_gc, x, textAreaY, static_cast<unsigned int>(width - 1), static_cast<unsigned int>(textAreaH - 1));
+    XDrawRectangle(m_display, m_frame, m_gc, x, textAreaY, static_cast<unsigned int>(width - 1),
+                   static_cast<unsigned int>(textAreaH - 1));
 
     XRectangle innerClip{
         static_cast<short>(x), static_cast<short>(textAreaY),
@@ -2597,14 +2738,11 @@ void SettingsWindow::LayoutAndDrawRawBlock(
     for (std::size_t i = 0; i < panel.lines.size() && static_cast<int>(i) < kRawBlockMaxLines; ++i)
     {
         bool lineHasError = i < panel.lineErrors.size() && !panel.lineErrors[i].empty();
-        DrawText(x + 8, ly, panel.lines[i], lineHasError ? m_errorPixel : m_foregroundPixel);
-
         if (m_focusedRawBlock == &panel && panel.caretRow == i)
-        {
-            int caretX = x + 8 + m_font.TextWidth(panel.lines[i].substr(0, panel.caretCol));
-            XSetForeground(m_display, m_gc, m_foregroundPixel);
-            XFillRectangle(m_display, m_window, m_gc, caretX, ly - m_font.Ascent(), 2, static_cast<unsigned int>(m_font.Height()));
-        }
+            DrawInput({x, ly - m_font.Ascent(), width, m_font.Height()}, panel.lines[i], x + 8, ly,
+                      panel.caretCol);
+        else
+            DrawText(x + 8, ly, panel.lines[i], lineHasError ? m_errorPixel : m_foregroundPixel);
 
         ly += kRawBlockLineH;
     }
@@ -2652,7 +2790,7 @@ void SettingsWindow::LayoutAndDrawStructuredBlock(
     {
         int tw = m_font.TextWidth(panel.title);
         XSetForeground(m_display, m_gc, m_accentPixel);
-        XFillArc(m_display, m_window, m_gc, x + tw + 10, y + 4, 6, 6, 0, 360 * 64);
+        XFillArc(m_display, m_frame, m_gc, x + tw + 10, y + 4, 6, 6, 0, 360 * 64);
     }
 
     int helpY = titleY + 20;
@@ -2677,11 +2815,11 @@ void SettingsWindow::LayoutAndDrawStructuredBlock(
         bool focused = (m_focusedRawBlock == &panel) && (panel.caretRow == row) && (m_focusedCell == cell);
 
         XSetForeground(m_display, m_gc, m_fieldPixel);
-        XFillRectangle(m_display, m_window, m_gc, rect.x, rect.y,
-            static_cast<unsigned int>(rect.width), static_cast<unsigned int>(rect.height));
+        XFillRectangle(m_display, m_frame, m_gc, rect.x, rect.y, static_cast<unsigned int>(rect.width),
+                       static_cast<unsigned int>(rect.height));
         XSetForeground(m_display, m_gc, focused ? m_accentPixel : m_borderPixel);
-        XDrawRectangle(m_display, m_window, m_gc, rect.x, rect.y,
-            static_cast<unsigned int>(rect.width - 1), static_cast<unsigned int>(rect.height - 1));
+        XDrawRectangle(m_display, m_frame, m_gc, rect.x, rect.y, static_cast<unsigned int>(rect.width - 1),
+                       static_cast<unsigned int>(rect.height - 1));
 
         int textStartX = rect.x + 6;
         bool showingPlaceholder = value.empty() && !focused;
@@ -2691,17 +2829,12 @@ void SettingsWindow::LayoutAndDrawStructuredBlock(
             static_cast<unsigned short>(rect.width), static_cast<unsigned short>(rect.height)};
         XftDrawSetClipRectangles(m_xftDraw, 0, 0, &clip, 1);
 
-        DrawText(textStartX, rect.y + rect.height / 2 + m_font.Ascent() / 2,
-            showingPlaceholder ? placeholder : value,
-            showingPlaceholder ? m_mutedPixel : m_foregroundPixel);
-
+        int baseline = rect.y + rect.height / 2 + m_font.Ascent() / 2;
         if (focused)
-        {
-            int caretX = textStartX + m_font.TextWidth(value.substr(0, panel.caretCol));
-            XSetForeground(m_display, m_gc, m_foregroundPixel);
-            XFillRectangle(m_display, m_window, m_gc, caretX, rect.y + 4, 2,
-                static_cast<unsigned int>(rect.height - 8));
-        }
+            DrawInput(rect, value, textStartX, baseline, panel.caretCol);
+        else
+            DrawText(textStartX, baseline, showingPlaceholder ? placeholder : value,
+                     showingPlaceholder ? m_mutedPixel : m_foregroundPixel);
 
         XRectangle contentClip{
             static_cast<short>(m_contentRect.x), static_cast<short>(m_contentRect.y),
@@ -2835,7 +2968,8 @@ void SettingsWindow::LayoutAndDrawBottomBar()
     int barY = m_geometry.height - kBottomBarHeight;
 
     XSetForeground(m_display, m_gc, m_panelPixel);
-    XFillRectangle(m_display, m_window, m_gc, 0, barY, static_cast<unsigned int>(m_geometry.width), static_cast<unsigned int>(kBottomBarHeight));
+    XFillRectangle(m_display, m_frame, m_gc, 0, barY, static_cast<unsigned int>(m_geometry.width),
+                   static_cast<unsigned int>(kBottomBarHeight));
 
     int buttonW = 100;
     int buttonH = 30;

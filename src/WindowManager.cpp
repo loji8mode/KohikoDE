@@ -1618,6 +1618,14 @@ std::string WindowManager::HandleIpcCommand(const std::string& request)
         return "ok";
     }
 
+    if (verb == "reloadsearch")
+    {
+        Config next;
+        if (!next.Load(m_configPath)) return "error: cannot load search preferences";
+        m_launcher.ConfigureSearch(SearchPaths::From(next));
+        return "ok";
+    }
+
     if (verb == "reloadlauncher")
     {
         m_launcher.ReloadDesktopEntries();
@@ -3156,10 +3164,16 @@ void WindowManager::ReloadConfig()
     m_config = std::move(next);
     m_placement.Select(ReadMode(m_config));
     if (modeOnly)
-        return; // No regrabs, redraw, restack or mutation of the live window graph.
+    {
+        if (m_launcher.FileSearch() != m_config.GetBool("launcher.file_search", true))
+            m_launcher.ConfigureSearch(SearchPaths::From(m_config));
+        return; // No regrabs, restack or mutation of the live window graph.
+    }
 
     m_keyboard.Configure(m_config);
     m_mouse.Configure(m_config);
+    m_launcher.Configure(m_config, MonitorForModal().Geometry());
+    m_notepad.Configure(m_config, MonitorForModal().Geometry());
 
     m_windowRules = LoadWindowRules(m_config);
     m_monitors.SetRules(LoadMonitorRules(m_config));
@@ -3689,23 +3703,18 @@ std::string WindowManager::DumpLauncherJson() const
     std::ostringstream out;
 
     out << "{\"open\":" << (m_launcher.IsOpen() ? "true" : "false")
-        << ",\"query\":" << Json::String(m_launcher.Query())
-        << ",\"selected\":" << m_launcher.SelectedIndex()
-        << ",\"scroll\":" << m_launcher.ScrollOffset()
-        << ",\"matches\":" << m_launcher.MatchCount()
-        << ",\"rows\":" << m_launcher.VisibleRows()
-        << ",\"file_pending\":" << m_launcher.FilePending()
-        << ",\"files\":" << m_launcher.FileCount()
-        << ",\"decodes\":" << m_launcher.Decodes()
+        << ",\"query\":" << Json::String(m_launcher.Query()) << ",\"selected\":" << m_launcher.SelectedIndex()
+        << ",\"scroll\":" << m_launcher.ScrollOffset() << ",\"matches\":" << m_launcher.MatchCount()
+        << ",\"rows\":" << m_launcher.VisibleRows() << ",\"file_pending\":" << m_launcher.FilePending()
+        << ",\"file_search\":" << (m_launcher.FileSearch() ? "true" : "false")
+        << ",\"index_active\":" << (m_launcher.IndexActive() ? "true" : "false")
+        << ",\"placeholder\":" << Json::String(m_launcher.Placeholder())
+        << ",\"files\":" << m_launcher.FileCount() << ",\"decodes\":" << m_launcher.Decodes()
         << ",\"selected_label\":" << Json::String(m_launcher.SelectedLabel())
-        << ",\"x\":" << m_launcher.Geometry().x
-        << ",\"y\":" << m_launcher.Geometry().y
-        << ",\"width\":" << m_launcher.Geometry().width
-        << ",\"height\":" << m_launcher.Geometry().height
-        << ",\"workspace\":" << FocusedWorkspaceId()
-        << ",\"window\":" << m_launcher.WindowId()
-        << ",\"focus_target\":" << m_focusBeforeModal
-        << "}";
+        << ",\"x\":" << m_launcher.Geometry().x << ",\"y\":" << m_launcher.Geometry().y
+        << ",\"width\":" << m_launcher.Geometry().width << ",\"height\":" << m_launcher.Geometry().height
+        << ",\"workspace\":" << FocusedWorkspaceId() << ",\"window\":" << m_launcher.WindowId()
+        << ",\"focus_target\":" << m_focusBeforeModal << "}";
 
     return out.str();
 }
