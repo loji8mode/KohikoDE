@@ -17,12 +17,11 @@
 
 set -u
 
-SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT="$SCRIPT_DIR/.."
 APP="${1:-$REPO_ROOT/build/kohiko-bluetooth-fakebus}"
 PROBE="${2:-$REPO_ROOT/build/x11_probe}"
 INPUT="${3:-$REPO_ROOT/build/x11_input}"
-BASELINE_NOTE="${NATIVE_TEST_BLOCKING_BASELINE:-0}"
 
 command -v Xvfb >/dev/null 2>&1 || { echo "SKIP: Xvfb not available."; exit 0; }
 for b in "$APP" "$PROBE" "$INPUT"; do [ -x "$b" ] || { echo "SKIP: $b not built."; exit 0; }; done

@@ -1,7 +1,7 @@
 #!/bin/sh
 # No access to the logged-in user's D-Bus session, device services or audio graph.
 set -eu
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 BIN=${1:-$ROOT}
 for tool in Xvfb xdotool xvfb-run; do
     command -v "$tool" >/dev/null || { echo "SKIP: missing $tool"; exit 0; }

@@ -39,7 +39,7 @@
 
 set -u
 
-SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT="$SCRIPT_DIR/.."
 KOHIKO_BIN="${1:-$REPO_ROOT/kohiko}"
 AUDIO_TRAY_BIN="${2:-$REPO_ROOT/kohiko-audio-tray}"
@@ -299,8 +299,7 @@ MODID=$(pactl load-module module-null-sink sink_name=realheadphones \
 CONNECT_TOAST_WIN=""
 if wait_for_one_new_window "$WORKDIR/baseline_ids.txt" "$WORKDIR/new_after_connect.txt"; then
     NEW_COUNT=$(wc -l < "$WORKDIR/new_after_connect.txt")
-    check "$NEW_COUNT" "1" "connecting one device produced exactly one new top-level window - not two (the "\
-"old per-node monitor-source duplicate), not zero"
+    check "$NEW_COUNT" "1" "connecting one device produced exactly one new top-level window - not two (the old per-node monitor-source duplicate), not zero"
 
     CONNECT_TOAST_WIN=$(head -1 "$WORKDIR/new_after_connect.txt")
 
@@ -327,14 +326,11 @@ echo "-- That notification actually expires - specifically, its own window id is
 # direction.
 sleep 3
 check "$(window_ids | grep -c "^${CONNECT_TOAST_WIN}\$")" "0" \
-    "~3 real seconds after connecting (>2.5s lifetime), that specific notification window id no longer exists - "\
-"the toast disappeared cleanly"
+    "~3 real seconds after connecting (>2.5s lifetime), that specific notification window id no longer exists - the toast disappeared cleanly"
 
 window_ids > "$WORKDIR/ids_before_disconnect.txt"
 check "$(count_active_notification_windows)" "0" \
-    "...and there are zero currently-active Kohiko notification windows at this point - nothing orphaned or "\
-"left behind, checked by EWMH type across every window that currently exists (not by diffing against an "\
-"unrelated snapshot, which kohiko-audio's own legitimate, unrelated UI churn would make unreliable)"
+    "...and there are zero currently-active Kohiko notification windows at this point - nothing orphaned or left behind, checked by EWMH type across every window that currently exists (not by diffing against an unrelated snapshot, which kohiko-audio's own legitimate, unrelated UI churn would make unreliable)"
 
 echo
 echo "-- Disconnect: exactly one new Kohiko notification --"
@@ -358,8 +354,7 @@ fi
 
 echo
 echo "-- kohiko-audio's own \"default output changed\" path (notify_default_change=true) --"
-echo "-- forced explicitly via pactl set-default-sink, so this doesn't depend on this "\
-"sandbox's own WirePlumber default-node policy for virtual sinks --"
+echo "-- forced explicitly via pactl set-default-sink, so this doesn't depend on this sandbox's own WirePlumber default-node policy for virtual sinks --"
 
 pactl set-default-sink existing_hw >/dev/null 2>&1
 sleep 0.3
@@ -372,30 +367,22 @@ fi
 
 if wait_for_one_new_window "$WORKDIR/pre_default_change_ids.txt" "$WORKDIR/new_after_default_change.txt"; then
     check "$(wc -l < "$WORKDIR/new_after_default_change.txt")" "1" \
-        "forcing a default-output change with the setting enabled produces exactly one Kohiko-native toast "\
-"from kohiko-audio's own path - not the old external D-Bus mechanism, and not a duplicate"
+        "forcing a default-output change with the setting enabled produces exactly one Kohiko-native toast from kohiko-audio's own path - not the old external D-Bus mechanism, and not a duplicate"
 else
-    echo "  (no default-output-change toast observed - not a failure on its own: this sandbox's virtual sinks "\
-"don't always accept a forced default the way real hardware does; the connect/disconnect checks above already "\
-"cover the required behaviour)"
+    echo "  (no default-output-change toast observed - not a failure on its own: this sandbox's virtual sinks don't always accept a forced default the way real hardware does; the connect/disconnect checks above already cover the required behaviour)"
 fi
 
 echo
 echo "-- Final check: zero orphaned Kohiko notification windows remain, after everything above --"
 sleep 1
 check "$(count_active_notification_windows)" "0" \
-    "after connecting, disconnecting, and a forced default-output change, nothing Kohiko-notification-shaped "\
-"is left over anywhere in the window tree"
+    "after connecting, disconnecting, and a forced default-output change, nothing Kohiko-notification-shaped is left over anywhere in the window tree"
 
 echo
 echo "-- THE ACTUAL REGRESSION: zero calls to org.freedesktop.Notifications, ever --"
 
 check "$(grep -c 'member=Notify$' "$WORKDIR/dbus-traffic.log")" "0" \
-    "across the entire test - connect, disconnect, and a forced default-output change, all with "\
-"\"notify_default_change\" explicitly enabled - not one single Notify method call was made on the session bus. "\
-"This is the actual fix: the old mechanism (AudioWindow::MaybeNotifyDefaultChanged() calling an external "\
-"org.freedesktop.Notifications daemon) no longer exists, so it can't render an old, unclassified window "\
-"regardless of what notification daemon (if any) the real user's own session happens to be running"
+    "across the entire test - connect, disconnect, and a forced default-output change, all with \"notify_default_change\" explicitly enabled - not one single Notify method call was made on the session bus. This is the actual fix: the old mechanism (AudioWindow::MaybeNotifyDefaultChanged() calling an external org.freedesktop.Notifications daemon) no longer exists, so it can't render an old, unclassified window regardless of what notification daemon (if any) the real user's own session happens to be running"
 
 echo
 echo "-- Logs, for context if anything above failed --"

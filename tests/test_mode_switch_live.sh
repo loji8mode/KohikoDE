@@ -1,7 +1,7 @@
 #!/bin/sh
 # Real Settings clicks, policy changes, XIDs and client state on a private Xvfb.
 set -u
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 KOHIKO_BIN=${1:-$ROOT/kohiko}
 KOHIKOCTL=${2:-$ROOT/kohikoctl}
 TEST_CLIENT=${3:-$ROOT/build/x11_test_client}
