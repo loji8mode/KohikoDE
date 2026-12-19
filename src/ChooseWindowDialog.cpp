@@ -1,5 +1,5 @@
-#include "UiDrawing.h"
 #include "UiTheme.h"
+#include "UiDrawing.h"
 #include "ChooseWindowDialog.h"
 
 #include "Config.h"
@@ -135,20 +135,6 @@ bool ChooseWindowDialog::AlreadyOpen(Display* display)
     return found;
 }
 
-void ChooseWindowDialog::FillRect(const Rect& r, unsigned long pixel)
-{
-    XSetForeground(m_display, m_gc, pixel);
-    XFillRectangle(m_display, m_backBuffer, m_gc, r.x, r.y,
-                   static_cast<unsigned int>(r.width), static_cast<unsigned int>(r.height));
-}
-
-void ChooseWindowDialog::StrokeRect(const Rect& r, unsigned long pixel)
-{
-    XSetForeground(m_display, m_gc, pixel);
-    XDrawRectangle(m_display, m_backBuffer, m_gc, r.x, r.y,
-                   static_cast<unsigned int>(r.width - 1), static_cast<unsigned int>(r.height - 1));
-}
-
 void ChooseWindowDialog::Text(int x, int baseline, const std::string& text, const XftColor& color, bool bold)
 {
     (bold ? m_boldFont : m_font).DrawString(m_xftDraw, x, baseline, text, color);
@@ -250,9 +236,13 @@ void ChooseWindowDialog::ComputeLayout()
 
 void ChooseWindowDialog::Draw()
 {
-    FillRect(Rect{ 0, 0, m_width, m_height }, m_background);
-
     Visual* visual = DefaultVisual(m_display, m_screen);
+    UiPaintFrame frame(m_display, m_backBuffer, visual, m_width, m_height);
+    UiRound(m_display, m_backBuffer, m_gc, {0, 0, m_width, m_height}, m_background, 0);
+    auto control = [&](const Rect& rect, unsigned fill, unsigned border) {
+        UiRound(m_display, m_backBuffer, m_gc, rect, border, 7);
+        if (fill != border) UiRound(m_display, m_backBuffer, m_gc, rect.Shrunk(1), fill, 6);
+    };
     Colormap colormap = DefaultColormap(m_display, m_screen);
 
     TextColor fg(m_display, visual, colormap, m_foreground);
@@ -318,8 +308,7 @@ void ChooseWindowDialog::Draw()
             bool currentRow = hit.row == m_model.CurrentRow();
             std::string label = m_model.OptionLabel(hit.row, hit.index);
 
-            FillRect(hit.rect, selected ? m_accent : m_field);
-            StrokeRect(hit.rect, (selected || currentRow) ? m_accent : m_border);
+            control(hit.rect, selected ? m_accent : m_field, (selected || currentRow) ? m_accent : m_border);
 
             int tx = hit.rect.x + (hit.rect.width - m_font.TextWidth(label)) / 2;
             int ty = hit.rect.y + kChipPadY + m_font.Ascent();
@@ -333,8 +322,7 @@ void ChooseWindowDialog::Draw()
         bool disabled = hit.kind == Hit::Kind::Reset && !m_model.HasSavedRule();
         bool primary = hit.kind == Hit::Kind::Save;
 
-        FillRect(hit.rect, primary ? m_accent : m_field);
-        StrokeRect(hit.rect, primary ? m_accent : m_border);
+        control(hit.rect, primary ? m_accent : m_field, primary ? m_accent : m_border);
 
         int tx = hit.rect.x + (hit.rect.width - m_font.TextWidth(label)) / 2;
         int ty = hit.rect.y + (hit.rect.height - m_font.Height()) / 2 + m_font.Ascent();

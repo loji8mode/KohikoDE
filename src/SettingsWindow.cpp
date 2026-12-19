@@ -5,6 +5,7 @@
 #include "UiTheme.h"
 #include "UiDrawing.h"
 #include <fstream>
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/inotify.h>
 #include "WindowRule.h"
@@ -302,6 +303,8 @@ std::string SettingsWindow::HumanizeKey(
     if (key == "general.font") return "Desktop font";
     if (key == "ui.font") return "Interface font";
     if (key == "launcher.file_search") return "Search files and folders";
+    if (key == "notifications.enabled") return "Desktop notifications";
+    if (key == "notifications.timeout_ms") return "Timeout override (ms)";
     // "lockscreen.show_clock" -> "Show clock" - drop the namespace
     // prefix (everything through the last '.' before the final
     // segment - or, for something like "auto_start_programs" with no
@@ -545,22 +548,29 @@ void SettingsWindow::Run()
     Redraw();
     int fd = -1;
     auto cache = SearchPaths::Cache();
+    auto appsPath = NotificationAppsPath();
+    std::filesystem::path watched;
     while (m_running)
     {
-        const bool watching = m_categories[m_selectedCategory].name == "Launcher & Search" &&
-                              m_searchText.empty() && FileSearchEnabled();
-        if (!watching && fd >= 0)
+        const bool searchPage = m_categories[m_selectedCategory].name == "Launcher & Search" &&
+                                m_searchText.empty() && FileSearchEnabled();
+        const bool notificationPage = NotificationsVisible() && !appsPath.empty();
+        const auto next = searchPage ? cache : notificationPage ? appsPath.parent_path() : std::filesystem::path{};
+        if (watched != next)
         {
-            close(fd);
+            if (fd >= 0) close(fd);
             fd = -1;
-        }
-        if (watching && fd < 0)
-        {
-            fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
-            if (fd >= 0 && inotify_add_watch(fd, cache.c_str(), IN_MOVED_TO) < 0)
+            watched = next;
+            if (!watched.empty())
             {
-                close(fd);
-                fd = -1;
+                std::error_code ec;
+                if (notificationPage) std::filesystem::create_directories(watched, ec);
+                fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+                if (fd >= 0 && inotify_add_watch(fd, watched.c_str(), IN_MOVED_TO) < 0)
+                {
+                    close(fd);
+                    fd = -1;
+                }
             }
         }
         if (!XPending(m_display))
@@ -576,12 +586,14 @@ void SettingsWindow::Run()
                     for (ssize_t i = 0; i < n;)
                     {
                         auto e = reinterpret_cast<inotify_event*>(buf + i);
-                        if (e->len && !std::strcmp(e->name, "status")) changed = true;
+                        if (e->len && (searchPage ? !std::strcmp(e->name, "status") :
+                                                        appsPath.filename() == e->name)) changed = true;
                         i += sizeof(*e) + e->len;
                     }
-                if (changed && m_categories[m_selectedCategory].name == "Launcher & Search")
+                if (changed)
                 {
-                    m_locations = SearchPaths::Volumes();
+                    if (searchPage) m_locations = SearchPaths::Volumes();
+                    if (notificationPage) m_notificationApps = ReadNotificationApps();
                     Redraw();
                 }
             }
@@ -672,6 +684,12 @@ std::vector<Rect> SettingsWindow::KeyboardActions() const
     if (!m_searchText.empty()) return {};
     const auto& category = m_categories[m_selectedCategory].name;
     if (category == "General") return {m_generalAdvancedRect};
+    if (category == "Notifications")
+    {
+        std::vector<Rect> actions{m_notificationPreview, m_notificationRestore};
+        for (const auto& hit : m_notificationHits) actions.push_back(hit.rect);
+        return actions;
+    }
     if (category != "Launcher & Search") return {};
     std::vector<Rect> actions{m_addFolder};
     if (FileSearchEnabled()) actions.push_back(m_rebuild);
@@ -921,6 +939,7 @@ void SettingsWindow::HandleButtonPress(
             m_expandedHandler = -1;
             m_statusMessage.clear();
             if (DefaultsVisible()) LoadDefaults();
+            if (NotificationsVisible()) LoadNotificationSettings();
             if (m_categories[i].name == "Launcher & Search" && FileSearchEnabled()) m_locations = SearchPaths::Volumes();
             m_scrollOffset = 0;
             ClearFocus();
@@ -969,6 +988,9 @@ void SettingsWindow::HandleButtonPress(
         }
         return;
     }
+
+    if (NotificationsVisible() && m_contentRect.Contains(click) && HandleNotificationSettingsClick(click))
+        return;
 
     if (m_contentRect.Contains(click) && m_searchText.empty() && m_categories[m_selectedCategory].name == "Launcher & Search")
     {
@@ -1498,15 +1520,18 @@ bool SettingsWindow::FileSearchEnabled() const
 void SettingsWindow::ToggleBoolField(Field& field)
 {
     field.currentValue = (field.currentValue == "true") ? "false" : "true";
-    if (field.option->key != "launcher.file_search") return;
+    const bool search = field.option->key == "launcher.file_search";
+    if (!search && field.option->key != "notifications.enabled") return;
     if (!Save(&field))
     {
         field.currentValue = field.loadedValue;
         return;
     }
-    if (FileSearchEnabled()) m_locations = SearchPaths::Volumes();
-    ShowStatus(ReloadRunningKohiko("reloadsearch") ? "Search preference saved."
-                                                   : "Saved. Could not reach Kohiko to apply this change.");
+    if (search && FileSearchEnabled()) m_locations = SearchPaths::Volumes();
+    if (!search) m_notificationPrefs.enabled = field.currentValue == "true";
+    ShowStatus(ReloadRunningKohiko(search ? "reloadsearch" : "reloadnotifications")
+        ? (search ? "Search preference saved." : "Notification preference saved.")
+        : "Saved. Could not reach Kohiko to apply this change.");
 }
 
 void SettingsWindow::CycleEnumField(
@@ -1943,10 +1968,8 @@ void SettingsWindow::DrawDefaults(int x, int& y, int width)
     y += 32;
     int labelWidth = std::clamp(width / 3, 160, 240);
     auto draw = [&](const Rect& box, std::string text, const std::string& icon, bool active) {
-        XSetForeground(m_display, m_gc, m_fieldPixel);
-        XFillRectangle(m_display, m_frame, m_gc, box.x, box.y, box.width, box.height);
-        XSetForeground(m_display, m_gc, active ? m_accentPixel : m_borderPixel);
-        XDrawRectangle(m_display, m_frame, m_gc, box.x, box.y, box.width - 1, box.height - 1);
+        UiRound(m_display, m_frame, m_gc, box, active ? m_accentPixel : m_borderPixel);
+        UiRound(m_display, m_frame, m_gc, box.Shrunk(1), m_fieldPixel, 6);
         if (!icon.empty() && box.y >= m_contentRect.y && box.Bottom() <= m_contentRect.Bottom())
         {
             if (auto image = imlib_load_image(icon.c_str()))
@@ -2091,6 +2114,7 @@ bool SettingsWindow::Save(Field* immediate)
     Config appearance;
     if (appearance.Load(m_configPath)) ConfigureTheme(appearance);
     ReloadRunningKohiko();
+    if (NotificationsVisible()) LoadNotificationSettings();
 
     std::ostringstream message;
 
@@ -2139,16 +2163,150 @@ void SettingsWindow::ResetVisibleToDefault()
     ShowStatus("Reset to defaults - not yet saved. Click Save to write to disk.");
 }
 
-bool SettingsWindow::ReloadRunningKohiko(const char* action) const
+bool SettingsWindow::ReloadRunningKohiko(const char* action, std::string* result) const
 {
+    int output[2];
+    if (pipe2(output, O_CLOEXEC) < 0) return false;
     pid_t pid = fork();
     if (pid == 0)
     {
+        dup2(output[1], STDOUT_FILENO);
+        close(output[0]);
+        close(output[1]);
         execlp("kohikoctl", "kohikoctl", action, static_cast<char*>(nullptr));
         _exit(127);
     }
+    close(output[1]);
+    if (pid < 0)
+    {
+        close(output[0]);
+        return false;
+    }
+    std::string response;
+    char buffer[512];
+    ssize_t count;
+    while ((count = read(output[0], buffer, sizeof(buffer))) > 0)
+        if (response.size() < 2048) response.append(buffer, count);
+    close(output[0]);
     int status = 0;
-    return pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && !WEXITSTATUS(status);
+    const bool ok = waitpid(pid, &status, 0) == pid && WIFEXITED(status) && !WEXITSTATUS(status) &&
+        !response.starts_with("error:");
+    if (result) *result = Utils::Trim(response);
+    return ok;
+}
+
+bool SettingsWindow::NotificationsVisible() const
+{
+    return m_searchText.empty() && m_categories[m_selectedCategory].name == "Notifications";
+}
+
+void SettingsWindow::LoadNotificationSettings()
+{
+    Config config;
+    config.Load(m_configPath);
+    m_notificationPrefs = NotificationPreferences::From(config);
+    m_notificationApps = ReadNotificationApps();
+    if (!ReloadRunningKohiko("notificationstatus", &m_notificationStatus))
+        m_notificationStatus = "Could not check the desktop notification provider.";
+}
+
+bool SettingsWindow::SaveNotificationSettings(const std::string& appId)
+{
+    ConfigWriter writer;
+    std::error_code error;
+    if (!writer.Load(m_configPath) && (std::filesystem::exists(m_configPath, error) || error))
+    {
+        ShowStatus("Could not read current configuration.");
+        return false;
+    }
+    Config config;
+    config.Load(m_configPath);
+    auto prefs = NotificationPreferences::From(config);
+    if (appId.empty())
+    {
+        prefs = {};
+        writer.SetScalar("notifications.enabled", "true");
+        writer.SetScalar("notifications.timeout_ms", "0");
+    }
+    else if (!prefs.disabled.erase(appId))
+        prefs.disabled.insert(appId);
+    writer.SetScalar("notifications.disabled_apps", prefs.DisabledList());
+    std::filesystem::create_directories(std::filesystem::path(m_configPath).parent_path(), error);
+    if (error || !writer.Save(m_configPath))
+    {
+        ShowStatus("Could not save notification preferences.");
+        return false;
+    }
+
+    m_writer = std::move(writer);
+    m_notificationPrefs = std::move(prefs);
+    for (auto& field : m_fields)
+        if (field.option->key == "notifications.disabled_apps" ||
+            (appId.empty() && field.option->category == "Notifications"))
+        {
+            field.currentValue = field.loadedValue = m_writer.GetScalar(field.option->key);
+            ValidateField(field);
+        }
+    ShowStatus(ReloadRunningKohiko("reloadnotifications") ? "Notification preferences saved."
+        : "Saved. Could not reach Kohiko to apply these preferences.");
+    return true;
+}
+
+bool SettingsWindow::HandleNotificationSettingsClick(Point point)
+{
+    if (m_notificationPreview.Contains(point))
+    {
+        if (!ReloadRunningKohiko("notificationpreview")) ShowStatus("Could not show the notification preview.");
+        return true;
+    }
+    if (m_notificationRestore.Contains(point))
+    {
+        SaveNotificationSettings({});
+        return true;
+    }
+    for (const auto& hit : m_notificationHits)
+        if (hit.rect.Contains(point))
+        {
+            SaveNotificationSettings(hit.app);
+            return true;
+        }
+    return false;
+}
+
+void SettingsWindow::DrawNotifications(int x, int& y, int width)
+{
+    m_notificationHits.clear();
+    y += 4;
+    DrawText(x, y + m_font.Ascent(), m_notificationStatus, m_mutedPixel);
+    y += 28;
+    m_notificationPreview = {x, y, 162, 32};
+    m_notificationRestore = {x + 172, y, 151, 32};
+    DrawButton(m_notificationPreview, "Show preview", true, false);
+    DrawButton(m_notificationRestore, "Restore defaults", false, false);
+    y += 53;
+    DrawText(x, y + m_boldFont.Ascent(), "Applications", m_accentPixel);
+    y += 29;
+    if (m_notificationApps.empty())
+    {
+        DrawText(x, y + m_font.Ascent(), "Apps appear here after they send a notification.", m_mutedPixel);
+        y += 29;
+    }
+    for (const auto& app : m_notificationApps)
+    {
+        Rect row{x, y, width, 40};
+        if (row.Bottom() >= m_contentRect.y && row.y < m_contentRect.Bottom())
+        {
+            UiRound(m_display, m_frame, m_gc, row, m_panelPixel);
+            UiSymbol(m_display, m_frame, m_gc, {x + 11, y + 11, 18, 18}, "bell", m_mutedPixel);
+            auto label = app.name.empty() ? app.id : app.name;
+            while (!label.empty() && m_font.TextWidth(label) > width - 110)
+                label.resize(Utils::Utf8PrevBoundary(label, label.size()));
+            DrawText(x + 43, y + (40 - m_font.Height()) / 2 + m_font.Ascent(), label, m_foregroundPixel);
+            DrawSwitch({row.Right() - 53, y + 9, 38, 22}, !m_notificationPrefs.disabled.contains(app.id));
+        }
+        m_notificationHits.push_back({row, app.id});
+        y += 46;
+    }
 }
 
 void SettingsWindow::ShowStatus(
@@ -2169,6 +2327,7 @@ std::vector<SettingsWindow::Field*> SettingsWindow::VisibleFields(bool advanced)
 
     auto matches = [&](const Field& f) -> bool
     {
+        if (f.option->key == "notifications.disabled_apps") return false;
         if (needle.empty())
         {
             if (f.option->category != currentCategory) return false;
@@ -2301,6 +2460,8 @@ void SettingsWindow::Redraw()
                                 DefaultDepth(m_display, m_screen));
         XftDrawChange(m_xftDraw, m_frame);
     }
+    UiPaintFrame frame(m_display, m_frame, DefaultVisual(m_display, m_screen),
+                       m_geometry.width, m_geometry.height);
     XSetForeground(m_display, m_gc, m_backgroundPixel);
     XFillRectangle(m_display, m_frame, m_gc, 0, 0, static_cast<unsigned int>(m_geometry.width),
                    static_cast<unsigned int>(m_geometry.height));
@@ -2361,7 +2522,7 @@ void SettingsWindow::LayoutAndDrawSidebar(
 
         const auto& label = m_categories[i].name;
         const char* icon = label == "Appearance" ? "preferences-desktop-theme"
-            : label == "Launcher & Search" ? "edit-find" : label == "Input" ? "input-keyboard"
+            : label == "Launcher & Search" ? "edit-find" : label == "Notifications" ? "bell" : label == "Input" ? "input-keyboard"
             : label == "Monitors" || label == "Workspaces" ? "display"
             : label == "Default Applications" || label == "Autostart" ? "application-x-executable"
             : label == "Lock Screen" ? "network-lock" : "settings";
@@ -2580,6 +2741,7 @@ void SettingsWindow::LayoutAndDrawContent(
         static_cast<unsigned short>(std::max(0, m_contentRect.width)),
         static_cast<unsigned short>(std::max(0, m_contentRect.height))};
 
+    UiPaintFrame::Clip(m_frame, &m_contentRect);
     XSetClipRectangles(m_display, m_gc, 0, 0, &clip, 1, Unsorted);
     XftDrawSetClipRectangles(m_xftDraw, 0, 0, &clip, 1);
 
@@ -2637,6 +2799,8 @@ void SettingsWindow::LayoutAndDrawContent(
         }
     }
 
+    if (NotificationsVisible()) DrawNotifications(x, y, width);
+
     for (RawBlockPanel* panel : blocks)
     {
         if (searching && panel->category != lastCategory)
@@ -2661,6 +2825,7 @@ void SettingsWindow::LayoutAndDrawContent(
                        std::max(6, h * h / m_contentTotalHeight));
     }
 
+    UiPaintFrame::Clip(m_frame, nullptr);
     XSetClipMask(m_display, m_gc, None);
     XftDrawSetClip(m_xftDraw, None);
 }
@@ -2709,9 +2874,7 @@ void SettingsWindow::LayoutAndDrawField(
 
     field.infoIconRect = Rect{x, y + (rowH - kInfoIconSize) / 2, kInfoIconSize, kInfoIconSize};
 
-    XSetForeground(m_display, m_gc, m_mutedPixel);
-    XFillArc(m_display, m_frame, m_gc, field.infoIconRect.x, field.infoIconRect.y, kInfoIconSize, kInfoIconSize, 0,
-             360 * 64);
+    UiRound(m_display, m_frame, m_gc, {field.infoIconRect.x, field.infoIconRect.y, kInfoIconSize, kInfoIconSize}, m_mutedPixel, 20);
 
     int iw = m_font.TextWidth("i");
     DrawText(
@@ -2724,8 +2887,7 @@ void SettingsWindow::LayoutAndDrawField(
 
     if (dirty)
     {
-        XSetForeground(m_display, m_gc, m_accentPixel);
-        XFillArc(m_display, m_frame, m_gc, labelX, y + rowH / 2 - 3, 6, 6, 0, 360 * 64);
+        UiRound(m_display, m_frame, m_gc, {labelX, y + rowH / 2 - 3, 6, 6}, m_accentPixel, 20);
         labelX += 12;
     }
 
@@ -2738,7 +2900,7 @@ void SettingsWindow::LayoutAndDrawField(
 
     bool isFocused = (m_focusedField == &field);
 
-    if (field.option->key == "launcher.file_search")
+    if (field.option->key == "launcher.file_search" || field.option->key == "notifications.enabled")
     {
         bool on = field.currentValue == "true";
         field.widgetRect = {labelX, y, x + width - labelX, rowH};
@@ -2890,8 +3052,7 @@ void SettingsWindow::LayoutAndDrawRawBlock(
     if (RawBlockDirty(panel))
     {
         int tw = m_font.TextWidth(panel.title);
-        XSetForeground(m_display, m_gc, m_accentPixel);
-        XFillArc(m_display, m_frame, m_gc, x + tw + 10, y + 4, 6, 6, 0, 360 * 64);
+        UiRound(m_display, m_frame, m_gc, {x + tw + 10, y + 4, 6, 6}, m_accentPixel, 20);
     }
 
     int helpY = titleY + 20;
@@ -2978,8 +3139,7 @@ void SettingsWindow::LayoutAndDrawStructuredBlock(
     if (RawBlockDirty(panel))
     {
         int tw = m_font.TextWidth(panel.title);
-        XSetForeground(m_display, m_gc, m_accentPixel);
-        XFillArc(m_display, m_frame, m_gc, x + tw + 10, y + 4, 6, 6, 0, 360 * 64);
+        UiRound(m_display, m_frame, m_gc, {x + tw + 10, y + 4, 6, 6}, m_accentPixel, 20);
     }
 
     int helpY = titleY + 20;

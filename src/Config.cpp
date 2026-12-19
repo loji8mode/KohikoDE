@@ -65,6 +65,7 @@ bool Config::OnlyModeChanged(const Config& next) const
 
 bool Config::ValidInteger(const std::string& key, int value)
 {
+    if (key == "notifications.timeout_ms") return value >= 0 && value <= 120000;
     if (key == "launcher.width") return value == 0 || (value >= 240 && value <= 16384);
     if (key == "launcher.height") return value == 0 || (value >= 120 && value <= 16384);
     if (key == "workspace.count") return value >= 1 && value <= 64;

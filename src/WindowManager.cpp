@@ -122,6 +122,7 @@ void WindowManager::Initialize()
     m_powerMenu.Configure(m_config);
     m_lockScreen.Configure(m_config);
     InitializeNotificationCenter();
+    m_notificationServer.Start(m_notifications, [this] { return FocusedMonitor().Geometry(); });
     m_idleWatcher.Initialize(m_connection.GetDisplay());
     m_sleepInhibitor.Initialize();
     m_appDirWatcher.Initialize();
@@ -147,6 +148,7 @@ void WindowManager::Initialize()
     m_lockScreen.SetLockStateChangedCallback(
         [this](bool locked)
         {
+            m_notificationServer.SetLocked(locked);
             m_sessionLockBridge.NotifyLocked(locked);
 
             if (locked)
@@ -426,12 +428,6 @@ void WindowManager::Tick()
     CheckIdleTimeoutLock();
     CheckSleepInhibition();
 
-    // Destroys whatever's expired and restacks whatever's left - see
-    // NotificationCenter::Tick()'s own comment, and HasActiveNotification()
-    // (checked by EventLoop.cpp) for why this runs at a tighter cadence
-    // than the idle ~1Hz baseline while anything here is still showing.
-    m_notifications.Tick();
-
     // Also what clears a Bar::ShowNotification() once it expires - see
     // Bar::Redraw()'s own expiry check.
     for (auto& [monitor, bar] : m_bars)
@@ -563,14 +559,10 @@ bool WindowManager::HasActiveAnimation() const
     return m_animator.Active();
 }
 
-bool WindowManager::HasActiveNotification() const
-{
-    return m_notifications.HasActive();
-}
-
 void WindowManager::ShowPopupNotification(const std::string& text)
 {
-    m_notifications.Post(text, FocusedMonitor().Geometry());
+    if (m_notificationServer.Allows("name:kohiko"))
+        m_notifications.Post(text, FocusedMonitor().Geometry());
 }
 
 void WindowManager::InitializeNotificationCenter()
@@ -587,6 +579,7 @@ void WindowManager::InitializeNotificationCenter()
         m_connection.Root(),
         NativeFont(m_config),
         theme);
+    m_notificationServer.Configure(NotificationPreferences::From(m_config), {});
 }
 
 // --- X11 event handlers -----------------------------------------------------
@@ -1612,6 +1605,28 @@ std::string WindowManager::HandleIpcCommand(const std::string& request)
     if (verb == "reload")
     {
         ReloadConfig();
+        return "ok";
+    }
+
+    if (verb == "reloadnotifications")
+    {
+        Config next;
+        if (!next.Load(m_configPath)) return "error: cannot load notification preferences";
+        m_notificationServer.Configure(NotificationPreferences::From(next), {});
+        return "ok";
+    }
+
+    if (verb == "notificationstatus")
+        return m_notificationServer.ProviderStatus();
+
+    if (verb == "notificationpreview")
+    {
+        if (m_lockScreen.IsLocked()) return "error: the session is locked";
+        DesktopNotification preview{"Kohiko Settings", "Notification preview",
+            "This is how desktop notifications appear with your current theme.", {}, {},
+            {{"dismiss", "Dismiss"}}};
+        m_notifications.PostDesktop(0, std::move(preview), FocusedMonitor().Geometry(),
+                                   std::chrono::seconds(8));
         return "ok";
     }
 

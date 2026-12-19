@@ -7,6 +7,7 @@
 #include "Font.h"
 #include "WindowRuleDraft.h"
 #include "Types.h"
+#include "NotificationPreferences.h"
 
 #include <X11/Xlib.h>
 
@@ -221,6 +222,11 @@ private:
     void EditValue(const EditKey& key, const XKeyEvent& event, bool pasted = false);
     void DrawInput(const Rect& rect, const std::string& value, int start, int baseline, size_t caret);
     void DrawSearch(int x, int& y, int width);
+    void DrawNotifications(int x, int& y, int width);
+    bool NotificationsVisible() const;
+    bool HandleNotificationSettingsClick(Point point);
+    void LoadNotificationSettings();
+    bool SaveNotificationSettings(const std::string& appId);
     void ChooseColor(Field& field);
     TextEdit m_edit;
     EditClipboard m_clip;
@@ -237,6 +243,12 @@ private:
     void DrawSwitch(Rect rect, bool enabled);
     void ConfigureTheme(const Config& config);
     std::vector<std::string> m_locations;
+    struct NotificationHit { Rect rect; std::string app; };
+    std::vector<NotificationApp> m_notificationApps;
+    std::vector<NotificationHit> m_notificationHits;
+    NotificationPreferences m_notificationPrefs;
+    std::string m_notificationStatus;
+    Rect m_notificationPreview, m_notificationRestore;
     std::string m_value;
     int m_start = 0;
     bool m_selecting = false;
@@ -311,7 +323,7 @@ private:
     void DrawDefaults(int x, int& y, int width);
     bool Save(Field* immediate = nullptr);
     void ResetVisibleToDefault();
-    bool ReloadRunningKohiko(const char* action = "reload") const;
+    bool ReloadRunningKohiko(const char* action = "reload", std::string* result = nullptr) const;
     void ShowStatus(const std::string& message);
 
     // --- layout & drawing -----------------------------------------------------------

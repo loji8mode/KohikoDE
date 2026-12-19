@@ -84,9 +84,15 @@ UiWindow owns its top-level X resources and dispatches events, focus, timers and
 
 ### Native appearance and tray panels
 
-UiTheme derives control fills, foreground colors and selection contrast from the same configuration as Settings. UiDrawing provides small rounded surfaces and outline symbols on the existing X11 backing pixmaps. Third-party icons still use the icon cache. NativeFont resolves the system sans-serif default and honors explicit native and legacy custom font patterns. UiWindow reloads changes from the profile directory while the corresponding native app is open.
+UiTheme derives control fills, foreground colors and selection contrast from the same configuration as Settings. UiDrawing rasterizes rounded paths with Cairo on the existing X11 backing targets. Xft and the X11 graphics contexts share the target and clipping bounds. The native vector cache stores premultiplied Lucide rasters by asset, physical size and palette color. Third-party icons still use the icon cache. NativeFont resolves the system sans-serif default and honors explicit native and legacy custom font patterns. UiWindow reloads changes from the profile directory while the corresponding native app is open.
 
 PopupMenu now owns an anchored override-redirect panel and participates in TrayIconClient's existing event loop. The panel clips and scrolls its snapshot within the X screen, grabs input while open, then releases both grabs before invoking a selected action. Device callbacks retain their existing worker queues. The bar and tray icon rendering paths keep their existing sizing and drawing. FolderPicker uses an OperationWorker to read one local directory at a time, and presents only the folders the user elected to browse.
+
+### Desktop notifications
+
+NotificationServer watches the standard session D-Bus name and claims it without replacing its current owner. EventLoop selects on the notification connection and schedules the nearest active card expiry. NotificationCenter shares the X11 card implementation with the audio widget, groups cards by output geometry and bounds the visible stack. A card never requests input focus. Close and action events are routed from its own X11 window to the client that sent the notification.
+
+NotificationServer bounds and validates UTF-8, action arrays and raw images. App identifiers prefer the reported desktop ID and fall back to a normalized app name. Settings writes preferences to the existing profile and requests live reconfiguration through IPC. The XDG state roster holds only identifiers and display names.
 
 ## Extension points and costs
 

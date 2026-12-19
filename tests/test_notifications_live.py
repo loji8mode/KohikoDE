@@ -1,0 +1,207 @@
+"""Freedesktop Notifications contract over a fresh D-Bus and X server."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+import dbus
+from dbus.mainloop.glib import DBusGMainLoop
+from gi.repository import GLib
+from Xlib import X, Xatom, display, error
+from Xlib.ext import xtest
+
+INTERFACE = 'org.freedesktop.Notifications'
+OBJECT = '/org/freedesktop/Notifications'
+WM, CTL = (str(Path(arg).resolve()) for arg in sys.argv[1:])
+DBusGMainLoop(set_as_default=True)
+loop = GLib.MainContext.default()
+
+
+def wait_for(description, condition):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        while loop.pending():
+            loop.iteration(False)
+        result = condition()
+        if result:
+            return result
+        time.sleep(.015)
+    raise AssertionError(description)
+
+
+def run():
+    competing = dbus.SessionBus(private=True)
+    assert competing.request_name(INTERFACE, dbus.bus.NAME_FLAG_DO_NOT_QUEUE) == 1
+    client = dbus.SessionBus(private=True)
+    second = dbus.SessionBus(private=True)
+    conn = display.Display()
+    root = conn.screen().root
+    atom = conn.intern_atom('_NET_WM_WINDOW_TYPE')
+    notification = conn.intern_atom('_NET_WM_WINDOW_TYPE_NOTIFICATION')
+
+    def cards():
+        found = []
+        for window in root.query_tree().children:
+            try:
+                props = window.get_full_property(atom, Xatom.ATOM)
+                if props and notification in props.value:
+                    attrs = window.get_attributes()
+                    if attrs.map_state == X.IsViewable:
+                        assert attrs.override_redirect
+                        found.append(window)
+            except error.BadWindow:
+                continue
+        return found
+
+    def only(count):
+        return wait_for(f'expected {count} visible cards', lambda: [current] if len(current := cards()) == count else None)[0]
+
+    def ctl(*args):
+        return subprocess.check_output([CTL, *args], text=True, timeout=3).strip()
+
+    proc = subprocess.Popen([WM], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        socket = Path('/tmp/kohiko' + os.environ['DISPLAY'].replace(':', '_').replace('.', '_') + '.sock')
+        wait_for('WM did not start', socket.is_socket)
+        assert 'Another notification provider' in ctl('notificationstatus')
+        assert client.get_name_owner(INTERFACE) == competing.get_unique_name()
+        competing.release_name(INTERFACE)
+
+        def owns():
+            try:
+                return client.get_name_owner(INTERFACE) != competing.get_unique_name()
+            except dbus.DBusException:
+                return False
+
+        wait_for('Kohiko did not acquire the released name', owns)
+        api = dbus.Interface(client.get_object(INTERFACE, OBJECT), INTERFACE)
+        other = dbus.Interface(second.get_object(INTERFACE, OBJECT), INTERFACE)
+        assert api.GetServerInformation()[0] == 'KohikoDE'
+        assert set(api.GetCapabilities()) == {'actions', 'body', 'icon-static'}
+
+        closed, invoked = [], []
+        client.add_signal_receiver(lambda i, why: closed.append((int(i), int(why))),
+                                   signal_name='NotificationClosed', dbus_interface=INTERFACE, path=OBJECT)
+        client.add_signal_receiver(lambda i, action: invoked.append((int(i), str(action))),
+                                   signal_name='ActionInvoked', dbus_interface=INTERFACE, path=OBJECT)
+
+        def notify(app, key, *, requested=0, replacement=0, iface=api, actions=(), **hints):
+            hints['desktop-entry'] = dbus.String(key)
+            return int(iface.Notify(app, dbus.UInt32(replacement), '', 'Title ‹λ›',
+                                    'Body <b>literal</b>\n' + ('very long words ' * 100),
+                                    dbus.Array(actions, signature='s'),
+                                    dbus.Dictionary(hints, signature='sv'), dbus.Int32(requested)))
+
+        def click(window, x, y):
+            geom = window.get_geometry()
+            conn.xtest_fake_input(X.MotionNotify, x=geom.x + x, y=geom.y + y)
+            conn.xtest_fake_input(X.ButtonPress, 1)
+            conn.xtest_fake_input(X.ButtonRelease, 1)
+            conn.sync()
+
+        malformed = dbus.Struct((dbus.Int32(99999), dbus.Int32(4), dbus.Int32(-4), dbus.Boolean(True),
+                                 dbus.Int32(8), dbus.Int32(4), dbus.ByteArray(b'\0' * 4)))
+        valid = dbus.Struct((dbus.Int32(8), dbus.Int32(8), dbus.Int32(32), dbus.Boolean(True),
+                             dbus.Int32(8), dbus.Int32(4), dbus.ByteArray(bytes([216, 42, 91, 200]) * 64)))
+        focus = conn.get_input_focus().focus
+        first = notify('First app', 'org.kohiko.First.desktop', **{'image-data': malformed})
+        second_id = notify('Second app', 'org.kohiko.Second', actions=('action', 'Open'),
+                           **{'image-data': valid})
+        a, b = only(2)
+        one, two = (w.get_geometry() for w in (a, b))
+        assert one.y != two.y and min(one.y + one.height, two.y + two.height) <= max(one.y, two.y)
+        assert conn.get_input_focus().focus == focus
+        assert notify('First app', 'org.kohiko.First', replacement=first) == first
+        only(2)
+        foreign = notify('Third app', 'org.kohiko.Third', replacement=first, iface=other)
+        assert foreign != first
+        try:
+            other.CloseNotification(dbus.UInt32(first))
+        except dbus.DBusException:
+            pass
+        else:
+            raise AssertionError('cross-client close succeeded')
+        other.CloseNotification(dbus.UInt32(foreign))
+        only(2)
+        api.CloseNotification(dbus.UInt32(first))
+        wait_for('client close signal', lambda: (first, 3) in closed)
+
+        visible = only(1)[0]
+        geom = visible.get_geometry()
+        click(visible, 87, geom.height - 22)
+        only(0)
+        wait_for('action or dismissal signal missing', lambda: (second_id, 'action') in invoked and
+                 (second_id, 2) in closed)
+        manual = notify('First app', 'org.kohiko.First')
+        visible = only(1)[0]
+        click(visible, visible.get_geometry().width - 24, 21)
+        only(0)
+        wait_for('close button signal missing', lambda: (manual, 2) in closed)
+
+        config = Path(os.environ['KOHIKO_CONFIG_PATH'])
+        first = notify('First app', 'org.kohiko.First')
+        second_id = notify('Second app', 'org.kohiko.Second')
+        only(2)
+        with config.open('a') as file:
+            file.write('\nnotifications.disabled_apps=desktop:org.kohiko.First\n')
+        assert ctl('reloadnotifications') == 'ok'
+        only(1)
+        wait_for('existing blocked popup was not closed', lambda: (first, 4) in closed)
+        blocked = notify('First app', 'org.kohiko.First.desktop')
+        wait_for('blocked notification receipt', lambda: (blocked, 4) in closed)
+        only(1)
+        with config.open('a') as file:
+            file.write('\nnotifications.enabled=false\n')
+        assert ctl('reloadnotifications') == 'ok'
+        only(0)
+        blocked = notify('Second app', 'org.kohiko.Second')
+        wait_for('global preference not applied', lambda: (blocked, 4) in closed)
+        assert ctl('notificationpreview') == 'ok'
+        only(1)
+        assert ctl('reloadnotifications') == 'ok'
+        only(0)
+        with config.open('a') as file:
+            file.write('\nnotifications.enabled=true\nnotifications.timeout_ms=95\n')
+        assert ctl('reloadnotifications') == 'ok'
+        expires = notify('Second app', 'org.kohiko.Second', requested=0)
+        only(1)
+        wait_for('application timeout override did not expire', lambda: (expires, 1) in closed)
+        only(0)
+
+        with config.open('a') as file:
+            file.write('\nnotifications.timeout_ms=0\n')
+        assert ctl('reloadnotifications') == 'ok'
+        visible = notify('Second app', 'org.kohiko.Second')
+        only(1)
+        assert ctl('dispatch', 'lock') == 'ok'
+        only(0)
+        wait_for('lock did not dismiss existing notification', lambda: (visible, 4) in closed)
+        hidden = notify('Second app', 'org.kohiko.Second')
+        wait_for('notification shown on the locked desktop', lambda: (hidden, 4) in closed)
+        assert ctl('notificationpreview').startswith('error:')
+        only(0)
+
+        discovered = (Path(os.environ['XDG_STATE_HOME']) / 'kohiko/notification-apps.tsv').read_text()
+        assert discovered.count('desktop:org.kohiko.First\t') == 1
+        assert 'Second app' in discovered and 'Third app' in discovered
+        print('PASS: provider handoff, signatures, valid/malformed avatars, stacking, focus, replacement, '
+              'action and close signals, timeouts, preferences, persistent identities and lock privacy')
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+
+
+with tempfile.TemporaryDirectory(prefix='kohiko-notifications-') as td:
+    for key, component in (('HOME', 'home'), ('XDG_CONFIG_HOME', 'config'), ('XDG_CONFIG_DIRS', 'empty'),
+                           ('XDG_CACHE_HOME', 'cache'), ('XDG_DATA_HOME', 'data'), ('XDG_STATE_HOME', 'state'),
+                           ('XDG_RUNTIME_DIR', 'runtime')):
+        path = Path(td) / component
+        path.mkdir(mode=0o700)
+        os.environ[key] = str(path)
+    config = Path(td) / 'config/kohiko.conf'
+    config.write_text('general.window_management_mode=rules\nlauncher.file_search=false\nauto_start_programs=\n')
+    os.environ.update(KOHIKO_CONFIG_PATH=str(config), KOHIKO_STATE_DIR=td, KOHIKO_NO_AUTO_VOLUMES='1',
+                      DBUS_SYSTEM_BUS_ADDRESS=f'unix:path={td}/no-system-bus')
+    run()

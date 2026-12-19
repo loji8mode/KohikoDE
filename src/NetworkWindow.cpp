@@ -180,6 +180,7 @@ std::optional<std::string> PromptForPassword(
 
     auto redraw = [&]()
     {
+        UiPaintFrame frame(display, win, DefaultVisual(display, DefaultScreen(display)), width, height);
         UiRound(display, win, gc, {0, 0, width, height}, theme.border, 0);
         UiRound(display, win, gc, {1, 1, width - 2, height - 2}, theme.background, 9);
         UiRound(display, win, gc, {20, 17, 34, 34}, theme.surfaceActive);

@@ -143,6 +143,7 @@ bool PopupMenu::Show(Display* d, int screen, ::Window anchor, const Config& conf
     Atom type = XInternAtom(d, "_NET_WM_WINDOW_TYPE_POPUP_MENU", False);
     XChangeProperty(d, m_window, XInternAtom(d, "_NET_WM_WINDOW_TYPE", False), XA_ATOM, 32, PropModeReplace,
                     reinterpret_cast<const unsigned char*>(&type), 1);
+    UiShapeWindow(d, m_window, width, height, 10);
     XMapRaised(d, m_window);
     if (XGrabPointer(d, m_window, False, ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
                      GrabModeAsync, GrabModeAsync, None, None, CurrentTime) != GrabSuccess)
@@ -182,6 +183,7 @@ void PopupMenu::Close()
 void PopupMenu::Draw()
 {
     const int width = m_bounds.width, height = m_bounds.height;
+    UiPaintFrame frame(m_display, m_frame, DefaultVisual(m_display, m_screen), width, height);
     auto fill = [&](Rect r, unsigned color, int radius = 0) { UiRound(m_display, m_frame, m_gc, r, color, radius); };
     auto symbol = [&](Rect r, std::string_view name, unsigned color)
     {
@@ -197,9 +199,12 @@ void PopupMenu::Draw()
         font.DrawString(m_draw, x, y, label, fg.Get());
         XftDrawSetClip(m_draw, nullptr);
     };
-    fill({0,0,width,height}, m_theme.border);
+    fill({0,0,width,height}, m_theme.background);
+    fill({0,0,width,height}, m_theme.border, 10);
     fill({1,1,width-2,height-2}, m_theme.background, 8);
     XRectangle clip{1, kTop, static_cast<unsigned short>(width - 2), static_cast<unsigned short>(height - kTop - 1)};
+    Rect viewport{clip.x, clip.y, clip.width, clip.height};
+    UiPaintFrame::Clip(m_frame, &viewport);
     XSetClipRectangles(m_display, m_gc, 0, 0, &clip, 1, Unsorted);
     int y = kTop - m_offset;
     for (int i = 0; i < int(m_items.size()); ++i)
@@ -266,6 +271,7 @@ void PopupMenu::Draw()
             text(m_font, left, top + 35, right, item.detail, m_theme.muted);
         }
     }
+    UiPaintFrame::Clip(m_frame, nullptr);
     XSetClipMask(m_display, m_gc, None);
     // The fixed heading also masks the edge of the scrolling rows.
     fill({1, 1, width - 2, kTop - 1}, m_theme.surface, 7);

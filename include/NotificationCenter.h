@@ -9,6 +9,8 @@
 #include <X11/Xlib.h>
 
 #include <chrono>
+#include <functional>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -78,20 +80,18 @@ public:
         std::chrono::milliseconds lifetime = NotificationLayout::kDefaultLifetime
     );
 
-    // Destroys whichever popups have passed their own ExpiresAt(),
-    // then repositions whatever's left on each affected monitor so
-    // there's never a gap where an expired one used to be - "disappear
-    // cleanly without affecting the underlying window stack", per the
-    // spec, extended to "without leaving a hole in its own stack"
-    // too. Must be called periodically by whatever event loop/timer
-    // the owning process already runs - WindowManager::Tick() (see
-    // WindowManager::HasActiveNotification(), which briefly speeds
-    // that up while anything here is still showing, the same way
-    // HasActiveAnimation() already does for Swap-drop animations) or
-    // TrayIconClient::SetInterval() for a standalone tray tool - see
-    // those two real call sites for the "existing EventLoop/timer
-    // infrastructure" the spec asks this be built on, rather than
-    // this class quietly starting a second one of its own.
+    // Desktop notifications add sender-scoped close/action callbacks.
+    // The WM wakes at NextExpiry(); the standalone Audio tray expires
+    // native device alerts using its existing active-only timer.
+    using Closed = std::function<void(unsigned reason)>;
+    using Action = std::function<void(const std::string& key)>;
+    bool PostDesktop(std::uint32_t id, DesktopNotification data, const Rect& monitorGeometry,
+                     std::chrono::milliseconds lifetime, Closed closed = {}, Action action = {});
+    bool Close(std::uint32_t id, unsigned reason);
+    bool HandleClick(const XButtonEvent& event);
+    void ClearOrdinary();
+    std::chrono::steady_clock::time_point NextExpiry() const;
+
     void Tick();
 
     // Routes an Expose event to whichever active popup owns `window`,
@@ -120,12 +120,14 @@ public:
 private:
 
     void RestackMonitor(const Rect& monitorGeometry);
+    void Remove(std::size_t index, unsigned reason);
+    void FitMonitor(const Rect& monitor);
 
     Display* m_display = nullptr;
     int m_screen = 0;
     ::Window m_root = 0;
 
-    Font m_font;
+    Font m_font, m_heading;
     UiTheme m_theme;
     std::string m_title, m_icon;
 
@@ -139,6 +141,9 @@ private:
         // WindowManager dependency), so restacking after one expires
         // groups by matching Rect rather than any monitor identity.
         Rect monitorGeometry;
+        std::uint32_t id = 0;
+        Closed closed;
+        Action action;
     };
 
     std::vector<Entry> m_active;

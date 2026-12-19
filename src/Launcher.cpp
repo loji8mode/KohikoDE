@@ -723,6 +723,7 @@ void Launcher::Redraw(bool present)
         m_frameWidth = width;
         m_frameHeight = height;
     }
+    UiPaintFrame frame(display, m_frame, visual, width, height);
     auto fill = [&](int x, int y, int w, int h, unsigned long pixel) {
         if (w < 1 || h < 1) return;
         XSetForeground(display, m_gc, pixel);
@@ -761,12 +762,7 @@ void Launcher::Redraw(bool present)
     std::string count = std::to_string(m_matches.size());
     int right = width - 20 - m_font.TextWidth(count);
     text(right, center, count, secondary);
-    XSetForeground(display, m_gc, m_borderPixel);
-    int cx = 20 + IconSize()/2;
-    XSetLineAttributes(display, m_gc, 2, LineSolid, CapRound, JoinRound);
-    XDrawArc(display, m_frame, m_gc, cx-9, center-9, 13, 13, 0, 360*64);
-    XDrawLine(display, m_frame, m_gc, cx+3, center+3, cx+9, center+9);
-    XSetLineAttributes(display, m_gc, 0, LineSolid, CapButt, JoinMiter);
+    UiSymbol(display, m_frame, m_gc, {20, center - 9, IconSize(), 18}, "edit-find", m_borderPixel);
     clip(start, right-12, 0, Header()-8);
     auto line = m_editor.Measure(m_query, m_font, start, right - start - 12);
     m_caretX = line.cursor;

@@ -32,6 +32,10 @@ Implemented in 0.23.5. Compact dimensions, a persistent filename index, an immed
 
 The approved direction brings proportional text, compact device controls, graphical search locations and anchored tray panels to 0.23.5.1. See the [Stage 5.1 report](docs/STAGE-5.1.md) for evidence and remaining physical verification.
 
+## Stage 5.2 · Rendering and notifications
+
+Native controls use Cairo paths and cached Lucide icons. Kohiko serves desktop notifications on the session bus with live per-app settings. See the [Stage 5.2 report](docs/STAGE-5.2.md).
+
 ## Stage 6 · Panel and power
 
 Extend BarLayout and Bar with a physically centered clock, readable workspace indicators, icon-based power controls and an updated menu. Make CPU, temperature, memory, GPU and other indicators configurable. Add hover details and unavailable-sensor states. Share widget rendering, cache metrics, bound sampling and redraw only affected regions. Check narrow outputs, tray contention and mixed resolutions.

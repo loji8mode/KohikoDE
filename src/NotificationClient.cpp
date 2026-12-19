@@ -1,4 +1,7 @@
 #include "NotificationClient.h"
+#include "Config.h"
+#include "ConfigPath.h"
+#include "NotificationPreferences.h"
 
 namespace Kohiko
 {
@@ -23,7 +26,10 @@ std::uint32_t NotificationClient::Notify(
     const std::string& body,
     int timeoutMs)
 {
-    if (!m_bus.Available())
+    if (!m_bus.Available()) return 0;
+    Config config;
+    config.Load(ConfigPath());
+    if (!NotificationPreferences::From(config).Allows(NotificationPreferences::AppId({}, appName)))
         return 0;
 
     std::vector<DBusValue> reply;

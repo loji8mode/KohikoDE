@@ -135,11 +135,21 @@ void EventLoop::Run()
         int lockBridgeFd = m_windowManager.LockBridge().Fd();
         int wallpaperFd = m_windowManager.Wallpaper().Fd();
 
-        fd_set readSet;
+        auto& notifications = m_windowManager.Notifications();
+        if (notifications.Pending()) notifications.Dispatch();
+        int notificationFd = notifications.Fd();
+        fd_set readSet, writeSet;
         FD_ZERO(&readSet);
+        FD_ZERO(&writeSet);
         FD_SET(xfd, &readSet);
 
         int maxFd = xfd;
+        if (notificationFd >= 0 && notificationFd < FD_SETSIZE)
+        {
+            FD_SET(notificationFd, &readSet);
+            if (notifications.WantsWrite()) FD_SET(notificationFd, &writeSet);
+            if (notificationFd > maxFd) maxFd = notificationFd;
+        }
 
         if (ipcFd >= 0)
         {
@@ -187,27 +197,8 @@ void EventLoop::Run()
                 maxFd = wallpaperFd;
         }
 
-        // A window sliding into place after a Swap needs Tick() to run
-        // at something like frame rate, not once a second - but only
-        // while an animation is actually in flight, so an idle Kohiko
-        // still spends almost all its time asleep in select(). A
-        // showing notification (see NotificationCenter::Tick()) has
-        // the same "idle 1Hz isn't tight enough" problem for its own
-        // 2.5-second expiry, but doesn't need to be caught frame-
-        // accurately the way a moving window does - just promptly
-        // enough that "exactly 2.5 seconds" (per the spec) doesn't
-        // read as "2.5 to 3.5 seconds" in the worst case - so this
-        // uses a much lighter ~10Hz instead of reaching for the
-        // animation path's own ~125Hz, which would be the "unnecessary
-        // high-frequency timer" the spec explicitly warns against.
-        std::chrono::steady_clock::duration tickInterval;
-
-        if (m_windowManager.HasActiveAnimation())
-            tickInterval = std::chrono::microseconds(8000); // ~125Hz
-        else if (m_windowManager.HasActiveNotification())
-            tickInterval = std::chrono::milliseconds(100); // ~10Hz
-        else
-            tickInterval = std::chrono::seconds(1);
+        auto tickInterval = m_windowManager.HasActiveAnimation()
+            ? std::chrono::milliseconds(8) : std::chrono::milliseconds(1000);
 
         auto now = std::chrono::steady_clock::now();
 
@@ -226,8 +217,10 @@ void EventLoop::Run()
         // tick) so the hold ends when it says it does.
         m_windowManager.CheckPendingXEmbedWindows();
 
-        auto wakeAt = TickSchedule::EarliestWake(
-            nextTick, m_windowManager.NextXEmbedDeadline());
+        if (now >= m_windowManager.NotificationDeadline())
+            m_windowManager.ExpireNotifications();
+        auto wakeAt = std::min(TickSchedule::EarliestWake(nextTick, m_windowManager.NextXEmbedDeadline()),
+                               m_windowManager.NotificationDeadline());
 
         auto remainingUs = std::chrono::duration_cast<std::chrono::microseconds>(
             TickSchedule::TimeUntilDue(now, wakeAt));
@@ -236,7 +229,8 @@ void EventLoop::Run()
         timeout.tv_sec = static_cast<time_t>(remainingUs.count() / 1000000);
         timeout.tv_usec = static_cast<suseconds_t>(remainingUs.count() % 1000000);
 
-        int ready = select(maxFd + 1, &readSet, nullptr, nullptr, &timeout);
+        if (notifications.Pending()) timeout = {};
+        int ready = select(maxFd + 1, &readSet, &writeSet, nullptr, &timeout);
 
         if (ready < 0)
         {
@@ -263,6 +257,10 @@ void EventLoop::Run()
 
         if (lockBridgeFd >= 0 && FD_ISSET(lockBridgeFd, &readSet))
             m_windowManager.LockBridge().Dispatch();
+
+        if (notificationFd >= 0 && notificationFd < FD_SETSIZE &&
+            (FD_ISSET(notificationFd, &readSet) || FD_ISSET(notificationFd, &writeSet)))
+            notifications.Dispatch();
 
         if (wallpaperFd >= 0 && FD_ISSET(wallpaperFd, &readSet))
             m_windowManager.HandleWallpaperFileChanged();

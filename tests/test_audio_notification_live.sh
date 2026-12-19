@@ -226,7 +226,16 @@ window_ids()
     xwininfo -root -tree -display "$DISPLAY" 2>/dev/null | grep -oE '0x[0-9a-f]+' | sort -u
 }
 
-# Polls (rather than a fixed sleep) for the window set to change by
+notification_ids()
+{
+    for w in $(window_ids); do
+        if xprop -id "$w" -display "$DISPLAY" _NET_WM_WINDOW_TYPE 2>/dev/null | grep -q '_NET_WM_WINDOW_TYPE_NOTIFICATION'; then
+            printf '%s\n' "$w"
+        fi
+    done
+}
+
+# Polls for the notification window set to change by
 # exactly one new id relative to $1 (a file with the "before" id list),
 # writing whichever new id it finds to $2 - up to ~3s, comfortably
 # covering the toast's own near-immediate creation.
@@ -236,7 +245,7 @@ wait_for_one_new_window()
     out_file="$2"
     waited=0
     while [ "$waited" -lt 30 ]; do
-        window_ids > "$WORKDIR/now_ids.txt"
+        notification_ids > "$WORKDIR/now_ids.txt"
         comm -13 "$before_file" "$WORKDIR/now_ids.txt" > "$out_file"
         if [ -s "$out_file" ]; then
             return 0
@@ -257,13 +266,7 @@ wait_for_one_new_window()
 # made a broader "nothing new at all" comparison unreliable here).
 count_active_notification_windows()
 {
-    count=0
-    for w in $(window_ids); do
-        if xprop -id "$w" -display "$DISPLAY" _NET_WM_WINDOW_TYPE 2>/dev/null | grep -q '_NET_WM_WINDOW_TYPE_NOTIFICATION'; then
-            count=$((count + 1))
-        fi
-    done
-    echo "$count"
+    notification_ids | wc -l
 }
 
 # Exercise the live controls only when the private test sink is the sole output.
@@ -291,7 +294,7 @@ fi
 
 # --- baseline ----------------------------------------------------------------
 
-window_ids > "$WORKDIR/baseline_ids.txt"
+notification_ids > "$WORKDIR/baseline_ids.txt"
 
 echo "-- Connect: exactly one new Kohiko notification, correctly classified --"
 
@@ -301,7 +304,7 @@ MODID=$(pactl load-module module-null-sink sink_name=realheadphones \
 CONNECT_TOAST_WIN=""
 if wait_for_one_new_window "$WORKDIR/baseline_ids.txt" "$WORKDIR/new_after_connect.txt"; then
     NEW_COUNT=$(wc -l < "$WORKDIR/new_after_connect.txt")
-    check "$NEW_COUNT" "1" "connecting one device produced exactly one new top-level window - not two (the old per-node monitor-source duplicate), not zero"
+    check "$NEW_COUNT" "1" "connecting one device produced exactly one new notification window - not two (the old per-node monitor-source duplicate), not zero"
 
     CONNECT_TOAST_WIN=$(head -1 "$WORKDIR/new_after_connect.txt")
 
@@ -330,7 +333,7 @@ sleep 3
 check "$(window_ids | grep -c "^${CONNECT_TOAST_WIN}\$")" "0" \
     "~3 real seconds after connecting (>2.5s lifetime), that specific notification window id no longer exists - the toast disappeared cleanly"
 
-window_ids > "$WORKDIR/ids_before_disconnect.txt"
+notification_ids > "$WORKDIR/ids_before_disconnect.txt"
 check "$(count_active_notification_windows)" "0" \
     "...and there are zero currently-active Kohiko notification windows at this point - nothing orphaned or left behind, checked by EWMH type across every window that currently exists (not by diffing against an unrelated snapshot, which kohiko-audio's own legitimate, unrelated UI churn would make unreliable)"
 
@@ -342,7 +345,7 @@ pactl unload-module "$MODID"
 DISCONNECT_TOAST_WIN=""
 if wait_for_one_new_window "$WORKDIR/ids_before_disconnect.txt" "$WORKDIR/new_after_disconnect.txt"; then
     NEW_COUNT=$(wc -l < "$WORKDIR/new_after_disconnect.txt")
-    check "$NEW_COUNT" "1" "disconnecting the same device produced exactly one new top-level window"
+    check "$NEW_COUNT" "1" "disconnecting the same device produced exactly one new notification window"
     DISCONNECT_TOAST_WIN=$(head -1 "$WORKDIR/new_after_disconnect.txt")
 else
     check "one new window appeared after disconnecting" "true" "false (no new window appeared at all within ~3s)"
@@ -360,7 +363,7 @@ echo "-- forced explicitly via pactl set-default-sink, so this doesn't depend on
 
 pactl set-default-sink existing_hw >/dev/null 2>&1
 sleep 0.3
-window_ids > "$WORKDIR/pre_default_change_ids.txt"
+notification_ids > "$WORKDIR/pre_default_change_ids.txt"
 
 pactl set-default-sink realheadphones 2>/dev/null
 if [ -z "$(pactl get-default-sink 2>/dev/null)" ]; then

@@ -1,5 +1,13 @@
 # KohikoDE Unified changelog
 
+## Version 0.23.5.2
+
+Release date: 2026-12-20
+
+- Render native controls and popup surfaces with Cairo coverage and use cached Lucide icons.
+- Serve desktop notifications over the session bus with rounded cards, application icons, images, actions and dismissal.
+- Add live global and per-application notification preferences, timeout override, preview and defaults.
+
 ## Version 0.23.5.1
 
 Release date: 2026-12-19

@@ -178,6 +178,13 @@ const std::vector<ConfigOption>& ConfigSchema::All()
         {"Appearance", "Typography", "ui.font", ConfigValueType::String, "auto",
          "Automatic system sans-serif or an explicit fontconfig pattern for native interfaces.", {}},
 
+        {"Notifications", "", "notifications.enabled", ConfigValueType::Boolean, "true",
+            "Show desktop notifications and Kohiko alerts.", {}},
+        {"Notifications", "", "notifications.timeout_ms", ConfigValueType::Int, "0",
+            "Override the requested timeout in milliseconds. Zero uses each application's timeout.", {}},
+        {"Notifications", "Applications", "notifications.disabled_apps", ConfigValueType::String, "",
+            "Stable application identifiers blocked by the Notifications page.", {}},
+
         {"Launcher & Search", "", "launcher.file_search", ConfigValueType::Boolean, "true",
             "Applies immediately. Turn off to search installed apps only and pause indexing.", {}},
         {"Launcher & Search", "", "launcher.default_exclusions", ConfigValueType::Boolean, "true",

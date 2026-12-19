@@ -165,6 +165,7 @@ target_link_libraries(kohiko-open PRIVATE kohiko-dialogs)
 add_executable(kohiko-settings
     tools/kohiko-settings.cpp
     src/SettingsWindow.cpp
+    src/NotificationPreferences.cpp
     src/ColorPicker.cpp
     src/FolderPicker.cpp
     src/SearchPaths.cpp
@@ -183,12 +184,7 @@ target_compile_options(kohiko-settings PRIVATE -Wall -Wextra)
 
 # --- kohiko-choose-window: the explicit per-application window rule chooser ------
 #
-# Another completely ordinary X11 client (see include/ChooseWindowDialog.h):
-# the popup `choose_window` (SUPER+SHIFT+W in the default config) opens for
-# the focused window, plus --list/--show/--set/--delete for scripting. Like
-# kohiko-settings it needs only X11/Xft/fontconfig and deliberately NOT the
-# D-Bus/PipeWire/librsvg-based Ui* toolkit, so it exists on every install -
-# its default keybinding must never point at nothing.
+# The X11 rule chooser uses the same Cairo controls as Settings.
 add_executable(kohiko-choose-window
     tools/kohiko-choose-window.cpp
     src/ChooseWindowDialog.cpp
@@ -202,7 +198,7 @@ add_executable(kohiko-choose-window
     src/Logger.cpp
 )
 target_include_directories(kohiko-choose-window PRIVATE ${CMAKE_SOURCE_DIR}/include ${X11_INCLUDE_DIR})
-target_link_libraries(kohiko-choose-window PRIVATE ${X11_LIBRARIES} PkgConfig::Xft)
+target_link_libraries(kohiko-choose-window PRIVATE ${X11_LIBRARIES} PkgConfig::Xft PkgConfig::Rsvg)
 target_compile_options(kohiko-choose-window PRIVATE -Wall -Wextra)
 
 # --- kohiko-audio / kohiko-network / kohiko-bluetooth + tray widgets -------------
@@ -258,6 +254,7 @@ if(KOHIKO_DESKTOP_APPS_AVAILABLE)
         src/TrayInteraction.cpp
         src/NotificationPopup.cpp
         src/NotificationCenter.cpp
+        src/NotificationPreferences.cpp
         src/Font.cpp
         src/Config.cpp
         src/IconResolver.cpp
@@ -266,7 +263,7 @@ if(KOHIKO_DESKTOP_APPS_AVAILABLE)
         src/IniFile.cpp
     )
     target_include_directories(kohiko-desktop-shared PUBLIC ${CMAKE_SOURCE_DIR}/include ${X11_INCLUDE_DIR})
-    target_link_libraries(kohiko-desktop-shared PUBLIC ${X11_LIBRARIES} PkgConfig::Xft PkgConfig::Imlib2 PkgConfig::DBus PkgConfig::Rsvg)
+    target_link_libraries(kohiko-desktop-shared PUBLIC ${X11_LIBRARIES} PkgConfig::Xft PkgConfig::Imlib2 PkgConfig::DBus PkgConfig::Rsvg PkgConfig::Gio)
     if(X11_Xrandr_FOUND)
         target_compile_definitions(kohiko-desktop-shared PRIVATE KOHIKO_HAVE_XRANDR)
         target_link_libraries(kohiko-desktop-shared PUBLIC ${X11_Xrandr_LIB})
@@ -326,6 +323,16 @@ endif()
 # --- tests ------------------------------------------------------------------------
 
 enable_testing()
+
+add_executable(test_uidrawing tests/test_uidrawing.cpp)
+target_include_directories(test_uidrawing PRIVATE include)
+target_link_libraries(test_uidrawing PRIVATE PkgConfig::Rsvg ${X11_LIBRARIES})
+add_test(NAME UiDrawing COMMAND test_uidrawing)
+
+if(DBus_FOUND)
+    add_test(NAME DesktopNotificationsLive COMMAND sh
+        ${CMAKE_SOURCE_DIR}/tests/test_notifications_live.sh $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl>)
+endif()
 
 add_executable(test_bsptree
     tests/test_bsptree.cpp
@@ -897,6 +904,7 @@ install(FILES desktop/kohiko-portals.conf DESTINATION share/xdg-desktop-portal)
 install(TARGETS kohiko kohiko-open kohikoctl kohiko-settings kohiko-choose-window kohiko-clipboard RUNTIME DESTINATION bin)
 install(FILES desktop/kohiko-clipboard.desktop DESTINATION /etc/xdg/autostart)
 install(FILES config/default.conf DESTINATION share/kohiko)
+install(FILES third_party/lucide/LICENSE DESTINATION share/kohiko RENAME LICENSE-Lucide)
 file(GLOB WALLPAPER_ASSETS ${CMAKE_SOURCE_DIR}/assets/wallpapers/*.png)
 install(FILES ${WALLPAPER_ASSETS} DESTINATION share/kohiko/wallpapers)
 install(FILES desktop/kohiko-settings.desktop DESTINATION share/applications)

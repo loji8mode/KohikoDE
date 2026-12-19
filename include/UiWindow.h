@@ -155,12 +155,12 @@ public:
 
     void FillRect(const Rect& rect, std::uint32_t colorHex);
     void FillRoundedRect(const Rect& rect, std::uint32_t colorHex, int radius);
-    void DrawBorder(const Rect& rect, std::uint32_t colorHex, int thickness = 1);
+    void DrawBorder(const Rect& rect, std::uint32_t colorHex, int thickness = 1, int radius = 4);
     void DrawText(int x, int baseline, const std::string& utf8Text, std::uint32_t colorHex);
     enum class TextStyle { Body, Heading, Title, Secondary };
     void DrawStyled(const Rect&, const std::string&, std::uint32_t, TextStyle);
     void DrawTextClipped(const Rect& rect, const std::string& utf8Text, std::uint32_t colorHex, Label::Align align);
-    void DrawIcon(const Rect& rect, const std::string& iconName);
+    void DrawIcon(const Rect& rect, const std::string& iconName, bool application = false);
     void CopyImage(Pixmap source, const Rect& rect);
     void SetClip(const Rect& rect);
     void ClearClip();

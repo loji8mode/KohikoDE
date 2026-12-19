@@ -1,6 +1,9 @@
 #pragma once
 
+#include "DesktopNotification.h"
 #include "Font.h"
+#include <optional>
+#include <cairo.h>
 #include "Types.h"
 #include "UiTheme.h"
 
@@ -108,6 +111,10 @@ public:
     // still active needs to slide down to close the gap it leaves
     // behind, per the spec's "place them without overlap". A no-op if
     // Show() was never called.
+    void ShowDesktop(DesktopNotification content, const Rect& monitor, Font& heading,
+                     std::chrono::steady_clock::time_point expiresAt);
+    std::optional<std::string> Click(Point point) const;
+    void SetTheme(const UiTheme& theme);
     void MoveTo(
         const Point& topLeft
     );
@@ -146,10 +153,22 @@ private:
     // Not owned - shared across every popup a single NotificationCenter
     // creates (see Create()'s own comment).
     Font* m_font = nullptr;
+    Font* m_heading = nullptr;
 
     UiTheme m_theme;
 
+    void DrawDesktop();
+    void Present();
+    void LayoutDesktop(int maxWidth, int maxHeight);
+
     std::string m_text, m_title, m_icon;
+    std::optional<DesktopNotification> m_desktop;
+    std::vector<std::string> m_bodyLines;
+    std::vector<std::pair<Rect, std::size_t>> m_buttons;
+    cairo_surface_t* m_appIcon = nullptr;
+    Rect m_close;
+    Rect m_imageBox;
+    int m_textX = 0;
     Rect m_geometry;
     std::chrono::steady_clock::time_point m_expiresAt{};
 };

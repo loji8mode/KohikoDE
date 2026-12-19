@@ -91,8 +91,6 @@ private:
 
     void ComputeLayout();
     void Draw();
-    void FillRect(const Rect& r, unsigned long pixel);
-    void StrokeRect(const Rect& r, unsigned long pixel);
     void Text(int x, int baseline, const std::string& text, const XftColor& color, bool bold = false);
     ChooseWindowModel::Action HandleKeyPress(XKeyEvent& event);
     ChooseWindowModel::Action HandleClick(int x, int y);

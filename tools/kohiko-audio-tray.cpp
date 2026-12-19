@@ -1,6 +1,7 @@
 #include "AppInstanceLock.h"
 #include "DeviceNotificationDiff.h"
 #include "NotificationCenter.h"
+#include "NotificationPreferences.h"
 #include "ConfigPath.h"
 #include "PipeWireClient.h"
 #include "TrayIconClient.h"
@@ -97,17 +98,8 @@ int main()
     UiIconCache iconCache(tray.GetDisplay(), tray.GetVisual(), tray.GetColormap(),
         RootWindow(tray.GetDisplay(), tray.GetScreen()));
 
-    // Native toast notifications for real device connect/disconnect
-    // events - see NotificationCenter.h for the reusable mechanism
-    // itself, and docs/ARCHITECTURE.md's "Native notifications"
-    // section for why this exists instead of relying on an external
-    // freedesktop notification daemon Kohiko doesn't ship (see
-    // NotificationClient.h's own comment on that). Shares this
-    // process's own X connection and tray theme - the exact same
-    // NotificationPopup/NotificationCenter classes WindowManager
-    // itself uses for ShowPopupNotification(), which is what makes
-    // this "a reusable Kohiko notification mechanism... used by other
-    // components" rather than something built specifically for audio.
+    // Audio keeps a native toast for PipeWire device transitions, even
+    // in sessions without a desktop notification provider.
     Config config;
     config.Load(ConfigPath());
     NotificationCenter notifications;
@@ -116,24 +108,23 @@ int main()
         RootWindow(tray.GetDisplay(), tray.GetScreen()),
         NativeFont(config), UiTheme::From(config), "Audio", "audio-volume-high");
 
-    // A 2.5-second-lifetime toast needs to be caught reasonably
-    // promptly, not up to ~2 seconds late - reuses TrayIconClient's
-    // own existing timer mechanism (the same one the PipeWire
-    // reconnect-retry below already uses) rather than a new polling
-    // loop, at a tighter cadence than that one specifically because
-    // this one actually needs it (see EventLoop.cpp's own comment on
-    // kohiko's equivalent choice for the exact same reason).
-    //
-    // Started only once a toast actually exists to tick, and stops
-    // itself the moment NotificationCenter::HasActive() goes false -
-    // not a plain always-on SetInterval(100, ...) registered once here
-    // at startup, which is what this used to be: confirmed live (real
-    // strace on a real machine) to wake this whole process, and drive
-    // a full poll()/XPending() cycle, ~10 times a second for the
-    // entire time this tray tool runs, the other 99%+ of it with no
-    // toast ever showing at all - not anything PipeWire's own protocol
-    // or event loop was doing (PipeWireClient registers no timer of
-    // its own), just this one, unconditionally, the whole time.
+    // Recheck preferences only while a native toast is already active.
+    // The timer is otherwise stopped, including when notifications are disabled.
+    const auto configPath = ConfigPath();
+    std::error_code configError;
+    auto lastConfigWrite = std::filesystem::last_write_time(configPath, configError);
+    auto preferences = NotificationPreferences::From(config);
+    auto reloadPreferences = [&] {
+        const auto changed = std::filesystem::last_write_time(configPath, configError);
+        if (changed == lastConfigWrite) return;
+        lastConfigWrite = changed;
+        Config current;
+        current.Load(configPath);
+        preferences = NotificationPreferences::From(current);
+        notifications.Initialize(tray.GetDisplay(), tray.GetScreen(),
+            RootWindow(tray.GetDisplay(), tray.GetScreen()), NativeFont(current),
+            UiTheme::From(current), "Audio", "audio-volume-high");
+    };
     std::optional<TrayIconClient::TimerId> notificationTickerId;
 
     auto ensureNotificationTicker = [&]
@@ -143,7 +134,9 @@ int main()
 
         notificationTickerId = tray.SetInterval(100, [&]
         {
-            notifications.Tick();
+            reloadPreferences();
+            if (preferences.Allows("name:audio")) notifications.Tick();
+            else notifications.ClearOrdinary();
 
             if (!notifications.HasActive())
             {
@@ -221,8 +214,14 @@ int main()
         for (auto& change : ComputeDeviceChanges(knownNodes, currentNodes))
         {
             const char* verb = change.kind == DeviceChangeKind::Connected ? " connected" : " disconnected";
-            notifications.Post(change.label + verb, rootGeometry());
-            ensureNotificationTicker();
+            reloadPreferences();
+            if (preferences.Allows("name:audio"))
+            {
+                const auto lifetime = preferences.timeoutMs ? std::chrono::milliseconds(preferences.timeoutMs)
+                    : NotificationLayout::kDefaultLifetime;
+                notifications.Post(change.label + verb, rootGeometry(), lifetime);
+                ensureNotificationTicker();
+            }
         }
 
         knownNodes = std::move(currentNodes);

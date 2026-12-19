@@ -165,8 +165,8 @@ struct Picker final : Widget
         if (hueImage) w.CopyImage(hueImage, strip);
         Rect marker{plane.x + int(sat * (plane.width - 1)) - 4, plane.y + int((1 - val) * (plane.height - 1)) - 4,
                     9, 9};
-        w.DrawBorder(marker, 0xffffff, 2);
-        w.DrawBorder(marker.Shrunk(2), 0x101010);
+        w.DrawBorder(marker, 0xffffff, 2, 5);
+        w.DrawBorder(marker.Shrunk(2), 0x101010, 1, 4);
         w.DrawBorder({strip.x - 2, strip.y + int(hue * (strip.height - 1)) - 2, strip.width + 4, 6}, 0xffffff, 2);
         w.FillRoundedRect({314, 43, 96, 34}, color, 7);
         w.FillRoundedRect({314, 100, 96, 28}, original, 6);

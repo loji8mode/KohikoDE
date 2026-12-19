@@ -24,7 +24,7 @@ INCLUDES := -Iinclude
 GIO_FLAGS := $(shell pkg-config --cflags gio-unix-2.0)
 GIO_LIBS := $(shell pkg-config --libs gio-unix-2.0)
 build/FileIndex.o: INCLUDES += $(shell pkg-config --cflags sqlite3)
-build/TextEdit.o build/FileIndex.o build/LauncherScoring.o build/Process.o build/DesktopEntry.o build/Applications.o build/kohiko-open-main.o: INCLUDES += $(GIO_FLAGS)
+build/NotificationServer.o build/TextEdit.o build/FileIndex.o build/LauncherScoring.o build/Process.o build/DesktopEntry.o build/Applications.o build/kohiko-open-main.o: INCLUDES += $(GIO_FLAGS)
 INCLUDES += $(shell pkg-config --cflags xft fontconfig)
 
 LIBS := -lX11 -lImlib2 -lpam $(GIO_LIBS)
@@ -66,7 +66,7 @@ OBJ := $(patsubst src/%.cpp,build/%.o,$(SRC))
 # helpers) - deliberately NOT the whole $(SRC) list above, which is
 # full of WM-only code (BSP layout, EWMH, XRandr monitor handling,
 # ...) kohiko-settings has no use for.
-SETTINGS_SRC := src/TextEdit.cpp src/SearchPaths.cpp src/SettingsWindow.cpp src/WindowRuleDraft.cpp src/ConfigWriter.cpp src/ConfigSchema.cpp src/Config.cpp src/Utils.cpp src/Font.cpp src/WindowRule.cpp src/Logger.cpp
+SETTINGS_SRC := src/NotificationPreferences.cpp src/TextEdit.cpp src/SearchPaths.cpp src/SettingsWindow.cpp src/WindowRuleDraft.cpp src/ConfigWriter.cpp src/ConfigSchema.cpp src/Config.cpp src/Utils.cpp src/Font.cpp src/WindowRule.cpp src/Logger.cpp
 SETTINGS_OBJ := $(patsubst src/%.cpp,build/%.o,$(SETTINGS_SRC))
 
 ifeq ($(shell pkg-config --exists xrandr && echo yes),yes)
@@ -113,10 +113,10 @@ endif
 # through these, rather than through Imlib2's own bundled SVG loader
 # plugin - see SvgRenderer.h's own comment for why. Same
 # no-fallback-at-compile-time treatment as libpipewire-0.3 just above.
-ifeq ($(shell pkg-config --exists librsvg-2.0 && echo yes),yes)
+ifeq ($(shell pkg-config --exists librsvg-2.0 cairo-xlib && echo yes),yes)
     KOHIKO_HAVE_LIBRSVG := yes
-    CXXFLAGS  += $(shell pkg-config --cflags librsvg-2.0)
-    RSVG_LIBS := $(shell pkg-config --libs glib-2.0) $(shell pkg-config --libs librsvg-2.0)
+    CXXFLAGS  += $(shell pkg-config --cflags librsvg-2.0 cairo-xlib)
+    RSVG_LIBS := $(shell pkg-config --libs glib-2.0) $(shell pkg-config --libs librsvg-2.0 cairo-xlib)
 endif
 
 DESKTOP_SHARED_OBJ := $(patsubst src/%.cpp,build/%.o,$(DESKTOP_SHARED_SRC))
@@ -127,7 +127,7 @@ DESKTOP_SHARED_OBJ := $(patsubst src/%.cpp,build/%.o,$(DESKTOP_SHARED_SRC))
 # `build/%.o: src/%.cpp` pattern rule below rather than recompiled a
 # second time under a different name.
 DESKTOP_COMMON_OBJ := build/TextEdit.o build/Font.o build/Config.o build/IconResolver.o build/Xdg.o build/Utils.o build/IniFile.o \
-    build/NotificationPopup.o build/NotificationCenter.o
+    build/NotificationPopup.o build/NotificationCenter.o build/NotificationPreferences.o
 
 .PHONY: all clean test install uninstall clipboard-test
 
@@ -177,16 +177,12 @@ kohiko-settings: $(UI_OBJ) build/ColorPicker.o build/FolderPicker.o $(SETTINGS_O
 build/kohiko-settings-main.o: tools/kohiko-settings.cpp | build
 	$(CXX) $(CXXFLAGS) $(DEPFLAGS) $(INCLUDES) -c $< -o $@
 
-# kohiko-choose-window: the explicit per-application window rule
-# chooser. Like kohiko-settings it is an ordinary X11 client needing
-# only X11/Xft/fontconfig - deliberately NOT built on the D-Bus/
-# PipeWire/librsvg-based Ui* toolkit, so it exists on every install
-# (its default keybinding must never point at nothing).
+# The X11 rule chooser uses the same Cairo controls as Settings.
 CHOOSER_APP_SRC := $(CHOOSER_SRC) src/WindowRule.cpp src/WindowRuleStore.cpp src/ConfigWriter.cpp src/Config.cpp src/Utils.cpp src/Font.cpp src/Logger.cpp
 CHOOSER_APP_OBJ := $(patsubst src/%.cpp,build/%.o,$(CHOOSER_APP_SRC))
 
 kohiko-choose-window: $(CHOOSER_APP_OBJ) build/kohiko-choose-window-main.o
-	$(CXX) $(CXXFLAGS) $^ -o $@ -lX11 $(shell pkg-config --libs xft fontconfig)
+	$(CXX) $(CXXFLAGS) $^ -o $@ -lX11 $(RSVG_LIBS) $(shell pkg-config --libs xft fontconfig)
 
 build/kohiko-choose-window-main.o: tools/kohiko-choose-window.cpp | build
 	$(CXX) $(CXXFLAGS) $(DEPFLAGS) $(INCLUDES) -c $< -o $@
@@ -273,7 +269,7 @@ build/test_fileindex: tests/test_fileindex.cpp build/FileIndex.o build/SearchPat
 build/test_textedit: tests/test_textedit.cpp build/TextEdit.o build/Utils.o build/Font.o | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(UI_LIBS)
 
-test: all build/test_textedit build/test_fileindex build/test_appindex build/test_placementhabits build/test_clipboard_live build/x11_test_client build/test_bsptree build/test_launcherscoring build/test_windowrule build/test_windowruledraft build/test_windowrulestore build/test_autostartplan build/test_choosewindowmodel build/test_dbusvalue build/test_sessionstore build/test_configmigration build/test_recoverymode build/test_lockrecovery build/test_appdirwatcher build/test_autologinconfigurator build/test_consoleautologinconfigurator build/test_wallpapermanager build/test_desktopentry build/test_iconresolver build/test_eventloop build/test_windowplacementnotice build/test_rect_clamping build/test_notificationlayout build/test_devicenotificationdiff build/test_barlayout build/test_operationworker build/x11_input build/x11_probe build/lock_probe_app build/launch_or_raise_probe $(TEST_NETWORKMANAGERCLIENT) $(TEST_SCROLLHITTEST) $(TEST_NETWORKWINDOW) $(TEST_NETWORKMANAGER_LIVE_HARNESS) $(TEST_BLUETOOTHWINDOW) $(TEST_AUDIO_LIVE_DEPS) $(TEST_TRAY_REDRAW)
+test: all build/test_uidrawing build/test_textedit build/test_fileindex build/test_appindex build/test_placementhabits build/test_clipboard_live build/x11_test_client build/test_bsptree build/test_launcherscoring build/test_windowrule build/test_windowruledraft build/test_windowrulestore build/test_autostartplan build/test_choosewindowmodel build/test_dbusvalue build/test_sessionstore build/test_configmigration build/test_recoverymode build/test_lockrecovery build/test_appdirwatcher build/test_autologinconfigurator build/test_consoleautologinconfigurator build/test_wallpapermanager build/test_desktopentry build/test_iconresolver build/test_eventloop build/test_windowplacementnotice build/test_rect_clamping build/test_notificationlayout build/test_devicenotificationdiff build/test_barlayout build/test_operationworker build/x11_input build/x11_probe build/lock_probe_app build/launch_or_raise_probe $(TEST_NETWORKMANAGERCLIENT) $(TEST_SCROLLHITTEST) $(TEST_NETWORKWINDOW) $(TEST_NETWORKMANAGER_LIVE_HARNESS) $(TEST_BLUETOOTHWINDOW) $(TEST_AUDIO_LIVE_DEPS) $(TEST_TRAY_REDRAW)
 	./build/test_bsptree
 	./build/test_launcherscoring
 	./build/test_windowrule
@@ -298,7 +294,11 @@ test: all build/test_textedit build/test_fileindex build/test_appindex build/tes
 	./build/test_eventloop
 	./build/test_windowplacementnotice
 	./build/test_rect_clamping
+	xvfb-run -a -s "-screen 0 1280x800x24" ./build/test_uidrawing
 	./build/test_notificationlayout
+ifeq ($(KOHIKO_HAVE_DBUS_PKG),yes)
+	sh tests/test_notifications_live.sh
+endif
 	./build/test_devicenotificationdiff
 	./build/test_barlayout
 	./build/test_operationworker
@@ -543,6 +543,9 @@ build/test_rect_clamping: tests/test_rect_clamping.cpp | build
 # below - needs a real display, so it's kept out of `make test` the
 # same way test-bar/test-windowclassification/test-trayiconclient
 # /test-trayiconclient-timers are).
+build/test_uidrawing: tests/test_uidrawing.cpp include/UiDrawing.h include/UiIconAssets.h | build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $< -o $@ $(RSVG_LIBS) -lX11
+
 build/test_notificationlayout: tests/test_notificationlayout.cpp | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@
 
@@ -676,7 +679,7 @@ test-notificationcenter: build/test_notificationcenter
 	./build/test_notificationcenter
 
 build/test_notificationcenter: tests/test_notificationcenter.cpp $(DESKTOP_COMMON_OBJ) | build
-	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(LIBS)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(LIBS) $(RSVG_LIBS)
 
 # Installing kohiko always installs Kohiko Settings alongside it -
 # it's part of Kohiko itself, not a separate package (see
@@ -697,6 +700,7 @@ install: kohiko kohiko-open kohikoctl kohiko-settings kohiko-choose-window kohik
 	install -Dm755 kohiko-settings $(DESTDIR)/usr/local/bin/kohiko-settings
 	install -Dm755 kohiko-choose-window $(DESTDIR)/usr/local/bin/kohiko-choose-window
 	install -Dm644 config/default.conf $(DESTDIR)/usr/local/share/kohiko/default.conf
+	install -Dm644 third_party/lucide/LICENSE $(DESTDIR)/usr/local/share/kohiko/LICENSE-Lucide
 	for wallpaper in assets/wallpapers/*.png; do \
 		install -Dm644 "$$wallpaper" "$(DESTDIR)/usr/local/share/kohiko/wallpapers/$$(basename $$wallpaper)"; \
 	done
@@ -784,6 +788,7 @@ uninstall: uninstall-desktop-apps
 	rm -f $(DESTDIR)/usr/local/bin/kohiko-settings
 	rm -f $(DESTDIR)/usr/local/bin/kohiko-choose-window
 	rm -f $(DESTDIR)/usr/local/share/kohiko/default.conf
+	rm -f $(DESTDIR)/usr/local/share/kohiko/LICENSE-Lucide
 	rm -f $(DESTDIR)/usr/local/share/kohiko/wallpapers/*.png
 	-rmdir $(DESTDIR)/usr/local/share/kohiko/wallpapers $(DESTDIR)/usr/local/share/kohiko 2>/dev/null
 	rm -f $(DESTDIR)/usr/local/share/applications/kohiko-settings.desktop

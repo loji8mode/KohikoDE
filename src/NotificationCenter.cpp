@@ -1,6 +1,5 @@
 #include "NotificationCenter.h"
 
-#include "EventLoop.h" // TickSchedule::IsDue() - see Tick()'s own comment for why this reuses that instead of its own expiry check
 #include "NotificationLayout.h"
 
 namespace Kohiko
@@ -28,7 +27,11 @@ bool NotificationCenter::Initialize(
     m_title = std::move(title);
     m_icon = std::move(icon);
 
-    return m_font.Load(display, screen, fontPattern);
+    const bool ready = m_font.Load(display, screen, fontPattern);
+    m_heading.Load(display, screen, fontPattern + ":weight=semibold");
+    if (ready)
+        for (auto& entry : m_active) entry.popup->SetTheme(theme);
+    return ready;
 }
 
 void NotificationCenter::Post(
@@ -39,18 +42,8 @@ void NotificationCenter::Post(
     if (!m_display || !m_font.IsLoaded())
         return;
 
-    // "Handled cleanly if several events happen close together" - per
-    // the spec - includes the degenerate case of something posting
-    // faster than notifications expire; force the single oldest one
-    // out rather than let the stack grow without bound. m_active is
-    // only ever appended to below, never reordered, so the front is
-    // always the least-recently-posted entry.
     if (static_cast<int>(m_active.size()) >= NotificationLayout::kMaxStacked)
-    {
-        Rect affectedMonitor = m_active.front().monitorGeometry;
-        m_active.erase(m_active.begin());
-        RestackMonitor(affectedMonitor);
-    }
+        Remove(0, 4);
 
     auto popup = std::make_unique<NotificationPopup>();
 
@@ -64,10 +57,6 @@ void NotificationCenter::Post(
     // slot.
     int stackOffset = 0;
 
-    for (auto& entry : m_active)
-        if (entry.monitorGeometry == monitorGeometry)
-            stackOffset += entry.popup->Height() + NotificationLayout::kGap;
-
     int textWidth = m_font.TextWidth(text);
     int width = NotificationLayout::ComputeWidth(textWidth + NotificationLayout::kIconSlot);
     int height = NotificationLayout::ComputeHeight(m_font.Height());
@@ -78,46 +67,107 @@ void NotificationCenter::Post(
 
     popup->Show(text, Point{rect.x, rect.y}, expiresAt);
 
-    m_active.push_back(Entry{std::move(popup), monitorGeometry});
+    m_active.push_back(Entry{std::move(popup), monitorGeometry, 0, {}, {}});
+    FitMonitor(monitorGeometry);
+}
+
+bool NotificationCenter::PostDesktop(std::uint32_t id, DesktopNotification data, const Rect& monitor,
+                                     std::chrono::milliseconds lifetime, Closed closed, Action action)
+{
+    if (!m_display || !m_font.IsLoaded()) return false;
+    auto popup = std::make_unique<NotificationPopup>();
+    if (!popup->Create(m_display, m_screen, m_root, m_font, m_theme)) return false;
+    auto existing = std::find_if(m_active.begin(), m_active.end(),
+        [id](const Entry& entry) { return id != 0 && entry.id == id; });
+    if (existing != m_active.end())
+    {
+        auto previous = existing->monitorGeometry;
+        m_active.erase(existing);
+        RestackMonitor(previous);
+    }
+    if (int(m_active.size()) >= NotificationLayout::kMaxStacked) Remove(0, 4);
+    const auto expiry = lifetime.count() > 0 ? std::chrono::steady_clock::now() + lifetime
+                                            : std::chrono::steady_clock::time_point::max();
+    popup->ShowDesktop(std::move(data), monitor, m_heading.IsLoaded() ? m_heading : m_font, expiry);
+    m_active.push_back({std::move(popup), monitor, id, std::move(closed), std::move(action)});
+    FitMonitor(monitor);
+    return true;
+}
+
+void NotificationCenter::FitMonitor(const Rect& monitor)
+{
+    const int budget = monitor.height - 2 * NotificationLayout::kMargin;
+    int used = -NotificationLayout::kGap;
+    for (std::size_t i = m_active.size(); i > 0;)
+    {
+        --i;
+        if (m_active[i].monitorGeometry != monitor) continue;
+        const int needed = used + m_active[i].popup->Height() + NotificationLayout::kGap;
+        if (used >= 0 && needed > budget) Remove(i, 4);
+        else used = needed;
+    }
+    RestackMonitor(monitor);
+}
+
+void NotificationCenter::Remove(std::size_t index, unsigned reason)
+{
+    auto monitor = m_active[index].monitorGeometry;
+    auto closed = std::move(m_active[index].closed);
+    m_active.erase(m_active.begin() + static_cast<std::ptrdiff_t>(index));
+    RestackMonitor(monitor);
+    if (closed) closed(reason);
+}
+
+bool NotificationCenter::Close(std::uint32_t id, unsigned reason)
+{
+    if (!id) return false;
+    for (std::size_t i = 0; i < m_active.size(); ++i)
+    {
+        if (m_active[i].id != id) continue;
+        Remove(i, reason);
+        return true;
+    }
+    return false;
+}
+
+void NotificationCenter::ClearOrdinary()
+{
+    for (std::size_t i = m_active.size(); i > 0; --i)
+        Remove(i - 1, 4);
+}
+
+bool NotificationCenter::HandleClick(const XButtonEvent& event)
+{
+    for (std::size_t i = 0; i < m_active.size(); ++i)
+    {
+        auto& entry = m_active[i];
+        if (entry.popup->WindowId() != event.window) continue;
+        if (event.button == Button1)
+        {
+            auto key = entry.popup->Click({event.x, event.y});
+            if (key)
+            {
+                if (!key->empty() && entry.action) entry.action(*key);
+                Remove(i, 2);
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+std::chrono::steady_clock::time_point NotificationCenter::NextExpiry() const
+{
+    auto next = std::chrono::steady_clock::time_point::max();
+    for (const auto& entry : m_active) next = std::min(next, entry.popup->ExpiresAt());
+    return next;
 }
 
 void NotificationCenter::Tick()
 {
-    // Cheap fast path for the overwhelmingly common steady state (no
-    // notification currently showing) - see the class comment and
-    // WindowManager::HasActiveNotification() for why this matters:
-    // whatever's calling Tick() may be doing so at an elevated rate
-    // purely because this returned true a moment ago, so keeping the
-    // empty case a single comparison is what keeps that "no
-    // unnecessary... redraw loops" (per the spec).
-    if (m_active.empty())
-        return;
-
-    auto now = std::chrono::steady_clock::now();
-
-    std::vector<Rect> affectedMonitors;
-
-    for (std::size_t i = 0; i < m_active.size();)
-    {
-        if (TickSchedule::IsDue(now, m_active[i].popup->ExpiresAt()))
-        {
-            affectedMonitors.push_back(m_active[i].monitorGeometry);
-            m_active.erase(m_active.begin() + static_cast<std::ptrdiff_t>(i));
-        }
-        else
-        {
-            ++i;
-        }
-    }
-
-    // Restacking is deferred until every expired entry has actually
-    // been erased (rather than done inline in the loop above) so a
-    // monitor with two simultaneously-expiring notifications only
-    // gets its survivors repositioned once, against their final
-    // count - not once per erase, each time against a still-stale
-    // count.
-    for (auto& monitor : affectedMonitors)
-        RestackMonitor(monitor);
+    const auto now = std::chrono::steady_clock::now();
+    for (std::size_t i = m_active.size(); i > 0; --i)
+        if (now >= m_active[i - 1].popup->ExpiresAt()) Remove(i - 1, 1);
 }
 
 void NotificationCenter::HandleExpose(::Window window)
@@ -155,8 +205,9 @@ void NotificationCenter::RestackMonitor(const Rect& monitorGeometry)
 {
     int offset = 0;
 
-    for (auto& entry : m_active)
+    for (auto it = m_active.rbegin(); it != m_active.rend(); ++it)
     {
+        auto& entry = *it;
         if (!(entry.monitorGeometry == monitorGeometry))
             continue;
 

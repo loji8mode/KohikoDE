@@ -1,6 +1,6 @@
 # KohikoDE Unified
 
-**Current version: 0.23.5.1**
+**Current version: 0.23.5.2**
 
 KohikoDE is an X11 desktop for Arch Linux with a single BSP window manager and two placement modes. It includes a panel, XEmbed tray, launcher, notepad, lock screen, clipboard keeper and native Settings, Audio, Network and Bluetooth apps.
 
@@ -109,6 +109,14 @@ Right-click the Audio, Bluetooth or Network tray icon to open its compact panel.
 Use **Add folder** or **Add exclusion** under **Launcher & Search** to browse local storage. The folder and exclusion lists are staged until **Save**, with manual paths and the other existing controls under **Advanced search settings**. The search switch still applies immediately.
 
 See the [Stage 5.1 report](docs/STAGE-5.1.md) for comparisons, benchmark results and physical checks.
+
+## Notifications
+
+Open **Kohiko Settings → Notifications** to enable desktop notifications, filter apps that have already sent a notification, set a timeout override, preview the card or restore defaults. Global and application switches apply on click. Save a timeout change in milliseconds. Zero honors the client's request, with five seconds as the server default.
+
+Kohiko provides the standard notification service when the session bus name is available. If Dunst or another provider already holds it, the Settings page and \`kohikoctl notificationstatus\` report that condition. External apps continue to use that provider until it releases the name. Kohiko then claims the vacant name. If you elect to migrate, manage the existing provider through the session configuration you use to launch it.
+
+See the [Stage 5.2 report](docs/STAGE-5.2.md).
 
 ## Build and stage on Arch
 

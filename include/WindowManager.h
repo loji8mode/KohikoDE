@@ -14,6 +14,7 @@
 #include "MonitorManager.h"
 #include "MouseManager.h"
 #include "NotificationCenter.h"
+#include "NotificationServer.h"
 #include "Notepad.h"
 #include "PowerMenu.h"
 #include "Scratchpad.h"
@@ -144,7 +145,8 @@ public:
     // ~125Hz (an expiring toast needs to be caught promptly, not
     // played back smoothly frame-by-frame - see EventLoop.cpp's own
     // comment for the exact rate chosen and why).
-    bool HasActiveNotification() const;
+    auto NotificationDeadline() const { return m_notifications.NextExpiry(); }
+    void ExpireNotifications() { m_notifications.Tick(); }
 
     // The earliest deadline among windows Manage() is still holding
     // back as possible tray icons (see m_pendingXEmbedWindows), or
@@ -210,6 +212,8 @@ public:
     // Mod4Mask/client handling exactly as before this existed. See
     // EventDispatcher.cpp's ButtonPress case for where this sits in
     // that priority chain.
+    bool HandleNotificationClick(const XButtonEvent& event) { return m_notifications.HandleClick(event); }
+    NotificationServer& Notifications() { return m_notificationServer; }
     bool HandleBarOrPowerMenuButtonPress(const XButtonEvent& event);
 
     void ClosePowerMenu();
@@ -991,6 +995,7 @@ private:
     // instance covering every monitor is simpler and exactly as
     // correct.
     NotificationCenter m_notifications;
+    NotificationServer m_notificationServer;
 
     IdleWatcher m_idleWatcher;
     ScreenSaverInhibitor m_sleepInhibitor;

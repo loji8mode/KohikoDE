@@ -1,4 +1,4 @@
-# Validation record · 0.23.5.1 · 2026-12-19
+# Validation record · 0.23.5.2 · 2026-12-20
 
 ## Reproduce
 
@@ -26,6 +26,10 @@ cmake --build build-cmake -j3
 ```
 
 The Make recipe starts individual Xvfb instances for live tests. CTest also uses an outer Xvfb for standalone X clients. For a focused run after Make has built the helpers, use `sh tests/test_mode_switch_live.sh`, `sh tests/test_adaptive_live.sh`, `sh tests/test_window_rules_live.sh`, `sh tests/test_native_startup_live.sh` or `make clipboard-test` in the same isolated environment. Inspect logs for skips even on success. Never point a live test at an existing graphical login.
+
+## Stage 5.2 · 0.23.5.2
+
+Run \`sh tests/test_notifications_live.sh\` for actual D-Bus requests on a private Xvfb server and session bus. The test covers coexistence and handoff, notification focus and stacking, replacement and close ownership, action signals, malformed images, expiry and live preference reload. UiDrawing checks intermediate coverage values, clipping and SVG cache keys on X11. See the [Stage 5.2 report](docs/STAGE-5.2.md) for results, benchmarks and physical verification gaps.
 
 ## Stage 5.1 · 0.23.5.1
 

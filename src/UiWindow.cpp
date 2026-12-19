@@ -298,43 +298,22 @@ void UiWindow::FillRect(const Rect& rect, std::uint32_t colorHex)
 
 void UiWindow::FillRoundedRect(const Rect& rect, std::uint32_t colorHex, int radius)
 {
-    if (rect.width <= 0 || rect.height <= 0)
-        return;
-
-    // A cheap "rounded" rect - a plain rect with its four corners
-    // covered by small filled arcs - rather than a real path-based
-    // fill: perfectly fine at the corner radii these controls use
-    // (4-10px) and keeps this toolkit off any Xrender/cairo
-    // dependency the rest of Kohiko doesn't otherwise need either.
-    radius = std::max(0, std::min({ radius, rect.width / 2, rect.height / 2 }));
-
-    XSetForeground(m_display, m_gc, colorHex);
-
-    if (radius <= 0)
-    {
-        XFillRectangle(m_display, m_backing, m_gc, rect.x, rect.y, rect.width, rect.height);
-        return;
-    }
-
-    XFillRectangle(m_display, m_backing, m_gc, rect.x + radius, rect.y, rect.width - 2 * radius, rect.height);
-    XFillRectangle(m_display, m_backing, m_gc, rect.x, rect.y + radius, radius, rect.height - 2 * radius);
-    XFillRectangle(m_display, m_backing, m_gc, rect.x + rect.width - radius, rect.y + radius, radius, rect.height - 2 * radius);
-
-    int d = radius * 2;
-    XFillArc(m_display, m_backing, m_gc, rect.x, rect.y, d, d, 90 * 64, 90 * 64);
-    XFillArc(m_display, m_backing, m_gc, rect.Right() - d, rect.y, d, d, 0 * 64, 90 * 64);
-    XFillArc(m_display, m_backing, m_gc, rect.x, rect.Bottom() - d, d, d, 180 * 64, 90 * 64);
-    XFillArc(m_display, m_backing, m_gc, rect.Right() - d, rect.Bottom() - d, d, d, 270 * 64, 90 * 64);
+    UiRound(m_display, m_backing, m_gc, rect, colorHex, radius);
 }
 
-void UiWindow::DrawBorder(const Rect& rect, std::uint32_t colorHex, int thickness)
+void UiWindow::DrawBorder(const Rect& rect, std::uint32_t colorHex, int thickness, int radius)
 {
-    if (rect.width <= 0 || rect.height <= 0)
-        return;
-
-    XSetForeground(m_display, m_gc, colorHex);
-    XSetLineAttributes(m_display, m_gc, thickness, LineSolid, CapButt, JoinMiter);
-    XDrawRectangle(m_display, m_backing, m_gc, rect.x, rect.y, rect.width - 1, rect.height - 1);
+    auto* cr = UiPaintFrame::Context(m_backing);
+    if (!cr || rect.width <= thickness || rect.height <= thickness) return;
+    cairo_save(cr);
+    cairo_translate(cr, thickness / 2.0, thickness / 2.0);
+    UiColor(cr, colorHex);
+    cairo_set_line_width(cr, thickness);
+    Rect path{rect.x, rect.y, rect.width - thickness, rect.height - thickness};
+    UiRoundedPath(cr, path, radius);
+    cairo_stroke(cr);
+    cairo_restore(cr);
+    cairo_surface_flush(cairo_get_target(cr));
 }
 
 void UiWindow::DrawText(int x, int baseline, const std::string& utf8Text, std::uint32_t colorHex)
@@ -360,16 +339,14 @@ void UiWindow::DrawTextClipped(const Rect& rect, const std::string& utf8Text, st
     ClearClip();
 }
 
-void UiWindow::DrawIcon(const Rect& rect, const std::string& iconName)
+void UiWindow::DrawIcon(const Rect& rect, const std::string& iconName, bool application)
 {
     int size = std::min(rect.width, rect.height);
     if (size <= 0)
         return;
 
     Pixmap pixmap = None, mask = None;
-    const bool internal = iconName.starts_with("audio-") || iconName.starts_with("input-") ||
-                          iconName.starts_with("network-") || iconName == "bluetooth" ||
-                          iconName == "edit-find" || iconName == "view-refresh" || iconName.starts_with("go-");
+    const bool internal = !application && !UiIconName(iconName).empty();
     if (internal || !m_iconCache->Get(iconName, size, pixmap, mask))
     {
         UiSymbol(m_display, m_backing, m_gc, rect, iconName, m_theme.accent);
@@ -412,6 +389,7 @@ void UiWindow::SetClip(const Rect& rect)
 
 void UiWindow::ApplyClip()
 {
+    UiPaintFrame::Clip(m_backing, m_clips.empty() ? nullptr : &m_clips.back());
     if (m_clips.empty())
     {
         XSetClipMask(m_display, m_gc, None);
@@ -703,6 +681,7 @@ void UiWindow::HandleEvent(XEvent& event)
 
 void UiWindow::Redraw()
 {
+    UiPaintFrame frame(m_display, m_backing, m_visual, m_width, m_height);
     FillRect({ 0, 0, m_width, m_height }, m_theme.background);
 
     if (m_root)

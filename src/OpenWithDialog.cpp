@@ -56,7 +56,7 @@ struct Choices final : Widget
             bool active = i == selected;
             w.FillRoundedRect({14, y, width - 28, 37}, active ? t.surfaceActive : t.surface, 6);
             if (active) w.FillRect({14, y + 5, 3, 27}, t.accent);
-            w.DrawIcon({25, y + 6, 24, 24}, h.icon.empty() ? "application-x-executable" : h.icon);
+            w.DrawIcon({25, y + 6, 24, 24}, h.icon.empty() ? "application-x-executable" : h.icon, true);
             w.DrawTextClipped({62, y, width - 164, 37}, h.name, t.foreground, Label::Align::Left);
             if (h.id == current)
             {

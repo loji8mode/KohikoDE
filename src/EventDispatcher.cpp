@@ -104,6 +104,7 @@ void EventDispatcher::Dispatch(
 
         case ButtonPress:
 
+    if (m_windowManager.HandleNotificationClick(event.xbutton)) break;
     if (event.xbutton.window ==
         m_windowManager.LauncherWindowId())
     {
