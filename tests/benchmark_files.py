@@ -34,6 +34,8 @@ def measure(wm, kind, home, root, block):
     status = cache/'status'
     if status.exists():
         status.unlink()
+    indexed_baseline = os.environ.get('KOHIKO_COMPARE_INDEXED') == '1'
+    has_index = kind != 'old' or indexed_baseline
     log=root/'log'
     result=dict(kind=kind)
     start=now()
@@ -46,7 +48,7 @@ def measure(wm, kind, home, root, block):
             type_query('needle')
             wait(lambda:ipc()['selected_label'].startswith('needle'),60)
             result['first_result_ms']=round((now()-start)*1000,2)
-            if kind!='old':
+            if has_index:
                 wait(lambda:status.exists() and status.read_text().startswith('Ready'),60)
                 assert ipc()['width']==508 and ipc()['height']==300
             result['initial_ms']=round((now()-start)*1000,2)
@@ -64,7 +66,7 @@ def measure(wm, kind, home, root, block):
                 clear()
             result['read_bytes']=io()-start_io
             result['device_read_sectors']=sectors()-start_sector
-            if kind!='old':
+            if has_index:
                 type_query('created')
                 start=now()
                 (home/'set00'/'created.pdf').touch()
@@ -104,5 +106,10 @@ if __name__=='__main__':
         for name in ('needle','unique'):
             (home/'set00'/f'{name}.pdf').touch()
         with tempfile.TemporaryDirectory(dir=os.getenv("W")) as profile:
+            profile=Path(profile)
+            previous=profile/'previous'
+            current=profile/'current'
+            previous.mkdir()
+            current.mkdir()
             for wm,kind in [(old,'old'),(new,'new'),(new,'restart')]:
-                measure(wm,kind,home,Path(profile),block)
+                measure(wm,kind,home,previous if kind=='old' else current,block)

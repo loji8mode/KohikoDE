@@ -23,7 +23,9 @@ APP="${1:-$REPO_ROOT/build/kohiko-bluetooth-fakebus}"
 PROBE="${2:-$REPO_ROOT/build/x11_probe}"
 INPUT="${3:-$REPO_ROOT/build/x11_input}"
 
-command -v Xvfb >/dev/null 2>&1 || { echo "SKIP: Xvfb not available."; exit 0; }
+for command in Xvfb xdotool; do
+    command -v "$command" >/dev/null 2>&1 || { echo "SKIP: $command not available."; exit 0; }
+done
 for b in "$APP" "$PROBE" "$INPUT"; do [ -x "$b" ] || { echo "SKIP: $b not built."; exit 0; }; done
 
 PASS=0; FAIL=0
@@ -49,8 +51,8 @@ win_id() { "$PROBE" tree | grep ' state=mapped or=0 ' | grep 'Kohiko Bluetooth' 
 app_alive() { kill -0 "$APPPID" 2>/dev/null; }
 
 # Window is at 0,0 (no window manager). Controls, from a screenshot of the real window:
-CONNECT_X=629; CONNECT_Y=278        # first action button of the selected, paired, not-connected device
-DISCOVERABLE_X=305; DISCOVERABLE_Y=44   # the "Discoverable" toggle
+CONNECT_X=629; CONNECT_Y=321        # first action button of the selected, paired, not-connected device
+DISCOVERABLE_X=301; DISCOVERABLE_Y=87   # the "Discoverable" toggle
 
 start_app()
 {
@@ -58,7 +60,13 @@ start_app()
     "$APP" > "$WORK/app.out" 2>&1 & APPPID=$!
     i=0; while [ -z "$(win_id)" ] && [ "$i" -lt 60 ]; do sleep 0.1; i=$((i+1)); done
     WIN=$(win_id)
+    [ -n "$WIN" ] && xdotool windowsize "$WIN" 820 580
     sleep 0.5
+    if ! app_alive || [ -z "$WIN" ]; then
+        cat "$WORK/app.out"
+        echo 'FAIL: fixture app did not remain mapped'
+        exit 1
+    fi
 }
 stop_app() { kill "$APPPID" 2>/dev/null; wait "$APPPID" 2>/dev/null; }
 
@@ -68,14 +76,14 @@ start_app
 check_true "the window is up" test -n "$WIN"
 [ -n "$WIN" ] || { echo "--- app output:"; head -c 600 "$WORK/app.out"; echo "--- tree:"; "$PROBE" tree | head -5; }
 if [ -n "${KOHIKO_TEST_SHOTS:-}" ]; then python3 "$SCRIPT_DIR/live/snapshot.py" "$WIN" bluetooth-test || exit 1; fi
-BEFORE_PIXEL=$("$PROBE" pixel 629 275)
+BEFORE_PIXEL=$("$PROBE" pixel 623 318)
 T0=$(now_ms)
 "$INPUT" click $CONNECT_X $CONNECT_Y 1
 sleep 0.5
 check "$(logcount 'worker begin Connect')" "1" "Connect started on the WORKER thread"
 check "$(logcount 'ui begin Connect')" "0" "...and never on the UI thread"
 sleep 0.4
-check_true "while Connect is running the button is disabled/relabelled (its colour changed)" test "$("$PROBE" pixel 629 275)" != "$BEFORE_PIXEL"
+check_true "while Connect is running the button is disabled/relabelled (its colour changed)" test "$("$PROBE" pixel 623 318)" != "$BEFORE_PIXEL"
 
 # An independent control, used while Connect is still running (it has ~2 s left).
 "$INPUT" click $DISCOVERABLE_X $DISCOVERABLE_Y 1
@@ -109,7 +117,7 @@ start_app
 "$INPUT" click $CONNECT_X $CONNECT_Y 1
 sleep 1.2
 check "$(logcount 'fail Connect')" "1" "BlueZ's error reached the app"
-check_true "the device's status line shows the failure in the error colour (e0554f)" "$PROBE" has-colour 534 118 160 20 e0554f
+check_true "the device's status line shows the failure in the error colour (e0554f)" "$PROBE" has-colour 523 151 174 31 e0554f
 check_true "a desktop notification with the error was sent" test "$(logcount 'begin Notify')" -ge 1
 printf '' > "$FAKEBUS_SCRIPT"            # BlueZ recovers
 "$INPUT" click $CONNECT_X $CONNECT_Y 1
@@ -132,10 +140,10 @@ app_alive && check "still running" "exited" "the window closed" || true
 echo "== Explicit removal confirmation =="
 printf '' > "$FAKEBUS_SCRIPT"
 start_app
-"$INPUT" click 629 330 1
+"$INPUT" click 629 373 1
 sleep 0.25
 check "$(logcount 'begin RemoveDevice')" "0" "Forget asks for confirmation"
-"$INPUT" click 629 330 1
+"$INPUT" click 629 373 1
 sleep 0.6
 check "$(logcount 'begin RemoveDevice')" "1" "confirmation removes once"
 stop_app
@@ -145,7 +153,9 @@ printf '' > "$FAKEBUS_SCRIPT"
 start_app
 sleep 0.3
 PID=$APPPID
-T_A=$(awk '{print $14+$15}' /proc/$PID/stat); sleep 3; T_B=$(awk '{print $14+$15}' /proc/$PID/stat)
+T_A=$(awk '{print $14+$15}' "/proc/$PID/stat") || exit 1
+sleep 3
+T_B=$(awk '{print $14+$15}' "/proc/$PID/stat") || { cat "$WORK/app.out"; exit 1; }
 check_true "an idle app uses ~no CPU ($(( T_B - T_A )) clock ticks in 3 s)" test "$(( T_B - T_A ))" -le 3
 stop_app
 

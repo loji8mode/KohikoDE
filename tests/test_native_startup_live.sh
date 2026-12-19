@@ -48,16 +48,44 @@ for name in settings network bluetooth audio; do
     fi
     if [ "$name" = network ] && command -v xclip >/dev/null; then
         width=$(xdotool getwindowgeometry --shell "$id" | sed -n 's/^WIDTH=//p')
-        left=24
-        if [ "$width" -gt 1008 ]; then left=$(( (width-960)/2 )); fi
-        xdotool mousemove --window "$id" "$((left+84))" 96 click 1 type --delay 12 'wifi search'
+        left=20
+        if [ "$width" -gt 1000 ]; then left=$(( (width-960)/2 )); fi
+        xdotool mousemove --window "$id" "$((left+84))" 139 click 1 type --delay 12 'wifi search'
         xdotool key Home ctrl+Right ctrl+shift+End ctrl+c
         test "$(timeout 3 xclip -selection clipboard -target UTF8_STRING -o)" = search
-        xdotool mousemove --window "$id" "$((left+40))" 96 mousedown 1 mousemove --window "$id" "$((left+320))" 96 mouseup 1 key ctrl+c
+        xdotool mousemove --window "$id" "$((left+40))" 139 mousedown 1 mousemove --window "$id" "$((left+320))" 139 mouseup 1 key ctrl+c
         test "$(timeout 3 xclip -selection clipboard -target UTF8_STRING -o)" = 'wifi search'
         xdotool key ctrl+x ctrl+z ctrl+a ctrl+c
         test "$(timeout 3 xclip -selection clipboard -target UTF8_STRING -o)" = 'wifi search'
         echo 'PASS: network keyboard, drag selection, clipboard and undo after filtering'
+    fi
+    if [ "$name" = network ] && python3 -c 'import Xlib' 2>/dev/null; then
+        python3 - "$id" <<'PYTEST'
+from pathlib import Path
+import sys
+import time
+from Xlib import X, display
+
+d = display.Display()
+w = d.create_resource_object('window', int(sys.argv[1]))
+def pixel():
+    return w.get_image(5, 52, 1, 1, X.ZPixmap, 0xffffffff).data[:3]
+
+before = pixel()
+conf = Path.home() / '.config/kohiko/kohiko.conf'
+new = conf.with_suffix('.next')
+new.write_text(conf.read_text() + '\nbar.background=0x2b163d\nbar.active=0xffc67a\nui.font=DejaVu Sans:pixelsize=15\n')
+new.replace(conf)
+for _ in range(100):
+    if pixel() == bytes((0x3d, 0x16, 0x2b)):
+        break
+    time.sleep(.02)
+else:
+    raise AssertionError(f'theme reload did not paint configured background, initial pixel {before!r}')
+assert before != pixel()
+print('PASS: open native window follows saved theme and custom font')
+d.close()
+PYTEST
     fi
     "$BIN/kohikoctl" dispatch close
     i=0

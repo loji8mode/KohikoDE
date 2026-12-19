@@ -1,3 +1,5 @@
+#include "UiDrawing.h"
+#include "UiTheme.h"
 #include "ChooseWindowDialog.h"
 
 #include "Config.h"
@@ -428,9 +430,9 @@ ChooseWindowModel::Action ChooseWindowDialog::Run()
     m_panel      = Blend(m_background, m_field, 0.5f);
     m_muted      = Blend(m_foreground, m_background, 0.45f);
 
-    std::string fontPattern = m_config.GetString("general.font", "monospace:pixelsize=14");
+    const auto fontPattern = NativeFont(m_config);
     m_font.Load(m_display, m_screen, fontPattern);
-    m_boldFont.Load(m_display, m_screen, fontPattern + ":bold");
+    m_boldFont.Load(m_display, m_screen, NativeFont(m_config, 14, "semibold"));
 
     m_width = kWidth;
     ComputeLayout();

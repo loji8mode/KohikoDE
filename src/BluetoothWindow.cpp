@@ -10,9 +10,9 @@ namespace Kohiko
 namespace
 {
 
-constexpr int kWindowWidth = 820;
-constexpr int kWindowHeight = 580;
-constexpr int kMargin = 24;
+constexpr int kWindowWidth = 652;
+constexpr int kWindowHeight = 483;
+constexpr int kMargin = 20;
 constexpr int kCardGap = 16;
 
 // Same "cap and center past a comfortable width" treatment as
@@ -25,15 +25,9 @@ constexpr int kSplitBreakpoint = 720;
 
 // Below this, the toolbar wraps its Discoverable toggle and Scan
 // button onto their own lines rather than clipping.
-constexpr int kToolbarNarrowBreakpoint = 640;
+constexpr int kToolbarNarrowBreakpoint = 574;
 
-std::string BatteryIconFor(int percent)
-{
-    if (percent >= 80) return "battery-full";
-    if (percent >= 50) return "battery-good";
-    if (percent >= 20) return "battery-low";
-    return "battery-caution";
-}
+
 
 }
 
@@ -81,6 +75,43 @@ bool BluetoothWindow::Initialize()
     m_window.WatchFd(m_bluez.OperationFd(), [this] { m_bluez.DispatchOperations(); });
 
     return true;
+}
+
+namespace
+{
+bool ConfirmPairing(UiWindow& parent, const std::string& device)
+{
+    UiWindow dialog;
+    if (!dialog.Create("Pair Bluetooth device", "kohiko-pair", 432, 179,
+                       parent.GetWindow(), parent.GetDisplay())) return false;
+    auto root = std::make_unique<Widget>();
+    root->AddChild(MakePageHeader({19, 17, 394, 62}, "Pair with " + device,
+                                 "Follow any confirmation requested by your device."));
+    bool confirmed = false;
+    auto confirm = [&] { confirmed = true; dialog.Quit(); };
+    auto cancel = std::make_unique<Button>();
+    cancel->label = "Cancel";
+    cancel->bounds = {221, 124, 86, 33};
+    cancel->onClick = [&] { dialog.Quit(); };
+    root->AddChild(std::move(cancel));
+    auto pair = std::make_unique<Button>();
+    pair->label = "Pair";
+    pair->primary = true;
+    pair->bounds = {318, 124, 94, 33};
+    pair->onClick = confirm;
+    root->AddChild(std::move(pair));
+    dialog.SetRoot(std::move(root));
+    dialog.SetEventHandler([&](XEvent& event)
+    {
+        if (event.type != KeyPress) return;
+        const auto key = XLookupKeysym(&event.xkey, 0);
+        if (key == XK_Escape) dialog.Quit();
+        else if ((key == XK_Return || key == XK_KP_Enter) && !dialog.KeyboardFocus()) confirm();
+    });
+    EditClipboard clipboard;
+    dialog.RunModal(parent.GetWindow(), clipboard);
+    return confirmed;
+}
 }
 
 bool BluetoothWindow::Confirm(const std::string& action)
@@ -206,7 +237,7 @@ int BluetoothWindow::AppendToolbar(Widget& content, int y, int contentWidth)
     };
 
     const int refreshW = rowHeight;
-    const int scanW = 150;
+    const int scanW = 94;
 
     if (!narrow)
     {
@@ -218,7 +249,7 @@ int BluetoothWindow::AppendToolbar(Widget& content, int y, int contentWidth)
         content.AddChild(std::move(discToggle));
 
         auto scanBtn = std::make_unique<Button>();
-        scanBtn->label = "Scan for devices";
+        scanBtn->label = adapter && adapter->discovering ? "Scanning…" : "Scan";
         scanBtn->enabled = available && adapter->powered;
         scanBtn->bounds = { row1.Right() - refreshW - 10 - scanW, row1.y, scanW, rowHeight };
         scanBtn->onClick = [this, adapterPath]
@@ -257,7 +288,7 @@ int BluetoothWindow::AppendToolbar(Widget& content, int y, int contentWidth)
         y += rowHeight + 10;
 
         auto scanBtn = std::make_unique<Button>();
-        scanBtn->label = "Scan for devices";
+        scanBtn->label = adapter && adapter->discovering ? "Scanning…" : "Scan";
         scanBtn->enabled = available && adapter->powered;
         scanBtn->bounds = { 0, y, contentWidth, rowHeight };
         scanBtn->onClick = [this, adapterPath]
@@ -292,31 +323,26 @@ std::unique_ptr<Widget> BluetoothWindow::BuildDeviceRow(const BluetoothDevice& d
     };
 
     if (device.batteryPercent >= 0)
+        row->subtitle += "  ·  Battery " + std::to_string(device.batteryPercent) + "%";
+    const bool busy = m_bluez.IsDeviceBusy(devicePath);
+    const bool hasQuickAction = device.paired || device.connected;
+    if (hasQuickAction)
     {
-        const int gap = 8;
-        const int battTextW = 36;
-        const int battIconW = 18;
-
-        row->Layout(rowBounds, nullptr, battTextW + gap + battIconW);
-
-        Rect iconRect{ rowBounds.Right() - 14 - battIconW, rowBounds.y + (rowBounds.height - 18) / 2, battIconW, 18 };
-        auto battIcon = std::make_unique<IconView>();
-        battIcon->name = BatteryIconFor(device.batteryPercent);
-        battIcon->bounds = iconRect;
-        row->AddChild(std::move(battIcon));
-
-        Rect textRect{ iconRect.x - gap - battTextW, rowBounds.y, battTextW, rowBounds.height };
-        auto battText = std::make_unique<Label>();
-        battText->text = std::to_string(device.batteryPercent) + "%";
-        battText->align = Label::Align::Right;
-        battText->color = UiTheme::Default().muted;
-        battText->bounds = textRect;
-        row->AddChild(std::move(battText));
+        bool connected = device.connected;
+        auto action = std::make_unique<Button>();
+        action->label = busy ? "Working…" : connected ? "Disconnect" : "Connect";
+        action->enabled = !busy;
+        action->bounds.height = 29;
+        action->onClick = [this, devicePath, connected]
+        {
+            auto done = [this, devicePath](const OperationResult& result) { OnOperationDone(devicePath, result); };
+            if (connected) m_bluez.DisconnectDeviceAsync(devicePath, done);
+            else m_bluez.ConnectDeviceAsync(devicePath, done);
+            ScheduleRebuild();
+        };
+        row->Layout(rowBounds, std::move(action), 94);
     }
-    else
-    {
-        row->Layout(rowBounds, nullptr, 0);
-    }
+    else row->Layout(rowBounds);
 
     return row;
 }
@@ -388,14 +414,14 @@ std::unique_ptr<Widget> BluetoothWindow::BuildDetailsPanel(const BluetoothDevice
     if (!device.paired)
     {
         auto pairBtn = std::make_unique<Button>();
-        pairBtn->label = m_confirm == "pair" + devicePath ? "Confirm pairing" : "Pair";
+        pairBtn->label = "Pair";
         pairBtn->primary = true;
         pairBtn->bounds = { x, y, w, buttonHeight };
         pairBtn->enabled = !busy;
         if (busy) pairBtn->label = "Pairing...";
-        pairBtn->onClick = [this, devicePath]
+        pairBtn->onClick = [this, devicePath, name = device.name]
         {
-            if (!Confirm("pair" + devicePath)) return;
+            if (!ConfirmPairing(m_window, name)) return;
             m_notes.erase(devicePath);
             m_bluez.PairAndConnectAsync(devicePath, [this, devicePath](const OperationResult& r) { OnOperationDone(devicePath, r); });
             ScheduleRebuild();
@@ -544,7 +570,7 @@ int BluetoothWindow::AppendDeviceSection(Widget& content, int y, int contentWidt
 
     bool split = contentWidth >= kSplitBreakpoint;
     int leftWidth = split ? (contentWidth - kCardGap) * 56 / 100 : contentWidth;
-    const int rowHeight = 64;
+    const int rowHeight = 54;
 
     int leftY = y;
 
@@ -558,7 +584,7 @@ int BluetoothWindow::AppendDeviceSection(Widget& content, int y, int contentWidt
 
         if (list.empty())
         {
-            const int h = 56;
+            const int h = 37;
             auto card = std::make_unique<Card>();
             card->bounds = { 0, leftY, leftWidth, h };
 
@@ -614,7 +640,8 @@ int BluetoothWindow::AppendDeviceSection(Widget& content, int y, int contentWidt
 
 int BluetoothWindow::RebuildMainPage(Widget& content, int contentWidth)
 {
-    int y = AppendToolbar(content, 0, contentWidth);
+    content.AddChild(MakePageHeader({0, 0, contentWidth, 41}, "Bluetooth devices", ""));
+    int y = AppendToolbar(content, 47, contentWidth);
     y = AppendDeviceSection(content, y, contentWidth);
     y += kCardGap;
 
@@ -689,7 +716,7 @@ int BluetoothWindow::RebuildAdvancedPage(Widget& content, int contentWidth)
         return y;
     }
 
-    const int rowHeight = 64;
+    const int rowHeight = 54;
     auto card = std::make_unique<Card>();
     card->bounds = { 0, y, contentWidth, rowHeight * static_cast<int>(paired.size()) };
 

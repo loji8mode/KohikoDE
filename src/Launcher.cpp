@@ -1,3 +1,5 @@
+#include "UiDrawing.h"
+#include "UiTheme.h"
 #include "Launcher.h"
 
 #include "AppIndex.h"
@@ -250,6 +252,7 @@ Launcher::~Launcher()
         XftDrawDestroy(m_xftDraw);
 
     if (m_frame) XFreePixmap(display, m_frame);
+    m_secondaryFont.Unload();
     m_font.Unload();
 
     if (m_gc)
@@ -309,7 +312,8 @@ void Launcher::Configure(
     int screen = m_connection.Screen();
     m_width = config.GetInt("launcher.width", 0);
     m_height = config.GetInt("launcher.height", 0);
-    m_font.Load(display, screen, config.GetString("general.font", "monospace:pixelsize=14"));
+    m_font.Load(display, screen, NativeFont(config));
+    m_secondaryFont.Load(display, screen, NativeFont(config, 11));
     m_geometry = ComputeGeometry(monitorGeometry);
 
     // Reuses the bar's palette plus the same accent already used for a
@@ -732,7 +736,7 @@ void Launcher::Redraw(bool present)
         return result;
     };
     auto muted = blend(m_foregroundPixel, 72);
-    auto highlight = blend(m_borderPixel, 21);
+    auto highlight = blend(m_borderPixel, 27);
     fill(0, 0, width, height, m_backgroundPixel);
     m_caretX = 0;
     if (width < 144 || height < Header() + RowHeight() || !m_xftDraw)
@@ -742,7 +746,6 @@ void Launcher::Redraw(bool present)
     }
     TextColor fg(display, visual, map, m_foregroundPixel);
     TextColor secondary(display, visual, map, muted);
-    TextColor accent(display, visual, map, m_borderPixel);
     auto text = [&](int x, int y, const std::string& label, const TextColor& color) {
         m_font.DrawString(m_xftDraw, x, y + m_font.Ascent() - m_font.Height() / 2, label, color.Get());
     };
@@ -752,6 +755,8 @@ void Launcher::Redraw(bool present)
         XftDrawSetClipRectangles(m_xftDraw, 0, 0, &rect, 1);
     };
     int center = Header()/2 - 4;
+    UiRound(display, m_frame, m_gc, {11, 8, width - 22, Header() - 20},
+            blend(m_foregroundPixel, 6), 8);
     int start = 20 + IconSize() + 12;
     std::string count = std::to_string(m_matches.size());
     int right = width - 20 - m_font.TextWidth(count);
@@ -774,7 +779,7 @@ void Launcher::Redraw(bool present)
     else
         text(line.x, center, m_query, fg);
     XftDrawSetClip(m_xftDraw, nullptr);
-    fill(16, Header()-8, width-32, 1, blend(m_foregroundPixel, 22));
+
 
     int rows = VisibleRows();
     auto end = std::min(m_matches.size(), m_scrollOffset + rows);
@@ -789,12 +794,25 @@ void Launcher::Redraw(bool present)
         auto& match = m_matches[i];
         if (i == m_selectedIndex)
         {
-            fill(10, y, width-20, RowHeight(), highlight);
-            fill(10, y+5, 3, RowHeight()-10, m_borderPixel);
+            UiRound(display, m_frame, m_gc, {10, y + 1, width - 20, RowHeight() - 2}, highlight);
+            UiRound(display, m_frame, m_gc, {10, y + 7, 3, RowHeight() - 14}, m_borderPixel, 1);
         }
         clip(start, width-24, y, RowHeight());
-        text(start, y + RowHeight()/2, match.label, i == m_selectedIndex ? accent : fg);
-        names.push_back(match.icon.empty() ? "application-x-executable" : match.icon);
+        if (match.type == MatchType::File)
+        {
+            const int centerY = y + RowHeight() / 2;
+            text(start, centerY - 7, match.label, fg);
+            m_secondaryFont.DrawString(m_xftDraw, start, centerY + 12, match.detail, secondary.Get());
+            UiRound(display, m_frame, m_gc, {18, y + 4, IconSize() + 4, RowHeight() - 8},
+                    blend(m_borderPixel, 15), 6);
+            UiSymbol(display, m_frame, m_gc, {20, y + 6, IconSize(), IconSize()}, match.icon, m_borderPixel);
+            names.emplace_back();
+        }
+        else
+        {
+            text(start, y + RowHeight() / 2, match.label, fg);
+            names.push_back(match.icon.empty() ? "application-x-executable" : match.icon);
+        }
     }
     XftDrawSetClip(m_xftDraw, nullptr);
     if (m_matches.size() > std::size_t(rows))
@@ -802,14 +820,18 @@ void Launcher::Redraw(bool present)
         int track = RowHeight()*rows;
         int thumb = std::max(12, int(track*std::size_t(rows)/m_matches.size()));
         int top = (track-thumb)*m_scrollOffset/(m_matches.size()-rows);
-        fill(width-6, Header()+top, 2, thumb, muted);
+        UiRound(display, m_frame, m_gc, {width - 7, Header() + top, 3, thumb}, muted, 1);
     }
 
-    m_icons.Request(names, IconSize());
+    std::vector<std::string> requested;
+    for (const auto& name : names)
+        if (!name.empty()) requested.push_back(name);
+    m_icons.Request(requested, IconSize());
     auto surface = cairo_xlib_surface_create(display, m_frame, visual, width, height);
     auto cr = cairo_create(surface);
     for (std::size_t row = 0; row < names.size(); ++row)
     {
+        if (names[row].empty()) continue;
         int y = Header() + int(row)*RowHeight() + 6;
         auto& icons = m_icons.Visible();
         if (auto found = icons.find(names[row]); found != icons.end())
@@ -818,19 +840,17 @@ void Launcher::Redraw(bool present)
             cairo_rectangle(cr, 20, y, IconSize(), IconSize());
             cairo_fill(cr);
         }
-        else
-        {
-            // Always recognizable, including before asynchronous decoding,
-            // for corrupt files and on systems without a fallback theme.
-            cairo_set_source_rgb(cr, ((muted>>16)&255)/255., ((muted>>8)&255)/255., (muted&255)/255.);
-            for (int x : {-8, 1})
-                for (int dy : {-8, 1})
-                    cairo_rectangle(cr, cx+x, y + IconSize()/2+dy, 7, 7);
-            cairo_fill(cr);
-        }
     }
     cairo_destroy(cr);
     cairo_surface_destroy(surface);
+    for (std::size_t row = 0; row < names.size(); ++row)
+    {
+        if (!names[row].empty() && !m_icons.Visible().contains(names[row]))
+        {
+            const int y = Header() + int(row) * RowHeight() + 6;
+            UiSymbol(display, m_frame, m_gc, {20, y, IconSize(), IconSize()}, names[row], muted);
+        }
+    }
     if (present) Present();
 }
 
@@ -889,7 +909,14 @@ void Launcher::UpdateMatches()
         std::filesystem::path path(file.path);
         MatchResult match;
         match.type = MatchType::File;
-        match.label = path.filename().string() + "   ·   " + path.parent_path().filename().string();
+        match.label = path.filename().string();
+        match.detail = path.parent_path().string();
+        if (const char* home = std::getenv("HOME"); home && *home)
+        {
+            auto relative = path.parent_path().lexically_relative(home);
+            if (!relative.empty() && *relative.begin() != "..")
+                match.detail = relative == "." ? "Home" : "Home / " + relative.string();
+        }
         match.path = file.path;
         match.isDirectory = file.directory;
         match.icon = file.directory ? "folder" : "text-x-generic";

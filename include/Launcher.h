@@ -192,7 +192,7 @@ private:
 
     ::Window m_window = 0;
     GC m_gc = nullptr;
-    Font m_font;
+    Font m_font, m_secondaryFont;
     XftDraw* m_xftDraw = nullptr;
     Pixmap m_frame = 0;
     int m_frameWidth = 0, m_frameHeight = 0;
@@ -253,7 +253,7 @@ private:
     struct MatchResult
     {
         MatchType type;
-        std::string label;       // what Redraw() draws
+        std::string label, detail;       // what Redraw() draws
         std::string command;     // Application/Internet - what SelectedCommand() returns
         std::string path;        // File - what SelectedPath() returns
         std::string desktopId;   // Application - what gets passed to HistoryStore::RecordLaunch()

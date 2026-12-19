@@ -1,3 +1,4 @@
+#include "UiTheme.h"
 #include "Notepad.h"
 
 #include "Config.h"
@@ -87,6 +88,7 @@ void Notepad::Configure(
     m_foregroundPixel = std::strtoul(config.GetString("bar.foreground", "0xcdd6f4").c_str(), nullptr, 0);
     m_borderPixel     = std::strtoul(config.GetString("general.border_color_active", "0x89b4fa").c_str(), nullptr, 0);
 
+    m_font.Load(display, screen, NativeFont(config));
     if (m_window == 0)
     {
         XSetWindowAttributes attrs{};
@@ -110,11 +112,6 @@ void Notepad::Configure(
         );
 
         m_gc = XCreateGC(display, m_window, 0, nullptr);
-
-        m_font.Load(
-            display,
-            screen,
-            config.GetString("general.font", "monospace:pixelsize=14"));
 
         m_xftDraw = XftDrawCreate(
             display,

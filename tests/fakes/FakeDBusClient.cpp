@@ -64,6 +64,7 @@ struct Device
 
 Device g_device;
 bool g_adapterPowered = true;
+bool g_discovering = false;
 std::set<int> g_signalWriteFds;     // write ends of every subscribed client's pipe
 std::atomic<int> g_connectionsOpened{0};
 
@@ -283,13 +284,16 @@ bool DBusClient::Call(
         std::lock_guard<std::mutex> lock(g_mutex);
         if (method == "Pair") g_device.paired = true;
         else if (method == "Connect") g_device.connected = true;
+        else if (method == "StartDiscovery") g_discovering = true;
+        else if (method == "StopDiscovery") g_discovering = false;
         else if (method == "Disconnect") g_device.connected = false;
         else if (method == "RemoveDevice") { g_device.present = false; g_device.connected = false; }
     }
 
     Log("end", method);
 
-    if (method == "Pair" || method == "Connect" || method == "Disconnect" || method == "RemoveDevice")
+    if (method == "Pair" || method == "Connect" || method == "Disconnect" || method == "RemoveDevice" ||
+        method == "StartDiscovery" || method == "StopDiscovery")
         NotifyAll();
 
     return true;
@@ -338,11 +342,12 @@ bool DBusClient::SetProperty(
 bool DBusClient::GetManagedObjects(const std::string&, const std::string&, DBusValue& out)
 {
     Device device;
-    bool powered;
+    bool powered, discovering;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         device = g_device;
         powered = g_adapterPowered;
+        discovering = g_discovering;
     }
 
     std::map<std::string, DBusValue> objects;
@@ -353,7 +358,7 @@ bool DBusClient::GetManagedObjects(const std::string&, const std::string&, DBusV
             { "Alias", DBusValue::MakeString("TestAdapter") },
             { "Powered", DBusValue::MakeBool(powered) },
             { "Discoverable", DBusValue::MakeBool(false) },
-            { "Discovering", DBusValue::MakeBool(false) },
+            { "Discovering", DBusValue::MakeBool(discovering) },
         }) }
     });
 
@@ -369,6 +374,28 @@ bool DBusClient::GetManagedObjects(const std::string&, const std::string&, DBusV
                 { "Trusted", DBusValue::MakeBool(false) },
             }) }
         });
+    }
+
+    if (std::getenv("FAKEBUS_VISUAL_FIXTURE"))
+    {
+        auto add = [&](const char* path, const char* name, const char* icon, bool paired,
+                       bool connected, unsigned battery)
+        {
+            objects[path] = DBusValue::MakeDict({
+                {"org.bluez.Device1", DBusValue::MakeDict({
+                    {"Alias", DBusValue::MakeString(name)},
+                    {"Icon", DBusValue::MakeString(icon)},
+                    {"Paired", DBusValue::MakeBool(paired)},
+                    {"Connected", DBusValue::MakeBool(connected)},
+                    {"Trusted", DBusValue::MakeBool(paired)},
+                })},
+                {"org.bluez.Battery1", DBusValue::MakeDict({
+                    {"Percentage", DBusValue::MakeUInt32(battery)},
+                })},
+            });
+        };
+        add("/org/bluez/hci0/dev_A0", "Studio Headphones", "audio-headset", true, true, 78);
+        add("/org/bluez/hci0/dev_A1", "Travel Mouse", "input-mouse", false, false, 50);
     }
 
     out = DBusValue::MakeDict(std::move(objects));

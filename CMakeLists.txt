@@ -78,6 +78,7 @@ list(REMOVE_ITEM KOHIKO_SOURCES
     ${CMAKE_SOURCE_DIR}/src/Applications.cpp
     ${CMAKE_SOURCE_DIR}/src/OpenWithDialog.cpp
     ${CMAKE_SOURCE_DIR}/src/ColorPicker.cpp
+    ${CMAKE_SOURCE_DIR}/src/FolderPicker.cpp
     ${CMAKE_SOURCE_DIR}/src/SettingsWindow.cpp
     ${CMAKE_SOURCE_DIR}/src/WindowRuleDraft.cpp
     ${CMAKE_SOURCE_DIR}/src/ChooseWindowDialog.cpp
@@ -165,6 +166,7 @@ add_executable(kohiko-settings
     tools/kohiko-settings.cpp
     src/SettingsWindow.cpp
     src/ColorPicker.cpp
+    src/FolderPicker.cpp
     src/SearchPaths.cpp
     src/WindowRuleDraft.cpp
     src/ConfigWriter.cpp

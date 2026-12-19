@@ -1,4 +1,5 @@
 #include "NetworkWindow.h"
+#include "UiDrawing.h"
 #include "Utils.h"
 #include "UiListRow.h"
 
@@ -32,9 +33,9 @@ std::string FilterPastedPasswordText(const std::string& raw)
 namespace
 {
 
-constexpr int kWindowWidth = 820;
-constexpr int kWindowHeight = 580;
-constexpr int kMargin = 24;
+constexpr int kWindowWidth = 644;
+constexpr int kWindowHeight = 484;
+constexpr int kMargin = 20;
 constexpr int kCardGap = 16;
 
 // Same "cap and center past a comfortable width" treatment as
@@ -107,8 +108,8 @@ std::optional<std::string> PromptForPassword(
     Display* display, int screen, Visual* visual, Colormap colormap,
     Font& font, const UiTheme& theme, const std::string& ssid)
 {
-    const int width = 340;
-    const int height = 132;
+    const int width = 428;
+    const int height = 189;
 
     int screenWidth = DisplayWidth(display, screen);
     int screenHeight = DisplayHeight(display, screen);
@@ -125,6 +126,7 @@ std::optional<std::string> PromptForPassword(
         CWOverrideRedirect | CWBackPixel | CWEventMask, &attrs
     );
 
+    XStoreName(display, win, "Connect to Wi-Fi");
     XMapRaised(display, win);
     XFlush(display);
 
@@ -173,24 +175,29 @@ std::optional<std::string> PromptForPassword(
     bool confirmed = false;
     bool done = false;
 
-    Rect fieldRect{ 20, 62, width - 40, 32 };
+    Rect fieldRect{20, 75, width - 40, 37};
+    Rect cancel{width - 215, 139, 87, 32}, connect{width - 117, 139, 97, 32};
 
     auto redraw = [&]()
     {
-        XSetForeground(display, gc, theme.surface);
-        XFillRectangle(display, win, gc, 0, 0, width, height);
-        XSetForeground(display, gc, theme.border);
-        XDrawRectangle(display, win, gc, 0, 0, width - 1, height - 1);
-
+        UiRound(display, win, gc, {0, 0, width, height}, theme.border, 0);
+        UiRound(display, win, gc, {1, 1, width - 2, height - 2}, theme.background, 9);
+        UiRound(display, win, gc, {20, 17, 34, 34}, theme.surfaceActive);
+        UiSymbol(display, win, gc, {27, 24, 20, 20}, "network-lock", theme.accent);
+        UiRound(display, win, gc, fieldRect, theme.accent);
+        UiRound(display, win, gc, fieldRect.Shrunk(1), theme.field, 6);
+        UiRound(display, win, gc, cancel, theme.surfaceHover);
+        UiRound(display, win, gc, connect, theme.accent);
         TextColor fg(display, visual, colormap, theme.foreground);
         TextColor muted(display, visual, colormap, theme.muted);
-
-        std::string title = "Password for \"" + ssid + "\"";
-        font.DrawString(xftDraw, 20, 30, title, fg.Get());
-        font.DrawString(xftDraw, 20, 50, "Press Enter to connect, Escape to cancel", muted.Get());
-
-        XSetForeground(display, gc, theme.surfaceActive);
-        XFillRectangle(display, win, gc, fieldRect.x, fieldRect.y, fieldRect.width, fieldRect.height);
+        TextColor primary(display, visual, colormap, theme.accentForeground);
+        XRectangle titleClip{66, 14, static_cast<unsigned short>(width - 86), 32};
+        XftDrawSetClipRectangles(xftDraw, 0, 0, &titleClip, 1);
+        font.DrawString(xftDraw, 66, 36, "Join " + ssid, fg.Get());
+        XftDrawSetClip(xftDraw, nullptr);
+        font.DrawString(xftDraw, 20, 67, "Network password", muted.Get());
+        font.DrawString(xftDraw, cancel.x + 20, 160, "Cancel", fg.Get());
+        font.DrawString(xftDraw, connect.x + 19, 160, "Connect", primary.Get());
 
         auto count = [&](size_t size)
         {
@@ -204,14 +211,14 @@ std::optional<std::string> PromptForPassword(
         mask.scroll = editor.scroll;
         auto line = mask.Measure(masked, font, 28, width - 56);
         editor.scroll = mask.scroll;
-        XRectangle area{28, 62, static_cast<unsigned short>(width - 56), 32};
+        XRectangle area{28, 76, static_cast<unsigned short>(width - 56), 35};
         XftDrawSetClipRectangles(xftDraw, 0, 0, &area, 1);
         XSetClipRectangles(display, gc, 0, 0, &area, 1, Unsorted);
         XSetForeground(display, gc, theme.border);
-        XFillRectangle(display, win, gc, line.left, 66, line.right - line.left, 24);
-        font.DrawString(xftDraw, line.x, 84, masked, fg.Get());
+        XFillRectangle(display, win, gc, line.left, 81, line.right - line.left, 24);
+        font.DrawString(xftDraw, line.x, 98, masked, fg.Get());
         XSetForeground(display, gc, theme.accent);
-        XFillRectangle(display, win, gc, line.cursor, 68, 2, 20);
+        XFillRectangle(display, win, gc, line.cursor, 83, 2, 20);
         XSetClipMask(display, gc, None);
         XftDrawSetClip(xftDraw, None);
 
@@ -266,6 +273,16 @@ std::optional<std::string> PromptForPassword(
                 redraw();
                 break;
             case ButtonPress:
+                if (event.xbutton.button == Button1)
+                {
+                    Point p{event.xbutton.x, event.xbutton.y};
+                    if (connect.Contains(p) || cancel.Contains(p))
+                    {
+                        confirmed = connect.Contains(p);
+                        done = true;
+                        break;
+                    }
+                }
                 if (event.xbutton.button == Button1 && fieldRect.Contains({event.xbutton.x, event.xbutton.y}))
                 {
                     position(event.xbutton.x, false);
@@ -542,63 +559,48 @@ int NetworkWindow::AppendToolbar(Widget& content, int y, int contentWidth)
 
 std::unique_ptr<Widget> NetworkWindow::BuildNetworkRow(const WiFiAccessPoint& ap, const std::string& devicePath, const Rect& rowBounds, bool showDivider, bool showPercent)
 {
-    (void)devicePath; // kept in the signature for symmetry with BuildDeviceRow-style builders; connecting happens from the details panel, not the row itself
-
     auto row = std::make_unique<ListRow>();
     row->flat = true;
     row->showDivider = showDivider;
     row->selected = (ap.objectPath == m_selectedApPath);
-    row->iconName = "network-wireless";
-    row->title = ap.ssid.empty() ? "(Hidden Network)" : ap.ssid;
-    row->subtitle = SignalQuality(ap.strength);
+    row->iconName = WiFiIconFor(ap.strength);
+    row->title = ap.ssid.empty() ? "Hidden network" : ap.ssid;
+    row->subtitle = ap.isActiveConnection ? "Connected" : SignalQuality(ap.strength);
+    row->subtitle += ap.secured ? "  ·  Secured" : "  ·  Open";
 
-    std::string apPath = ap.objectPath;
+    const std::string apPath = ap.objectPath;
     row->onClick = [this, apPath] { m_selectedApPath = apPath; RebuildPage(); m_window.RequestRedraw(); };
 
-    const int gap = 10;
-    const int connectedW = ap.isActiveConnection ? Badge::MeasureWidth(m_window, "Connected") : 0;
-    const int lockW = ap.secured ? 18 : 0;
-    const int barsW = showPercent ? 22 : 0;
-
-    int trailingWidth = barsW + (lockW > 0 ? lockW + gap : 0) + (connectedW > 0 ? connectedW + gap : 0);
-    if (trailingWidth > 0)
-        trailingWidth += 0; // already includes internal gaps; margin is added by Layout() itself
-    row->Layout(rowBounds, nullptr, trailingWidth);
-
-    int cursorRight = rowBounds.Right() - 14;
-
+    constexpr int actionWidth = 96;
     if (showPercent)
     {
-        Rect barsRect{ cursorRight - barsW, rowBounds.y + (rowBounds.height - 20) / 2, barsW, 20 };
-        auto bars = std::make_unique<IconView>();
-        bars->name = WiFiIconFor(ap.strength);
-        bars->bounds = barsRect;
-        row->AddChild(std::move(bars));
-        cursorRight = barsRect.x;
+        auto action = std::make_unique<Button>();
+        const bool active = ap.isActiveConnection;
+        const auto key = active ? devicePath : apPath;
+        action->enabled = !m_networkManager.IsBusy(key);
+        action->label = action->enabled ? active ? "Disconnect" : "Connect" : "Working…";
+        action->bounds.height = 29;
+        action->onClick = [this, devicePath, apPath, ssid = ap.ssid, secure = ap.secured, active]
+        {
+            if (active)
+                m_networkManager.DisconnectDeviceAsync(devicePath,
+                    [this, devicePath](const OperationResult& result) { OnOperationDone(devicePath, result); });
+            else
+                PromptAndConnect(devicePath, apPath, ssid, secure);
+            ScheduleRebuild();
+        };
+        auto* button = row->Layout(rowBounds, std::move(action), actionWidth + (ap.secured ? 25 : 0));
+        button->bounds.width = actionWidth;
+        button->bounds.x = rowBounds.Right() - 14 - actionWidth;
+        if (ap.secured)
+        {
+            auto lock = std::make_unique<IconView>();
+            lock->name = "network-lock";
+            lock->bounds = {button->bounds.x - 24, rowBounds.y + (rowBounds.height - 16) / 2, 16, 16};
+            row->AddChild(std::move(lock));
+        }
     }
-
-    if (ap.secured)
-    {
-        cursorRight -= gap;
-        Rect lockRect{ cursorRight - lockW, rowBounds.y + (rowBounds.height - 18) / 2, lockW, 18 };
-        auto lock = std::make_unique<IconView>();
-        lock->name = "network-wireless-encrypted";
-        lock->bounds = lockRect;
-        row->AddChild(std::move(lock));
-        cursorRight = lockRect.x;
-    }
-
-    if (ap.isActiveConnection)
-    {
-        cursorRight -= gap;
-        Rect badgeRect{ cursorRight - connectedW, rowBounds.y + (rowBounds.height - 24) / 2, connectedW, 24 };
-        auto badge = std::make_unique<Badge>();
-        badge->text = "Connected";
-        badge->tone = Badge::Tone::Positive;
-        badge->bounds = badgeRect;
-        row->AddChild(std::move(badge));
-    }
-
+    else row->Layout(rowBounds);
     return row;
 }
 
@@ -759,7 +761,7 @@ void NetworkWindow::EnsureSelection(const std::vector<const WiFiAccessPoint*>& v
 int NetworkWindow::AppendNetworkSection(Widget& content, int y, int contentWidth)
 {
     auto header = std::make_unique<SectionHeader>();
-    header->text = "AVAILABLE NETWORKS";
+    header->text = "Available networks";
     header->bounds = { 0, y, contentWidth, 18 };
     content.AddChild(std::move(header));
     y += 18 + 10;
@@ -810,11 +812,13 @@ int NetworkWindow::AppendNetworkSection(Widget& content, int y, int contentWidth
         if (query.empty() || ToLower(ap.ssid).find(query) != std::string::npos)
             visible.push_back(&ap);
 
+    std::stable_partition(visible.begin(), visible.end(),
+                          [](const WiFiAccessPoint* ap) { return ap->isActiveConnection; });
     EnsureSelection(visible);
 
     bool split = contentWidth >= kSplitBreakpoint;
     int listWidth = split ? (contentWidth - kCardGap) * 56 / 100 : contentWidth;
-    const int rowHeight = 64;
+    const int rowHeight = 53;
 
     int listCardHeight = visible.empty() ? 64 : rowHeight * static_cast<int>(visible.size());
 
@@ -937,12 +941,13 @@ std::unique_ptr<Widget> NetworkWindow::BuildEthernetCard(const NetworkDevice& de
 
 int NetworkWindow::RebuildMainPage(Widget& content, int contentWidth)
 {
-    int y = AppendToolbar(content, 0, contentWidth);
+    content.AddChild(MakePageHeader({0, 0, contentWidth, 41}, "Network", ""));
+    int y = AppendToolbar(content, 47, contentWidth);
 
     const int searchHeight = 36;
     auto search = std::make_unique<TextField>();
     search->iconName = "edit-find";
-    search->placeholder = "Search networks...";
+    search->placeholder = "Find a Wi-Fi network";
     search->text = m_searchQuery;
     search->bounds = { 0, y, contentWidth, searchHeight };
     search->onChange = [this](const std::string& text)

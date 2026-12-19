@@ -41,11 +41,13 @@ struct Choices final : Widget
         const auto& t = w.Theme();
         int width = bounds.width, bottom = bounds.height - 48;
         cancel->bounds = {14, bottom, 102, 32};
-        once->bounds = {width - 246, bottom, 118, 32};
-        always->bounds = {width - 119, bottom, 105, 32};
+        always->bounds = {width - 238, bottom, 105, 32};
+        once->bounds = {width - 132, bottom, 118, 32};
         once->enabled = always->enabled = !busy && !handlers.empty();
-        w.DrawTextClipped({18, 7, width - 36, 24}, title, t.foreground, Label::Align::Left);
-        w.DrawTextClipped({18, 31, width - 36, 20}, type, t.muted, Label::Align::Left);
+        w.FillRoundedRect({15, 9, 39, 39}, t.surfaceActive, 8);
+        w.DrawIcon({24, 18, 21, 21}, "text-x-generic");
+        w.DrawStyled({65, 4, width - 81, 32}, title, t.foreground, UiWindow::TextStyle::Title);
+        w.DrawStyled({65, 34, width - 81, 16}, type, t.muted, UiWindow::TextStyle::Secondary);
         Select(selected);
         for (int i = first; i < int(handlers.size()) && i < first + Rows(); i++)
         {
@@ -56,8 +58,12 @@ struct Choices final : Widget
             if (active) w.FillRect({14, y + 5, 3, 27}, t.accent);
             w.DrawIcon({25, y + 6, 24, 24}, h.icon.empty() ? "application-x-executable" : h.icon);
             w.DrawTextClipped({62, y, width - 164, 37}, h.name, t.foreground, Label::Align::Left);
-            if (h.id == current) w.DrawText(width - 96, y + 24, defaultLabel, t.muted);
-            if (active) w.FillRoundedRect({width - 33, y + 14, 9, 9}, t.accent, 5);
+            if (h.id == current)
+            {
+                w.FillRoundedRect({width - 112, y + 8, 65, 21}, t.surfaceHover, 6);
+                w.DrawTextClipped({width - 112, y + 8, 65, 21}, defaultLabel, t.accent, Label::Align::Center);
+            }
+            if (active) w.DrawIcon({width - 38, y + 11, 15, 15}, "emblem-ok");
         }
         if (int(handlers.size()) > Rows())
             w.FillRect({width - 9, 59 + 40 * Rows() * first / int(handlers.size()), 3,
@@ -65,6 +71,7 @@ struct Choices final : Widget
                        t.muted);
         w.DrawTextClipped({16, bottom - 28, width - 32, 24}, message, busy ? t.muted : t.danger,
                           Label::Align::Left);
+        w.FillRect({0, bottom - 4, width, 52}, t.surface);
         DrawChildren(w);
     }
 };
@@ -74,7 +81,7 @@ int OpenWithDialog(const std::string& input)
     auto locale = std::setlocale(LC_MESSAGES, nullptr);
     bool uk = locale && std::string(locale).starts_with("uk");
     UiWindow window;
-    if (!window.Create(uk ? "Відкрити за допомогою" : "Open With", "kohiko-open-with", 490, 380))
+    if (!window.Create(uk ? "Відкрити за допомогою" : "Open With", "kohiko-open-with", 490, 327))
         throw std::runtime_error("Cannot open display");
     auto root = std::make_unique<Choices>();
     auto view = root.get();

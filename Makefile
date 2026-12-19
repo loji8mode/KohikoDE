@@ -55,7 +55,7 @@ DESKTOP_APP_ONLY_SRC := src/PipeWireClient.cpp src/NetworkManagerClient.cpp src/
 # ChooseWindowModel.cpp has no X11 in it but is part of that tool only.
 CHOOSER_SRC := src/ChooseWindowDialog.cpp src/ChooseWindowModel.cpp
 
-GUI_ONLY_SRC := src/OpenWithDialog.cpp src/ColorPicker.cpp src/Applications.cpp src/SettingsWindow.cpp src/WindowRuleDraft.cpp $(CHOOSER_SRC) $(DESKTOP_SHARED_SRC) $(DESKTOP_APP_ONLY_SRC)
+GUI_ONLY_SRC := src/OpenWithDialog.cpp src/ColorPicker.cpp src/FolderPicker.cpp src/Applications.cpp src/SettingsWindow.cpp src/WindowRuleDraft.cpp $(CHOOSER_SRC) $(DESKTOP_SHARED_SRC) $(DESKTOP_APP_ONLY_SRC)
 
 SRC := $(filter-out $(GUI_ONLY_SRC),$(wildcard src/*.cpp))
 OBJ := $(patsubst src/%.cpp,build/%.o,$(SRC))
@@ -171,7 +171,7 @@ kohiko-open: $(APP_OBJ) $(UI_OBJ) build/OpenWithDialog.o build/kohiko-open-main.
 build/kohiko-open-main.o: tools/kohiko-open.cpp | build
 	$(CXX) $(CXXFLAGS) $(DEPFLAGS) $(INCLUDES) -c $< -o $@
 
-kohiko-settings: $(UI_OBJ) build/ColorPicker.o $(SETTINGS_OBJ) $(APP_OBJ) build/kohiko-settings-main.o
+kohiko-settings: $(UI_OBJ) build/ColorPicker.o build/FolderPicker.o $(SETTINGS_OBJ) $(APP_OBJ) build/kohiko-settings-main.o
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(UI_LIBS)
 
 build/kohiko-settings-main.o: tools/kohiko-settings.cpp | build
@@ -401,6 +401,9 @@ build/FakeDBusClient.o: tests/fakes/FakeDBusClient.cpp | build
 
 build/kohiko-bluetooth-fakebus: $(FAKEBUS_SHARED_OBJ) $(DESKTOP_COMMON_OBJ) build/BluezClient.o build/BluetoothWindow.o build/kohiko-bluetooth-main.o
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LIBS) $(RSVG_LIBS) -pthread
+
+build/kohiko-bluetooth-tray-fakebus: $(FAKEBUS_SHARED_OBJ) $(DESKTOP_COMMON_OBJ) build/BluezClient.o build/kohiko-bluetooth-tray-main.o
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LIBS) $(RSVG_LIBS)
 
 build/ui_probe: tests/live/ui_probe.cpp $(FAKEBUS_SHARED_OBJ) $(DESKTOP_COMMON_OBJ) | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(LIBS) $(RSVG_LIBS) -pthread

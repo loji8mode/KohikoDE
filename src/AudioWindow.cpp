@@ -10,9 +10,9 @@ namespace Kohiko
 namespace
 {
 
-constexpr int kWindowWidth = 760;
-constexpr int kWindowHeight = 560;
-constexpr int kMargin = 24;
+constexpr int kWindowWidth = 576;
+constexpr int kWindowHeight = 436;
+constexpr int kMargin = 20;
 constexpr int kCardGap = 16;
 
 // Past this, content stops growing wider and just gets centered with
@@ -27,10 +27,10 @@ constexpr int kMaxContentWidth = 900;
 // on top, slider/percent/mute below) - see BuildDeviceRow(). Chosen
 // so the single-line shape never has to squeeze a slider down to
 // nothing to make room for everything else.
-constexpr int kNarrowBreakpoint = 560;
+constexpr int kNarrowBreakpoint = 520;
 
-constexpr int kRowHeightWide = 72;
-constexpr int kRowHeightNarrow = 104;
+constexpr int kRowHeightWide = 59;
+constexpr int kRowHeightNarrow = 85;
 
 // A thin animated bar reflecting a live 0.0-1.0 level - what backs
 // both the "output level meter" and "microphone level meter" on the
@@ -117,7 +117,7 @@ bool AudioWindow::Initialize()
     // from the tray utilities.
     Display* display = m_window.GetDisplay();
     int screen = DefaultScreen(display);
-    m_notifications.Initialize(display, screen, RootWindow(display, screen), "monospace:pixelsize=14", m_window.Theme());
+    m_notifications.Initialize(display, screen, RootWindow(display, screen), m_window.FontPattern(), m_window.Theme(), "Audio", "audio-volume-high");
     m_window.SetEventHandler([this](XEvent& event)
     {
         if (event.type == Expose)
@@ -173,6 +173,8 @@ void AudioWindow::ScheduleUpdate()
                     auto [slider, mute] = found->second;
                     slider->value = node.volume;
                     mute->label = node.muted ? "Unmute" : "Mute";
+                    mute->tooltip = mute->label;
+                    mute->iconName = node.muted ? "audio-volume-muted" : "audio-volume-high";
                     mute->tone = node.muted ? Button::Tone::Danger : Button::Tone::Neutral;
                 }
             }
@@ -235,17 +237,19 @@ std::unique_ptr<Widget> AudioWindow::BuildMeterCard(bool isSource, const Rect& c
 
 std::unique_ptr<Widget> AudioWindow::BuildDeviceRow(const AudioNode& node, const Rect& rowBounds, bool narrow, bool showDivider)
 {
-    const int gap = 14;
-    const int muteW = 78;
+    const int gap = 9;
+    const int muteW = 37;
     const int percentW = 42;
-    const int wideSliderW = 150;
+    const int wideSliderW = std::clamp(rowBounds.width / 5, 88, 150);
 
     const int badgeW = node.isDefault ? Badge::MeasureWidth(m_window, "Default") : 0;
 
     auto row = std::make_unique<ListRow>();
     row->flat = true;
     row->showDivider = showDivider;
-    row->iconName = node.isSource ? "audio-input-microphone" : "audio-card";
+    row->iconName = node.isSource ? "audio-input-microphone"
+        : node.description.find("Headphone") != std::string::npos || node.name.find("headphone") != std::string::npos
+            ? "audio-headphones" : "audio-card";
     row->title = node.description.empty() ? node.name : node.description;
     row->subtitle = (node.perChannelVolumes.size() >= 2) ? "Stereo" : "Mono";
 
@@ -309,6 +313,8 @@ std::unique_ptr<Widget> AudioWindow::BuildDeviceRow(const AudioNode& node, const
 
         auto mute = std::make_unique<Button>();
         mute->label = node.muted ? "Unmute" : "Mute";
+        mute->tooltip = mute->label;
+        mute->iconName = node.muted ? "audio-volume-muted" : "audio-volume-high";
         mute->tone = node.muted ? Button::Tone::Danger : Button::Tone::Neutral;
         mute->bounds = muteRect;
         m_bindings[nodeId].mute = mute.get();
@@ -375,6 +381,8 @@ std::unique_ptr<Widget> AudioWindow::BuildDeviceRow(const AudioNode& node, const
 
         auto mute = std::make_unique<Button>();
         mute->label = node.muted ? "Unmute" : "Mute";
+        mute->tooltip = mute->label;
+        mute->iconName = node.muted ? "audio-volume-muted" : "audio-volume-high";
         mute->tone = node.muted ? Button::Tone::Danger : Button::Tone::Neutral;
         mute->bounds = muteRect;
         m_bindings[nodeId].mute = mute.get();
@@ -447,13 +455,14 @@ int AudioWindow::AppendDeviceSection(Widget& content, int y, int contentWidth, c
 
 int AudioWindow::RebuildMainPage(Widget& content, int contentWidth)
 {
-    int y = 0;
+    content.AddChild(MakePageHeader({0, 0, contentWidth, 42}, "Sound", ""));
+    int y = 47;
 
     bool online = m_pipewire.Available();
-    y = AppendDeviceSection(content, y, contentWidth, online ? "Output devices" : "Audio", false);
+    y = AppendDeviceSection(content, y, contentWidth, online ? "Output" : "Service unavailable", false);
     if (online)
     {
-        y = AppendDeviceSection(content, y + 6, contentWidth, "Input devices", true);
+        y = AppendDeviceSection(content, y + 6, contentWidth, "Input", true);
         y = AppendDeviceSection(content, y + 6, contentWidth, "Applications", false, true);
     }
     y += 8;

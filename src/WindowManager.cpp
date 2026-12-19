@@ -579,16 +579,13 @@ void WindowManager::InitializeNotificationCenter()
     // function's own comment) - "visually integrated with Kohiko", per
     // the spec, means reading as the same visual family as the rest of
     // the window manager's own UI, not introducing a second one.
-    UiTheme theme;
-    theme.surface    = static_cast<std::uint32_t>(std::strtoul(m_config.GetString("bar.background", "0x1e1e2e").c_str(), nullptr, 0));
-    theme.foreground = static_cast<std::uint32_t>(std::strtoul(m_config.GetString("bar.foreground", "0xcdd6f4").c_str(), nullptr, 0));
-    theme.border     = static_cast<std::uint32_t>(std::strtoul(m_config.GetString("general.border_color_active", "0x89b4fa").c_str(), nullptr, 0));
+    UiTheme theme = UiTheme::From(m_config);
 
     m_notifications.Initialize(
         m_connection.GetDisplay(),
         m_connection.Screen(),
         m_connection.Root(),
-        m_config.GetString("general.font", "monospace:pixelsize=14"),
+        NativeFont(m_config),
         theme);
 }
 

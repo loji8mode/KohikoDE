@@ -1,3 +1,5 @@
+#include <X11/Xutil.h>
+#include <cstdlib>
 #include "NativeDialogs.h"
 #include "UiWindow.h"
 #include <X11/keysym.h>
@@ -33,6 +35,52 @@ struct Picker final : Widget
     unsigned original = 0, color = 0;
     TextField* fields[4]{};
     Button* apply = nullptr;
+    Display* display = nullptr;
+    Pixmap planeImage = None, hueImage = None;
+    double paintedHue = -1.0;
+
+    ~Picker() override
+    {
+        if (planeImage) XFreePixmap(display, planeImage);
+        if (hueImage) XFreePixmap(display, hueImage);
+    }
+    template<class Pixel>
+    Pixmap Paint(UiWindow& window, Rect area, Pixel pixel)
+    {
+        display = window.GetDisplay();
+        const int screen = DefaultScreen(display);
+        const int depth = DefaultDepth(display, screen);
+        auto* visual = DefaultVisual(display, screen);
+        auto* image = XCreateImage(display, visual, depth, ZPixmap, 0, nullptr,
+                                  area.width, area.height, 32, 0);
+        if (!image) return None;
+        image->data = static_cast<char*>(std::calloc(image->bytes_per_line, image->height));
+        if (!image->data)
+        {
+            XDestroyImage(image);
+            return None;
+        }
+        auto channel = [](unsigned value, unsigned long mask)
+        {
+            if (!mask) return 0ul;
+            const auto unit = mask & -mask;
+            return (((mask / unit) * value + 127) / 255) * unit;
+        };
+        for (int y = 0; y < area.height; ++y)
+            for (int x = 0; x < area.width; ++x)
+            {
+                const auto rgb = pixel(double(x) / std::max(1, area.width - 1),
+                                       double(y) / std::max(1, area.height - 1));
+                XPutPixel(image, x, y, channel(rgb >> 16, visual->red_mask)
+                    | channel((rgb >> 8) & 255, visual->green_mask) | channel(rgb & 255, visual->blue_mask));
+            }
+        auto output = XCreatePixmap(display, window.GetWindow(), area.width, area.height, depth);
+        auto gc = XCreateGC(display, output, 0, nullptr);
+        XPutImage(display, output, gc, image, 0, 0, 0, 0, area.width, area.height);
+        XFreeGC(display, gc);
+        XDestroyImage(image);
+        return output;
+    }
 
     void Sync(int source = -1)
     {
@@ -104,27 +152,31 @@ struct Picker final : Widget
     void Draw(UiWindow& w) override
     {
         auto& t = w.Theme();
-        w.DrawText(18, 26, "Saturation / Value", t.foreground);
-        w.DrawText(265, 26, "Hue", t.muted);
-        for (int y = 0; y < plane.height; y += 3)
+        w.DrawStyled({18, 7, 220, 24}, "Color", t.foreground, UiWindow::TextStyle::Heading);
+        w.DrawText(263, 26, "Hue", t.muted);
+        if (hue != paintedHue)
         {
-            double f = y / double(plane.height - 1);
-            for (int x = 0; x < plane.width; x += 3)
-                w.FillRect({plane.x + x, plane.y + y, 3, 3}, RGB(hue, x / double(plane.width - 1), 1 - f));
-            w.FillRect({strip.x, strip.y + y, strip.width, 3}, RGB(f, 1, 1));
+            if (planeImage) XFreePixmap(display, planeImage);
+            planeImage = Paint(w, plane, [&](double x, double y) { return RGB(hue, x, 1 - y); });
+            paintedHue = hue;
         }
+        if (!hueImage) hueImage = Paint(w, strip, [](double, double y) { return RGB(y, 1, 1); });
+        if (planeImage) w.CopyImage(planeImage, plane);
+        if (hueImage) w.CopyImage(hueImage, strip);
         Rect marker{plane.x + int(sat * (plane.width - 1)) - 4, plane.y + int((1 - val) * (plane.height - 1)) - 4,
                     9, 9};
         w.DrawBorder(marker, 0xffffff, 2);
         w.DrawBorder(marker.Shrunk(2), 0x101010);
         w.DrawBorder({strip.x - 2, strip.y + int(hue * (strip.height - 1)) - 2, strip.width + 4, 6}, 0xffffff, 2);
-        w.FillRect({314, 43, 48, 54}, original);
-        w.FillRect({362, 43, 48, 54}, color);
+        w.FillRoundedRect({314, 43, 96, 34}, color, 7);
+        w.FillRoundedRect({314, 100, 96, 28}, original, 6);
         w.DrawText(314, 26, "Preview", t.muted);
-        w.DrawText(314, 129, "HEX", t.foreground);
+        w.DrawText(314, 93, "Original", t.muted);
+        w.DrawText(314, 147, "HEX", t.foreground);
         for (int i = 1; i < 4; i++)
             w.DrawText(18 + (i - 1) * 134, 264, std::string(1, " RGB"[i]), t.foreground);
         if (!apply->enabled) w.DrawText(18, 298, "Use six HEX digits or RGB 0–255", t.danger);
+        w.FillRect({0, 307, w.Width(), 57}, t.surface);
         DrawChildren(w);
     }
 };
@@ -138,7 +190,7 @@ std::optional<std::string> PickColor(Display* display, ::Window parent, EditClip
     for (int i = 0; i < 4; i++)
     {
         auto f = std::make_unique<TextField>();
-        f->bounds = i ? Rect{36 + (i - 1) * 134, 242, 104, 32} : Rect{310, 138, 106, 32};
+        f->bounds = i ? Rect{36 + (i - 1) * 134, 242, 104, 32} : Rect{310, 153, 106, 32};
         f->onChange = [picker, i](const std::string& value) { picker->Change(i, value); };
         picker->fields[i] = static_cast<TextField*>(picker->AddChild(std::move(f)));
     }

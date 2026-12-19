@@ -1,3 +1,4 @@
+#include "UiTheme.h"
 #include "LockScreen.h"
 
 #include "Authenticator.h"
@@ -133,7 +134,7 @@ void LockScreen::Configure(
 
     std::string fontPattern = config.GetString(
         "lockscreen.font",
-        config.GetString("general.font", "monospace:pixelsize=14"));
+        NativeFont(config));
 
     Display* display = m_connection.GetDisplay();
     int screen = m_connection.Screen();

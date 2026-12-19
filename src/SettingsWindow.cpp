@@ -3,6 +3,7 @@
 #include "NativeDialogs.h"
 #include "SearchPaths.h"
 #include "UiTheme.h"
+#include "UiDrawing.h"
 #include <fstream>
 #include <poll.h>
 #include <sys/inotify.h>
@@ -136,6 +137,7 @@ SettingsWindow::~SettingsWindow()
     if (m_xftDraw)
         XftDrawDestroy(m_xftDraw);
 
+    m_titleFont.Unload();
     m_font.Unload();
     m_boldFont.Unload();
 
@@ -150,6 +152,24 @@ SettingsWindow::~SettingsWindow()
 }
 
 // --- setup --------------------------------------------------------------------
+
+void SettingsWindow::ConfigureTheme(const Config& config)
+{
+    auto theme = UiTheme::From(config);
+    m_backgroundPixel = theme.background;
+    m_foregroundPixel = theme.foreground;
+    m_accentPixel = theme.accent;
+    m_fieldPixel = theme.field;
+    m_accentTextPixel = theme.accentForeground;
+    m_errorPixel = theme.danger;
+    m_borderPixel = theme.border;
+    m_panelPixel = theme.surface;
+    m_mutedPixel = theme.muted;
+
+    m_font.Load(m_display, m_screen, NativeFont(config, 14));
+    m_boldFont.Load(m_display, m_screen, NativeFont(config, 14, "semibold"));
+    m_titleFont.Load(m_display, m_screen, NativeFont(config, 21, "bold"));
+}
 
 bool SettingsWindow::Initialize()
 {
@@ -177,16 +197,6 @@ bool SettingsWindow::Initialize()
         }
     }
 
-    auto theme = UiTheme::From(config);
-    m_backgroundPixel = theme.background;
-    m_foregroundPixel = theme.foreground;
-    m_accentPixel = theme.accent;
-    m_fieldPixel = theme.surfaceHover;
-    m_errorPixel = theme.danger;
-    m_borderPixel = theme.border;
-    m_panelPixel = theme.surface;
-    m_mutedPixel = theme.muted;
-
     BuildFields();
     BuildWorkspaceFields();
     BuildRawBlocks();
@@ -195,9 +205,7 @@ bool SettingsWindow::Initialize()
 
     m_gc = XCreateGC(m_display, m_window, 0, nullptr);
 
-    std::string fontPattern = config.GetString("general.font", "monospace:pixelsize=14");
-    m_font.Load(m_display, m_screen, fontPattern);
-    m_boldFont.Load(m_display, m_screen, fontPattern + ":bold");
+    ConfigureTheme(config);
 
     m_xftDraw = XftDrawCreate(
         m_display, m_window,
@@ -288,6 +296,11 @@ void SettingsWindow::SetWmProperties()
 std::string SettingsWindow::HumanizeKey(
     const std::string& key)
 {
+    if (key == "bar.active") return "Accent color";
+    if (key == "bar.background") return "Background color";
+    if (key == "bar.foreground") return "Text color";
+    if (key == "general.font") return "Desktop font";
+    if (key == "ui.font") return "Interface font";
     if (key == "launcher.file_search") return "Search files and folders";
     // "lockscreen.show_clock" -> "Show clock" - drop the namespace
     // prefix (everything through the last '.' before the final
@@ -654,6 +667,20 @@ void SettingsWindow::HandleEvent(
     }
 }
 
+std::vector<Rect> SettingsWindow::KeyboardActions() const
+{
+    if (!m_searchText.empty()) return {};
+    const auto& category = m_categories[m_selectedCategory].name;
+    if (category == "General") return {m_generalAdvancedRect};
+    if (category != "Launcher & Search") return {};
+    std::vector<Rect> actions{m_addFolder};
+    if (FileSearchEnabled()) actions.push_back(m_rebuild);
+    for (const auto& location : m_locationActions) actions.push_back(location.rect);
+    actions.push_back(m_addExclusion);
+    actions.push_back(m_searchAdvancedRect);
+    return actions;
+}
+
 void SettingsWindow::HandleKeyPress(
     const XKeyEvent& event)
 {
@@ -692,6 +719,18 @@ void SettingsWindow::HandleKeyPress(
         Redraw();
         return;
     }
+    const auto actions = KeyboardActions();
+    if ((keysym == XK_Return || keysym == XK_KP_Enter || keysym == XK_space) &&
+        m_focusedAction >= 0 && m_focusedAction < int(actions.size()))
+    {
+        Rect target = actions[m_focusedAction];
+        XButtonEvent click{};
+        click.x = target.x + target.width / 2;
+        click.y = target.y + target.height / 2;
+        click.button = Button1;
+        HandleButtonPress(click);
+        return;
+    }
     if (keysym == XK_Tab || keysym == XK_ISO_Left_Tab)
     {
         auto fields = VisibleFields();
@@ -706,8 +745,11 @@ void SettingsWindow::HandleKeyPress(
         }
         else
         {
-            int count = 1 + int(fields.size() + blocks.size());
-            int index = m_searchFocused      ? 0
+            int actionStart = 1 + int(fields.size() + blocks.size());
+            int count = actionStart + int(actions.size());
+            int index = m_focusedAction >= 0 && m_focusedAction < int(actions.size())
+                        ? actionStart + m_focusedAction
+                        : m_searchFocused ? 0
                         : it != fields.end() ? 1 + int(it - fields.begin())
                         : m_focusedRawBlock
                             ? 1 + int(fields.size()) +
@@ -731,8 +773,17 @@ void SettingsWindow::HandleKeyPress(
                 if (rect.Bottom() > m_contentRect.Bottom())
                     m_scrollOffset += rect.Bottom() - m_contentRect.Bottom() + 4;
             }
-            else
+            else if (index < actionStart)
                 FocusRawBlock(blocks[index - fields.size() - 1]);
+            else
+            {
+                m_focusedAction = index - actionStart;
+                auto rect = actions[m_focusedAction];
+                if (rect.y < m_contentRect.y)
+                    m_scrollOffset = std::max(0, m_scrollOffset + rect.y - m_contentRect.y - 4);
+                if (rect.Bottom() > m_contentRect.Bottom())
+                    m_scrollOffset += rect.Bottom() - m_contentRect.Bottom() + 4;
+            }
         }
     }
     else if (keysym == XK_Escape)
@@ -883,7 +934,7 @@ void SettingsWindow::HandleButtonPress(
     {
         if (!m_searchFocused) ClearFocus();
         m_searchFocused = true;
-        m_edit.PointAt(m_searchText, m_font, click.x - m_searchRect.x - 10, false);
+        m_edit.PointAt(m_searchText, m_font, click.x - m_searchRect.x - 32, false);
         m_searchCaret = m_edit.caret;
         Redraw();
         return;
@@ -929,25 +980,54 @@ void SettingsWindow::HandleButtonPress(
                            : "Could not reach Kohiko.");
             return;
         }
-        for (auto& [rect, path] : m_volumes)
-            if (rect.Contains(click))
+        if (m_searchAdvancedRect.Contains(click))
+        {
+            m_searchAdvanced = !m_searchAdvanced;
+            ClearFocus();
+            Redraw();
+            return;
+        }
+        if (m_addFolder.Contains(click) || m_addExclusion.Contains(click))
+        {
+            ClearFocus();
+            const std::string key = m_addFolder.Contains(click) ? "launcher.search_directories"
+                                                               : "launcher.excluded_directories";
+            if (auto path = PickFolder(m_display, m_window, m_clip, m_locations))
             {
-                for (auto field : VisibleFields())
-                    if (field->option->key == "launcher.disabled_volumes")
-                    {
-                        auto paths = Utils::Split(field->currentValue, ';');
-                        for (auto& p : paths)
-                            p = Utils::Trim(p);
-                        if (!std::erase(paths, path)) paths.push_back(path);
-                        field->currentValue.clear();
-                        for (auto& p : paths)
-                            if (!p.empty()) field->currentValue += (field->currentValue.empty() ? "" : ";") + p;
-                        ValidateField(*field);
-                    }
-                ClearFocus();
-                Redraw();
-                return;
+                auto paths = LocationPaths(key);
+                if (std::find(paths.begin(), paths.end(), *path) == paths.end()) paths.push_back(*path);
+                SetLocationPaths(key, paths);
+                m_statusMessage.clear();
             }
+            Redraw();
+            return;
+        }
+        for (const auto& action : m_locationActions)
+        {
+            if (!action.rect.Contains(click)) continue;
+            auto paths = LocationPaths(action.key);
+            if (!std::erase(paths, action.path) && action.key == "launcher.disabled_volumes")
+                paths.push_back(action.path);
+            SetLocationPaths(action.key, paths);
+            if (action.key == "launcher.search_directories")
+            {
+                auto disabled = LocationPaths("launcher.disabled_volumes");
+                std::erase(disabled, action.path);
+                SetLocationPaths("launcher.disabled_volumes", disabled);
+            }
+            ClearFocus();
+            m_statusMessage.clear();
+            Redraw();
+            return;
+        }
+    }
+    if (m_searchText.empty() && m_categories[m_selectedCategory].name == "General"
+        && m_contentRect.Contains(click) && m_generalAdvancedRect.Contains(click))
+    {
+        m_generalAdvanced = !m_generalAdvanced;
+        ClearFocus();
+        Redraw();
+        return;
     }
     // Bottom bar buttons
     if (m_saveButtonRect.Contains(click))  { Save();  return; }
@@ -1057,6 +1137,7 @@ void SettingsWindow::FocusRawBlock(
 
 void SettingsWindow::ClearFocus()
 {
+    m_focusedAction = -1;
     m_clip.Cancel();
     m_edit.Reset();
     m_selecting = false;
@@ -2007,6 +2088,8 @@ bool SettingsWindow::Save(Field* immediate)
     // the per-workspace fields to match before the next redraw.
     BuildWorkspaceFields();
 
+    Config appearance;
+    if (appearance.Load(m_configPath)) ConfigureTheme(appearance);
     ReloadRunningKohiko();
 
     std::ostringstream message;
@@ -2034,7 +2117,7 @@ bool SettingsWindow::Save(Field* immediate)
 void SettingsWindow::ResetVisibleToDefault()
 {
     ClearFocus();
-    for (Field* field : VisibleFields())
+    for (Field* field : VisibleFields(true))
     {
         field->currentValue = field->option->defaultValue;
 
@@ -2078,7 +2161,7 @@ void SettingsWindow::ShowStatus(
 
 // --- visible-set helpers --------------------------------------------------------
 
-std::vector<SettingsWindow::Field*> SettingsWindow::VisibleFields()
+std::vector<SettingsWindow::Field*> SettingsWindow::VisibleFields(bool advanced)
 {
     std::vector<Field*> result;
     std::string needle = Utils::Lower(m_searchText);
@@ -2087,7 +2170,15 @@ std::vector<SettingsWindow::Field*> SettingsWindow::VisibleFields()
     auto matches = [&](const Field& f) -> bool
     {
         if (needle.empty())
-            return f.option->category == currentCategory;
+        {
+            if (f.option->category != currentCategory) return false;
+            const auto& key = f.option->key;
+            if (advanced) return true;
+            if (currentCategory == "Launcher & Search") return m_searchAdvanced || key == "launcher.file_search";
+            if (currentCategory == "General")
+                return m_generalAdvanced || key == ModeKey || key == "general.focus_follows_mouse";
+            return true;
+        }
 
         return ContainsCaseInsensitive(f.option->key, needle) ||
                ContainsCaseInsensitive(HumanizeKey(f.option->key), needle) ||
@@ -2142,41 +2233,25 @@ void SettingsWindow::DrawCheckbox(
     const Rect& rect,
     bool checked)
 {
-    XSetForeground(m_display, m_gc, m_fieldPixel);
-    XFillRectangle(m_display, m_frame, m_gc, rect.x, rect.y, static_cast<unsigned int>(rect.width),
-                   static_cast<unsigned int>(rect.height));
-
-    XSetForeground(m_display, m_gc, checked ? m_accentPixel : m_borderPixel);
-    XDrawRectangle(m_display, m_frame, m_gc, rect.x, rect.y, static_cast<unsigned int>(rect.width - 1),
-                   static_cast<unsigned int>(rect.height - 1));
-
-    if (checked)
-    {
-        int pad = 4;
-        XSetForeground(m_display, m_gc, m_accentPixel);
-        XFillRectangle(m_display, m_frame, m_gc, rect.x + pad, rect.y + pad,
-                       static_cast<unsigned int>(std::max(1, rect.width - 2 * pad)),
-                       static_cast<unsigned int>(std::max(1, rect.height - 2 * pad)));
-    }
+    UiRound(m_display, m_frame, m_gc, rect, checked ? m_accentPixel : m_borderPixel, 4);
+    if (checked) UiSymbol(m_display, m_frame, m_gc, rect, "emblem-ok", m_accentTextPixel);
+    else UiRound(m_display, m_frame, m_gc, rect.Shrunk(1), m_fieldPixel, 3);
 }
 
-void SettingsWindow::DrawButton(
-    const Rect& rect,
-    const std::string& label,
-    bool enabled,
-    bool primary)
+void SettingsWindow::DrawSwitch(Rect rect, bool on)
+{
+    UiRound(m_display, m_frame, m_gc, rect, on ? m_accentPixel : m_borderPixel, rect.height / 2);
+    int knob = rect.height - 6;
+    UiRound(m_display, m_frame, m_gc,
+            {on ? rect.Right() - knob - 3 : rect.x + 3, rect.y + 3, knob, knob},
+            on ? m_accentTextPixel : m_foregroundPixel, knob / 2);
+}
+
+void SettingsWindow::DrawButton(const Rect& rect, const std::string& label, bool enabled, bool primary)
 {
     unsigned long background = !enabled ? m_panelPixel : (primary ? m_accentPixel : m_fieldPixel);
-
-    XSetForeground(m_display, m_gc, background);
-    XFillRectangle(m_display, m_frame, m_gc, rect.x, rect.y, static_cast<unsigned int>(rect.width),
-                   static_cast<unsigned int>(rect.height));
-
-    XSetForeground(m_display, m_gc, m_borderPixel);
-    XDrawRectangle(m_display, m_frame, m_gc, rect.x, rect.y, static_cast<unsigned int>(rect.width - 1),
-                   static_cast<unsigned int>(rect.height - 1));
-
-    unsigned long textPixel = !enabled ? m_mutedPixel : (primary ? m_backgroundPixel : m_foregroundPixel);
+    UiRound(m_display, m_frame, m_gc, rect, background, 7);
+    unsigned long textPixel = !enabled ? m_mutedPixel : (primary ? m_accentTextPixel : m_foregroundPixel);
     int textWidth = m_font.TextWidth(label);
     int tx = rect.x + (rect.width - textWidth) / 2;
     int ty = rect.y + rect.height / 2 + m_font.Ascent() / 2;
@@ -2234,6 +2309,20 @@ void SettingsWindow::Redraw()
     LayoutAndDrawSidebar(sidebarWidth);
     LayoutAndDrawTopBar(sidebarWidth);
     LayoutAndDrawContent(sidebarWidth);
+    if (m_focusedAction >= 0)
+    {
+        auto actions = KeyboardActions();
+        if (m_focusedAction < int(actions.size()))
+        {
+            auto rect = actions[m_focusedAction].Shrunk(1);
+            if (rect.width > 0 && rect.height > 0 && rect.y >= m_contentRect.y &&
+                rect.Bottom() <= m_contentRect.Bottom())
+            {
+                XSetForeground(m_display, m_gc, m_accentPixel);
+                XDrawRectangle(m_display, m_frame, m_gc, rect.x, rect.y, rect.width - 1, rect.height - 1);
+            }
+        }
+    }
     LayoutAndDrawBottomBar();
     XCopyArea(m_display, m_frame, m_window, m_gc, 0, 0, m_geometry.width, m_geometry.height, 0, 0);
 
@@ -2265,12 +2354,20 @@ void SettingsWindow::LayoutAndDrawSidebar(
 
         if (selected)
         {
-            XSetForeground(m_display, m_gc, m_accentPixel);
-            XFillRectangle(m_display, m_frame, m_gc, 0, y, 3, static_cast<unsigned int>(rowH));
+            UiRound(m_display, m_frame, m_gc, {9, y + 1, width - 18, rowH - 2},
+                    UiTheme::Mix(m_panelPixel, m_accentPixel, 26));
+            UiRound(m_display, m_frame, m_gc, {9, y + 7, 3, rowH - 14}, m_accentPixel, 1);
         }
 
+        const auto& label = m_categories[i].name;
+        const char* icon = label == "Appearance" ? "preferences-desktop-theme"
+            : label == "Launcher & Search" ? "edit-find" : label == "Input" ? "input-keyboard"
+            : label == "Monitors" || label == "Workspaces" ? "display"
+            : label == "Default Applications" || label == "Autostart" ? "application-x-executable"
+            : label == "Lock Screen" ? "network-lock" : "settings";
         unsigned long textPixel = selected ? m_foregroundPixel : m_mutedPixel;
-        DrawText(16, y + rowH / 2 + m_font.Ascent() / 2, m_categories[i].name, textPixel);
+        UiSymbol(m_display, m_frame, m_gc, {20, y + (rowH - 16) / 2, 16, 16}, icon, textPixel);
+        DrawText(45, y + rowH / 2 + m_font.Ascent() / 2, label, textPixel);
 
         y += rowH;
     }
@@ -2279,26 +2376,30 @@ void SettingsWindow::LayoutAndDrawSidebar(
 void SettingsWindow::LayoutAndDrawTopBar(
     int sidebarWidth)
 {
-    m_searchRect = Rect{sidebarWidth + 16, 10, std::max(100, m_geometry.width - sidebarWidth - 32), kTopBarHeight - 20};
+    const int available = m_geometry.width - sidebarWidth;
+    const std::string heading = m_searchText.empty() ? m_categories[m_selectedCategory].name : "Search results";
+    const int start = sidebarWidth + kRowPaddingX;
+    const int searchWidth = std::clamp(available / 3, 116, 280);
+    m_searchRect = {m_geometry.width - 16 - searchWidth, 7, searchWidth, kTopBarHeight - 12};
+    XRectangle clip{short(start), 0, static_cast<unsigned short>(std::max(1, m_searchRect.x - start - 10)),
+                    kTopBarHeight};
+    XftDrawSetClipRectangles(m_xftDraw, 0, 0, &clip, 1);
+    TextColor title(m_display, DefaultVisual(m_display, m_screen), DefaultColormap(m_display, m_screen),
+                    m_foregroundPixel);
+    m_titleFont.DrawString(m_xftDraw, start, 29, heading, title.Get());
+    XftDrawSetClip(m_xftDraw, nullptr);
 
-    XSetForeground(m_display, m_gc, m_fieldPixel);
-    XFillRectangle(m_display, m_frame, m_gc, m_searchRect.x, m_searchRect.y,
-                   static_cast<unsigned int>(m_searchRect.width), static_cast<unsigned int>(m_searchRect.height));
-
-    XSetForeground(m_display, m_gc, m_searchFocused ? m_accentPixel : m_borderPixel);
-    XDrawRectangle(m_display, m_frame, m_gc, m_searchRect.x, m_searchRect.y,
-                   static_cast<unsigned int>(m_searchRect.width - 1),
-                   static_cast<unsigned int>(m_searchRect.height - 1));
-
-    bool showPlaceholder = m_searchText.empty() && !m_searchFocused;
-    std::string display = showPlaceholder ? "Search settings..." : m_searchText;
-    unsigned long pixel = showPlaceholder ? m_mutedPixel : m_foregroundPixel;
-
+    if (m_searchFocused) UiRound(m_display, m_frame, m_gc, m_searchRect, m_accentPixel);
+    UiRound(m_display, m_frame, m_gc, m_searchFocused ? m_searchRect.Shrunk(1) : m_searchRect, m_fieldPixel);
+    UiSymbol(m_display, m_frame, m_gc, {m_searchRect.x + 8, m_searchRect.y + 9, 16, 16},
+             "edit-find", m_mutedPixel);
     int baseline = m_searchRect.y + m_searchRect.height / 2 + m_font.Ascent() / 2;
     if (m_searchFocused)
-        DrawInput(m_searchRect, m_searchText, m_searchRect.x + 10, baseline, m_searchCaret);
+        DrawInput(m_searchRect, m_searchText, m_searchRect.x + 32, baseline, m_searchCaret);
     else
-        DrawText(m_searchRect.x + 10, baseline, display, pixel);
+        DrawText(m_searchRect.x + 32, baseline, m_searchText.empty() ? "Find a setting" : m_searchText,
+                 m_searchText.empty() ? m_mutedPixel : m_foregroundPixel);
+
 }
 
 void SettingsWindow::DrawInput(const Rect& rect, const std::string& value, int start, int baseline, size_t caret)
@@ -2340,49 +2441,130 @@ void SettingsWindow::DrawInput(const Rect& rect, const std::string& value, int s
     }
 }
 
+std::vector<std::string> SettingsWindow::LocationPaths(const std::string& key) const
+{
+    for (const auto& field : m_fields)
+    {
+        if (field.option->key != key) continue;
+        std::vector<std::string> paths;
+        for (const auto& value : Utils::Split(field.currentValue, ';'))
+        {
+            auto path = Utils::Trim(value);
+            if (!path.empty() && std::find(paths.begin(), paths.end(), path) == paths.end())
+                paths.push_back(std::move(path));
+        }
+        return paths;
+    }
+    return {};
+}
+
+void SettingsWindow::SetLocationPaths(const std::string& key, const std::vector<std::string>& paths)
+{
+    for (auto& field : m_fields)
+    {
+        if (field.option->key != key) continue;
+        field.currentValue.clear();
+        for (const auto& path : paths)
+        {
+            if (!field.currentValue.empty()) field.currentValue += ";";
+            field.currentValue += path;
+        }
+        ValidateField(field);
+        return;
+    }
+}
+
 void SettingsWindow::DrawSearch(int x, int& y, int width)
 {
     const bool enabled = FileSearchEnabled();
-    std::string status = "Apps only  ·  Indexing paused  ·  Saved index retained";
+    std::string status = "Index paused · Saved index retained";
     if (enabled)
     {
         std::ifstream input(SearchPaths::Cache() / "status");
         if (!std::getline(input, status)) status = "Waiting for index status…";
     }
-    DrawText(x, y + 19, "File index", m_accentPixel);
-    m_rebuild = {x + width - 108, y, 108, 28};
+    UiRound(m_display, m_frame, m_gc, {x, y, width, 39}, m_panelPixel);
+    UiSymbol(m_display, m_frame, m_gc, {x + 10, y + 10, 18, 18}, "drive-harddisk",
+             enabled ? m_accentPixel : m_mutedPixel);
+    m_rebuild = {x + width - 105, y + 5, 99, 29};
     DrawButton(m_rebuild, "Rebuild", enabled, false);
-    y += 44;
-    DrawText(x, y, status, m_foregroundPixel);
-    y += 30;
-    DrawText(x, y, "Search locations", m_accentPixel);
-    y += 10;
-    m_volumes.clear();
-    std::vector<std::string> disabled;
-    for (auto f : VisibleFields())
-        if (f->option->key == "launcher.disabled_volumes") disabled = Utils::Split(f->currentValue, ';');
-    for (auto& p : disabled)
-        p = Utils::Trim(p);
-    for (const auto& path : m_locations)
+    auto clipped = [&](int left, int top, int right, const std::string& value, unsigned long color)
     {
-        Rect box{x, y, width, 31};
-        m_volumes.emplace_back(box, path);
-        DrawCheckbox({x, y + 6, 18, 18}, std::find(disabled.begin(), disabled.end(), path) == disabled.end());
-        std::string label = std::getenv("HOME") && path == std::getenv("HOME") ? "Home folder" : path;
-        DrawText(x + 30, y + 21, label, m_foregroundPixel);
-        y += 31;
-    }
-    y += 26;
-    DrawText(x, y, "Local folders and exclusions", m_accentPixel);
-    y += 24;
-    for (auto& text :
-         WrapText("Enter absolute paths separated by semicolons. Remove a path to undo it. Save applies changes.",
-                  width))
+        if (right <= left) return;
+        if (m_font.TextWidth(value) <= right - left) DrawText(left, top, value, color);
+        else
+        {
+            size_t length = 0;
+            int limit = right - left - m_font.TextWidth("…");
+            while (length < value.size())
+            {
+                size_t next = Utils::Utf8NextBoundary(value, length);
+                if (m_font.TextWidth(value.substr(0, next)) > limit) break;
+                length = next;
+            }
+            DrawText(left, top, value.substr(0, length) + "…", color);
+        }
+    };
+    clipped(x + 35, y + 24, m_rebuild.x - 10, status, m_foregroundPixel);
+    y += 52;
+    DrawText(x, y + 21, "Search locations", m_foregroundPixel);
+    m_addFolder = {x + width - 105, y, 105, 29};
+    DrawButton(m_addFolder, "+ Add folder", true, true);
+    y += 36;
+
+    m_locationActions.clear();
+    auto disabled = LocationPaths("launcher.disabled_volumes");
+    auto custom = LocationPaths("launcher.search_directories");
+    auto excluded = LocationPaths("launcher.excluded_directories");
+    auto roots = m_locations;
+    const auto* home = std::getenv("HOME");
+    if (roots.empty() && home && *home) roots.emplace_back(home);
+    auto location = [&](const std::string& path, bool removable, bool exclusion)
     {
-        DrawText(x, y, text, m_mutedPixel);
-        y += 20;
+        const bool isHome = home && path == home;
+        auto label = isHome ? "Home folder" : std::filesystem::path(path).filename().string();
+        if (label.empty()) label = path;
+        const int removeX = x + width - 32;
+        const int switchX = x + width - 86;
+        UiRound(m_display, m_frame, m_gc, {x, y, width, 43}, m_panelPixel);
+        UiRound(m_display, m_frame, m_gc, {x + 8, y + 7, 29, 29},
+                UiTheme::Mix(m_panelPixel, m_accentPixel, 18), 6);
+        const char* icon = isHome ? "user-home" : removable ? "folder" : "drive-harddisk";
+        UiSymbol(m_display, m_frame, m_gc, {x + 13, y + 12, 19, 19}, icon, m_accentPixel);
+        clipped(x + 48, y + 17, switchX - 8, label, m_foregroundPixel);
+        clipped(x + 48, y + 35, switchX - 8, isHome ? "Personal files" : path, m_mutedPixel);
+        if (!exclusion)
+        {
+            DrawSwitch({switchX, y + 11, 38, 21}, std::find(disabled.begin(), disabled.end(), path) == disabled.end());
+            m_locationActions.push_back({{x, y, width - (removable ? 42 : 0), 43},
+                                         "launcher.disabled_volumes", path});
+        }
+        if (removable)
+        {
+            UiSymbol(m_display, m_frame, m_gc, {removeX, y + 12, 18, 18}, "edit-delete", m_mutedPixel);
+            m_locationActions.push_back({{removeX - 7, y, 39, 43},
+                exclusion ? "launcher.excluded_directories" : "launcher.search_directories", path});
+        }
+        y += 49;
+    };
+    for (const auto& path : roots) location(path, std::find(custom.begin(), custom.end(), path) != custom.end(), false);
+    for (const auto& path : custom)
+        if (std::find(roots.begin(), roots.end(), path) == roots.end()) location(path, true, false);
+    y += 6;
+    DrawText(x, y + 21, "Excluded folders", m_foregroundPixel);
+    m_addExclusion = {x + width - 122, y, 122, 29};
+    DrawButton(m_addExclusion, "+ Add exclusion", true, false);
+    y += 36;
+    if (excluded.empty())
+    {
+        DrawText(x + 8, y + 17, "No custom exclusions", m_mutedPixel);
+        y += 26;
     }
-    y += 4;
+    for (const auto& path : excluded) location(path, true, true);
+    m_searchAdvancedRect = {x, y, width, 31};
+    DrawButton(m_searchAdvancedRect, m_searchAdvanced ? "Hide advanced search settings" : "Advanced search settings",
+               true, false);
+    y += 39;
 }
 
 void SettingsWindow::LayoutAndDrawContent(
@@ -2405,16 +2587,13 @@ void SettingsWindow::LayoutAndDrawContent(
     int width = std::max(100, m_contentRect.width - kRowPaddingX * 2);
     int y = m_contentRect.y - m_scrollOffset + 12;
 
-    if (m_searchText.empty() && m_categories[m_selectedCategory].name == "General")
+    const bool general = m_searchText.empty() && m_categories[m_selectedCategory].name == "General";
+    const bool searchPage = m_searchText.empty() && m_categories[m_selectedCategory].name == "Launcher & Search";
+    m_generalAdvancedRect = {};
+    if (general)
     {
         DrawText(x, y + 18, "Window management", m_accentPixel);
-        y += 46;
-        for (auto& line :
-             WrapText("Rules uses explicit placement rules. Adaptive also learns from your changes.", width))
-        {
-            DrawText(x, y, line, m_mutedPixel);
-            y += 20;
-        }
+        y += 29;
     }
     if (DefaultsVisible()) DrawDefaults(x, y, width);
     bool searching = !m_searchText.empty();
@@ -2426,7 +2605,6 @@ void SettingsWindow::LayoutAndDrawContent(
 
     for (Field* field : fields)
     {
-        if (!searching && field->option->key == "launcher.default_exclusions") DrawSearch(x, y, width);
         if (searching && field->option->category != lastCategory)
         {
             lastCategory = field->option->category;
@@ -2449,6 +2627,14 @@ void SettingsWindow::LayoutAndDrawContent(
         int rowHeight = 0;
         LayoutAndDrawField(*field, x, y, width, rowHeight);
         y += rowHeight;
+        if (searchPage && field->option->key == "launcher.file_search") DrawSearch(x, y, width);
+        if (general && field->option->key == "general.focus_follows_mouse")
+        {
+            m_generalAdvancedRect = {x, y + 4, width, 32};
+            DrawButton(m_generalAdvancedRect, m_generalAdvanced ? "Hide advanced tiling settings" : "Advanced tiling settings",
+                       true, false);
+            y += 45;
+        }
     }
 
     for (RawBlockPanel* panel : blocks)
@@ -2488,6 +2674,38 @@ void SettingsWindow::LayoutAndDrawField(
 {
     int rowTop = y;
     int rowH = kRowHeight;
+    if (field.option->key == ModeKey)
+    {
+        rowH = 76;
+        field.infoIconRect = {};
+        field.rowRect = {x, y, width, rowH};
+        field.widgetRect = field.rowRect;
+        const int half = width / 2;
+        for (int i = 0; i < 2; ++i)
+        {
+            const std::string label = i ? "Adaptive" : "Rules";
+            bool on = field.currentValue == label;
+            Rect card{x + i * half, y, half - 5, rowH};
+            UiRound(m_display, m_frame, m_gc, card,
+                    on ? UiTheme::Mix(m_panelPixel, m_accentPixel, 24) : m_panelPixel, 8);
+            UiSymbol(m_display, m_frame, m_gc, {card.x + 12, y + 12, 20, 20},
+                     i ? "preferences-desktop-theme" : "settings", m_accentPixel);
+            DrawText(card.x + 44, y + 26, label, m_foregroundPixel);
+            if (half >= 232)
+                DrawText(card.x + 12, y + 54, i ? "Learn from deliberate moves" : "Follow explicit placement rules",
+                         m_mutedPixel);
+            if (on) UiSymbol(m_display, m_frame, m_gc, {card.Right() - 27, y + 13, 16, 16},
+                             "emblem-ok", m_accentPixel);
+        }
+        if (m_focusedField == &field)
+        {
+            XSetForeground(m_display, m_gc, m_accentPixel);
+            XDrawRectangle(m_display, m_frame, m_gc, x, y, width - 5, rowH - 1);
+        }
+        outHeight = rowH + 9;
+        return;
+    }
+    UiRound(m_display, m_frame, m_gc, {x, y, width, rowH}, m_panelPixel, 7);
 
     field.infoIconRect = Rect{x, y + (rowH - kInfoIconSize) / 2, kInfoIconSize, kInfoIconSize};
 
@@ -2524,38 +2742,12 @@ void SettingsWindow::LayoutAndDrawField(
     {
         bool on = field.currentValue == "true";
         field.widgetRect = {labelX, y, x + width - labelX, rowH};
-        int left = x + width - 48, top = widgetY + 1;
-        XSetForeground(m_display, m_gc, on ? m_accentPixel : m_mutedPixel);
-        XFillRectangle(m_display, m_frame, m_gc, left + 12, top, 24, 24);
-        for (int dx : {0, 24})
-            XFillArc(m_display, m_frame, m_gc, left + dx, top, 24, 24, 0, 360 * 64);
-        XSetForeground(m_display, m_gc, m_backgroundPixel);
-        XFillArc(m_display, m_frame, m_gc, left + (on ? 27 : 3), top + 3, 18, 18, 0, 360 * 64);
+        int left = x + width - 48, top = widgetY + 3;
+        DrawSwitch({left, top, 39, 21}, on);
         if (isFocused)
         {
             XSetForeground(m_display, m_gc, m_accentPixel);
             XDrawRectangle(m_display, m_frame, m_gc, left - 3, top - 3, 53, 29);
-        }
-    }
-    else if (field.option->key == ModeKey)
-    {
-        widgetW = std::min(std::max(212, widgetW), width);
-        widgetX = x + width - widgetW;
-        field.widgetRect = {widgetX, widgetY, widgetW, widgetH};
-        for (int i = 0; i < 2; i++)
-        {
-            std::string label = i ? "Adaptive" : "Rules";
-            bool active = field.currentValue == label;
-            int left = widgetX + i * widgetW / 2;
-            XSetForeground(m_display, m_gc, active ? m_accentPixel : m_mutedPixel);
-            XDrawArc(m_display, m_frame, m_gc, left + 5, widgetY + 6, 13, 13, 0, 360 * 64);
-            if (active) XFillArc(m_display, m_frame, m_gc, left + 8, widgetY + 9, 8, 8, 0, 360 * 64);
-            DrawText(left + 26, widgetY + 18, label, active ? m_accentPixel : m_foregroundPixel);
-        }
-        if (isFocused)
-        {
-            XSetForeground(m_display, m_gc, m_accentPixel);
-            XDrawRectangle(m_display, m_frame, m_gc, widgetX, widgetY, widgetW - 1, widgetH - 1);
         }
     }
     else if (field.option->type == ConfigValueType::Boolean)
@@ -2577,13 +2769,10 @@ void SettingsWindow::LayoutAndDrawField(
         field.widgetRect = Rect{widgetX, widgetY, widgetW, widgetH};
 
         bool hasError = !field.error.empty();
-        XSetForeground(m_display, m_gc, m_fieldPixel);
-        XFillRectangle(m_display, m_frame, m_gc, widgetX, widgetY, static_cast<unsigned int>(widgetW),
-                       static_cast<unsigned int>(widgetH));
-
-        XSetForeground(m_display, m_gc, hasError ? m_errorPixel : (isFocused ? m_accentPixel : m_borderPixel));
-        XDrawRectangle(m_display, m_frame, m_gc, widgetX, widgetY, static_cast<unsigned int>(widgetW - 1),
-                       static_cast<unsigned int>(widgetH - 1));
+        if (hasError || isFocused)
+            UiRound(m_display, m_frame, m_gc, field.widgetRect, hasError ? m_errorPixel : m_accentPixel);
+        UiRound(m_display, m_frame, m_gc, hasError || isFocused ? field.widgetRect.Shrunk(1) : field.widgetRect,
+                m_fieldPixel, 6);
 
         int textX = widgetX + 8;
 

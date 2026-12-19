@@ -271,16 +271,16 @@ count_active_notification_windows()
 if command -v xdotool >/dev/null && [ "$(pactl list short sinks | cut -f2)" = existing_hw ]; then
     audio_id=$(xdotool search --onlyvisible --class '^kohiko-audio$' | head -1)
     width=$(xdotool getwindowgeometry --shell "$audio_id" | sed -n 's/^WIDTH=//p')
-    right=$((width - 24))
+    right=$((width - 20))
     if [ "$width" -gt 948 ]; then right=$(((width + 900) / 2)); fi
     pactl set-sink-mute existing_hw 1
     sleep 0.3
-    xdotool mousemove --window "$audio_id" "$((right-53))" 88 click 1
+    xdotool mousemove --window "$audio_id" "$((right-33))" 125 click 1
     sleep 0.3
     check "$(LC_ALL=C pactl get-sink-mute existing_hw)" "Mute: no" "UI unmutes an externally muted virtual sink"
     pactl set-sink-volume existing_hw 100%
     sleep 0.3
-    xdotool mousemove --window "$audio_id" "$((right-216))" 88 click 1
+    xdotool mousemove --window "$audio_id" "$((right-150))" 125 click 1
     sleep 0.3
     percent=$(LC_ALL=C pactl get-sink-volume existing_hw | awk 'NR==1 {print $5+0}')
     check "$(test "$percent" -gt 0 && test "$percent" -lt 100 && echo yes)" yes "slider changes virtual sink volume"

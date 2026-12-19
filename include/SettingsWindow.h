@@ -15,6 +15,7 @@
 
 namespace Kohiko
 {
+class Config;
 
 // Kohiko Settings: the GUI half of "Configuration GUI" from the spec.
 // Unlike every other Kohiko-drawn window (Bar/Launcher/Notepad/
@@ -225,7 +226,16 @@ private:
     EditClipboard m_clip;
     Pixmap m_frame = 0;
     Rect m_rebuild{};
-    std::vector<std::pair<Rect, std::string>> m_volumes;
+    struct LocationAction { Rect rect; std::string key, path; };
+    std::vector<LocationAction> m_locationActions;
+    Rect m_addFolder{}, m_addExclusion{}, m_searchAdvancedRect{}, m_generalAdvancedRect{};
+    bool m_searchAdvanced = false, m_generalAdvanced = false;
+    int m_focusedAction = -1;
+    std::vector<Rect> KeyboardActions() const;
+    std::vector<std::string> LocationPaths(const std::string& key) const;
+    void SetLocationPaths(const std::string& key, const std::vector<std::string>& paths);
+    void DrawSwitch(Rect rect, bool enabled);
+    void ConfigureTheme(const Config& config);
     std::vector<std::string> m_locations;
     std::string m_value;
     int m_start = 0;
@@ -329,7 +339,7 @@ private:
     // selected category's fields, or (while m_searchText is non-empty)
     // every field/panel anywhere matching it. What Reset to Default
     // and the layout pass both iterate.
-    std::vector<Field*> VisibleFields();
+    std::vector<Field*> VisibleFields(bool advanced = false);
     std::vector<RawBlockPanel*> VisibleRawBlocks();
 
     static std::string HumanizeKey(const std::string& key);
@@ -343,6 +353,7 @@ private:
     ::Window m_window = 0;
     GC m_gc = nullptr;
     Font m_font;
+    Font m_titleFont;
     Font m_boldFont; // section/category headings - see Initialize()
     XftDraw* m_xftDraw = nullptr;
     XIM m_xim = nullptr;
@@ -404,6 +415,7 @@ private:
 
     // --- colors (same palette convention as Bar/Notepad/LockScreen) ----------------
 
+    unsigned long m_accentTextPixel = 0;
     unsigned long m_backgroundPixel = 0;
     unsigned long m_panelPixel = 0;
     unsigned long m_foregroundPixel = 0;

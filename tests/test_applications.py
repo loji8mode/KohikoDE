@@ -278,7 +278,7 @@ def ask(action):
             keys('Home','Down')
             if action=='always':
                 snap('open-with')
-                click(420,350)
+                click(305,295)
             else:
                 keys(action)
             assert proc.wait(5)==0
@@ -315,7 +315,7 @@ with subprocess.Popen([settings],cwd=home,env=env) as proc:
         click(818,140)
         keys('ctrl+s')
         check('general.window_management_mode=Adaptive' in conf.read_text(),'Adaptive radio selection')
-        click(682,140)
+        click(388,140)
         keys('ctrl+s')
         check('general.window_management_mode=Rules' in conf.read_text(),'Rules radio selection')
         click(55,98)
@@ -331,7 +331,7 @@ with subprocess.Popen([settings],cwd=home,env=env) as proc:
         check('general.border_color_active=0x89b4fa' in conf.read_text(),'Color cancel restores original')
         click(652,325)
         window=desktop_window('kohiko-color')
-        click(350,150)
+        click(350,169)
         keys('ctrl+a','x','Return')
         check(desktop_window('kohiko-color')==window,'Invalid HEX rejected')
         keys('ctrl+a','a','a','b','b','c','c')
@@ -342,7 +342,8 @@ with subprocess.Popen([settings],cwd=home,env=env) as proc:
         check('general.border_color_active=0x11bbcc' in conf.read_text(),'HEX and RGB editors stay synchronized')
         click(55,132)
         snap('search-settings')
-        click(790,366)
+        click(410,317)  # reveal advanced search controls
+        click(790,401)
         keys('ctrl+a','slash','t','m','p','slash','d','e','m','o')
         click(860,75)
         check('launcher.file_search=false' in conf.read_text() and 'launcher.search_directories=' not in conf.read_text()
@@ -356,7 +357,7 @@ with subprocess.Popen([settings],cwd=home,env=env) as proc:
         check('launcher.search_directories=/tmp/demo\n' in conf.read_text(),'Toggle retains staged directory edits')
         click(840,108)
         check('reloadlauncher' in (home/'request').read_text(),'Explicit index rebuild')
-        click(790,366)
+        click(790,450)
         keys('ctrl+a','slash','t','m','p','slash','a','b','c','ctrl+a','ctrl+c','End','ctrl+v')
         time.sleep(.1)
         keys('ctrl+z','ctrl+shift+z','ctrl+z','Home','shift+Right','ctrl+x','ctrl+v')
@@ -376,10 +377,29 @@ with subprocess.Popen([settings],cwd=home,env=env) as proc:
             finally:
                 if clip.poll() is None:
                     clip.terminate()
-        click(210,191)
+        click(300,208)
         keys('ctrl+s')
         check('launcher.disabled_volumes='+str(home) in conf.read_text() and 'custom.demo=retain' in conf.read_text(),
               'Volume choice persisted and unknown keys preserved')
+        chosen=home/'Projects'
+        chosen.mkdir()
+        (chosen/'Reference').mkdir()
+        (chosen/'Assets').mkdir()
+        click(840,165)
+        window=desktop_window('kohiko-folder-picker')
+        click(215,66)
+        keys('ctrl+a')
+        run('type','--',str(chosen),exe='xdotool')
+        keys('Return')
+        time.sleep(.45)
+        snap('folder-picker')
+        click(546,398)
+        window=main_window
+        keys('ctrl+s')
+        check(str(chosen) in conf.read_text(),'Native folder chooser adds a search location')
+        click(867,306)
+        keys('ctrl+s')
+        check(str(chosen) not in conf.read_text(),'Remove action deletes only the chosen custom location')
     finally:
         proc.terminate()
         proc.wait(5)
