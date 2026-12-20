@@ -31,6 +31,10 @@ The Make recipe starts individual Xvfb instances for live tests. CTest also uses
 
 `sh tests/test_panel_live.sh` checks centered panel geometry, XEmbed spacing, the date popup, removed hover labels, lock typography on three wallpaper patterns, and placeholder restoration with dummy input. `sh tests/test_workspace_focus_live.sh` traces actual X11 focus events, EWMH state and keyboard delivery in Rules and Adaptive. `sh tests/test_notifications_live.sh` measures compact cards and exercises the D-Bus provider, image hints and actions. The [Stage 7 report](docs/STAGE-7.md) includes the separate physical Discord checklist.
 
+## Stage 7.2 · 0.23.7.2
+
+The native capture test exercises the KDE decoration hint followed by a normal type, normal and dialog controls, late writes and override-redirect windows. Run `sh tests/test_native_capture_live.sh` for both modes. The [Stage 7.2 report](docs/STAGE-7.2.md) describes the separate matched Electron runtime, real Telegram and off-screen experiments and the physical verification commands. The user-facing Discord picker and receiver are independent checks.
+
 ## Stage 7.1 · 0.23.7.1
 
 `sh tests/test_native_capture_live.sh` uses a separate XComposite observer to check occlusion, input focus independence, source liveness, withdrawal metadata and the loss of live pixels on workspace unmapping. The panel fixture measures password mask and placeholder alignment and clipping with dummy input. The mocked installer covers the two obsolete install files and preserves foreign or external paths. See the [Stage 7.1 report](docs/STAGE-7.1.md) for the native Discord verification gap.

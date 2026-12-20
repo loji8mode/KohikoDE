@@ -1,5 +1,12 @@
 # KohikoDE Unified changelog
 
+## Version 0.23.7.2
+
+Release date: 2026-12-21
+
+- Publish the standard NORMAL type first for managed X11 windows with Qt's KDE frameless hint and NORMAL fallback. The change restores Telegram enumeration in the tested Discord Electron runtime in both modes.
+- Add live X11 regression coverage for managed type normalization. Document the Electron before-and-after results and the limitations of off-screen rendering and native workspace sources.
+
 ## Version 0.23.7.1
 
 Release date: 2026-12-21

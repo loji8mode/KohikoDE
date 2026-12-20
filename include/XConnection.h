@@ -239,12 +239,9 @@ public:
     // window) rather than either check alone deciding it.
     bool IsFloatingWindowType(::Window window, const XAtoms& atoms);
 
-    // The window's primary (first listed) _NET_WM_WINDOW_TYPE, as the
-    // lower-case name a window rule's `type:` selector uses ("normal",
-    // "utility", ...). Empty when the window declares no type, or one
-    // this doesn't recognise - the type is only ever what the window
-    // said, never inferred from other hints.
-    std::string GetWindowTypeName(::Window window, const XAtoms& atoms);
+    // Read a managed client's primary type for rule matching, publishing
+    // the standard type first for the KDE frameless-normal pair.
+    std::string ReadManagedWindowTypeName(::Window window, const XAtoms& atoms);
 
     // True if _NET_WM_WINDOW_TYPE declares this window a DOCK - a
     // taskbar/panel/status-bar-style window. Kohiko is its own bar

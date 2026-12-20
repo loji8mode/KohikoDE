@@ -52,6 +52,10 @@ The [Stage 7 report](docs/STAGE-7.md) covers panel and lock-screen refinements, 
 
 The 0.23.7 relay was retired. Stage 7.1 fixes X11 source metadata, centers lock input text and records the native capture investigation. See the [Stage 7.1 report](docs/STAGE-7.1.md).
 
+## Stage 7.2 · Native Discord capture compatibility
+
+The [Stage 7.2 report](docs/STAGE-7.2.md) covers the verified Telegram enumeration correction, the off-screen feasibility test and the remaining physical picker and receiver checks.
+
 ## Stage 8 · Performance and release validation
 
 Track startup, resident memory, CPU time, descriptor growth, X resource counts, frame times and idle redraws at every stage. Profile on the Ryzen 3 3200G, Vega 8 and 16 GB target. Investigate synchronous habit writes, blocking IPC deadlines and launcher scans using measured loads. Repeat real-device, suspend, lock recovery, multi-output, upgrade, rollback and long-running sessions before release.

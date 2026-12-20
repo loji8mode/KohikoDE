@@ -1,6 +1,6 @@
 # KohikoDE Unified
 
-**Current version: 0.23.7.1**
+**Current version: 0.23.7.2**
 
 KohikoDE is an X11 desktop for Arch Linux with a single BSP window manager and two placement modes. It includes a panel, XEmbed tray, launcher, notepad, lock screen, clipboard keeper and native Settings, Audio, Network and Bluetooth apps.
 
@@ -118,7 +118,7 @@ Right-click the Audio tray icon for the default output's volume and mute control
 
 ## Screen sharing on X11
 
-Use the conferencing application's own picker for a monitor or a visible application window. In a direct X11 capture path the application controls selection, cursor and delivery. Kohiko's inactive workspaces unmap their windows. Continued live capture of those unmapped windows and workspace sources is unavailable in the current architecture. Direct X11 capture of a monitor can include the lock screen. See the [Stage 7.1 report](docs/STAGE-7.1.md) for the compatibility findings and real-client checks.
+Use the conferencing application's own picker for a monitor or a visible application window. In a direct X11 capture path the application controls selection, cursor and delivery. Kohiko's inactive workspaces unmap their windows. Continued live capture of those unmapped windows and workspace sources is unavailable in the current architecture. Direct X11 capture of a monitor can include the lock screen. See the [Stage 7.2 report](docs/STAGE-7.2.md) for the Telegram correction, off-screen tests and physical verification commands.
 
 ## Interactive Settings
 

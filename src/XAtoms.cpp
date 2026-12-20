@@ -41,6 +41,7 @@ void XAtoms::Initialize()
 
     NET_WM_WINDOW_TYPE            = XInternAtom(display, "_NET_WM_WINDOW_TYPE", False);
     NET_WM_WINDOW_TYPE_NORMAL     = XInternAtom(display, "_NET_WM_WINDOW_TYPE_NORMAL", False);
+    KDE_NET_WM_WINDOW_TYPE_OVERRIDE = XInternAtom(display, "_KDE_NET_WM_WINDOW_TYPE_OVERRIDE", False);
     NET_WM_WINDOW_TYPE_DIALOG     = XInternAtom(display, "_NET_WM_WINDOW_TYPE_DIALOG", False);
     NET_WM_WINDOW_TYPE_UTILITY    = XInternAtom(display, "_NET_WM_WINDOW_TYPE_UTILITY", False);
     NET_WM_WINDOW_TYPE_SPLASH     = XInternAtom(display, "_NET_WM_WINDOW_TYPE_SPLASH", False);

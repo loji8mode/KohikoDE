@@ -68,16 +68,24 @@ def run(profile):
             # ICCCM NormalState criterion used by upstream WebRTC.
             return property_value(window, 'WM_STATE', atoms('WM_STATE'))[:1] == [1]
 
-        def create(name, color):
+        window_type = atoms('_NET_WM_WINDOW_TYPE')
+        normal_type = atoms('_NET_WM_WINDOW_TYPE_NORMAL')
+        frameless_hint = atoms('_KDE_NET_WM_WINDOW_TYPE_OVERRIDE')
+
+        def set_types(window, types):
+            window.change_property(window_type, Xatom.ATOM, 32, types)
+            producer.sync()
+
+        def create(name, color, types=None, override_redirect=False):
             window = root.create_window(140, 130, 380, 240, 0, X.CopyFromParent, X.InputOutput,
-                                        background_pixel=color)
+                                        background_pixel=color, override_redirect=override_redirect)
             window.set_wm_name(name)
             window.set_wm_class('capture-probe', 'CaptureProbe')
-            window.change_property(producer.intern_atom('_NET_WM_WINDOW_TYPE'), Xatom.ATOM, 32,
-                                   [producer.intern_atom('_NET_WM_WINDOW_TYPE_NORMAL')])
+            set_types(window, [normal_type] if types is None else types)
             window.map()
             producer.sync()
-            wait(lambda: window.id in clients(), f'{name} managed')
+            if not override_redirect:
+                wait(lambda: window.id in clients(), f'{name} managed')
             return window
 
         def snapshot(drawable, x=30, y=30):
@@ -109,7 +117,7 @@ def run(profile):
         wm = sp.Popen([WM], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
         try:
             wait(lambda: ipc('mode'), 'WM ready')
-            source = create('Native capture source', OLD)
+            source = create('Native capture source', OLD, [frameless_hint, normal_type])
             read_source = observer.create_resource_object('window', source.id)
             read_source.composite_redirect_window(composite.RedirectAutomatic)
             observer.sync()
@@ -126,6 +134,28 @@ def run(profile):
             assert property_value(read_root, '_NET_NUMBER_OF_DESKTOPS', Xatom.CARDINAL) == [4]
             assert property_value(read_source, '_NET_WM_DESKTOP', Xatom.CARDINAL) == [0]
             assert candidate(read_source)
+
+            def get_types(window):
+                return property_value(observer.create_resource_object('window', window.id),
+                                      '_NET_WM_WINDOW_TYPE', Xatom.ATOM)
+
+            # The shipped Discord Electron build only checks the leading
+            # type. The normal-first pair still carries Qt's decoration hint.
+            normalized = [normal_type, frameless_hint]
+            assert get_types(source) == normalized, 'normalize the managed pair before publishing the client'
+            dialog_types = [atoms('_NET_WM_WINDOW_TYPE_DIALOG'), frameless_hint, normal_type]
+            set_types(source, dialog_types)
+            assert get_types(source) == dialog_types
+            set_types(source, [frameless_hint, normal_type])
+            wait(lambda: get_types(source) == normalized, 'normalize a client hint rewritten after mapping')
+            unmanaged = create('Override-redirect helper', OTHER, [frameless_hint, normal_type], True)
+            try:
+                assert unmanaged.id not in clients()
+                assert get_types(unmanaged) == [frameless_hint, normal_type]
+            finally:
+                unmanaged.destroy()
+                producer.sync()
+
             pixmap = naming(read_source)
             pixels(source, OLD)
             assert snapshot(pixmap) == OLD
@@ -137,11 +167,17 @@ def run(profile):
             assert snapshot(pixmap) == LIVE, 'capture must see changed pixels despite occlusion and focus loss'
             active = property_value(read_root, '_NET_ACTIVE_WINDOW', Xatom.WINDOW)
             assert active == [blocker.id]
+            assert get_types(blocker) == [normal_type]
+            special = [frameless_hint, atoms('_NET_WM_WINDOW_TYPE_UTILITY'), normal_type]
+            set_types(blocker, special)
+            assert get_types(blocker) == special
+            set_types(blocker, [normal_type])
 
             show_workspace(2)
             wait(lambda: read_source.get_attributes().map_state == X.IsUnmapped, 'source hidden on old workspace')
             assert source.id in clients(), 'workspace hide must retain managed identity'
             assert property_value(read_source, '_NET_WM_DESKTOP', Xatom.CARDINAL) == [0]
+            assert get_types(source) == normalized
             naming(read_source, expect_success=False)
             pixels(source, NEXT)
             assert snapshot(pixmap) == LIVE, 'old named pixmap is a retained snapshot, not live'
@@ -198,7 +234,7 @@ def run(profile):
             for surface in (resized, replacement, pixmap):
                 surface.free()
             observer.sync()
-            print(f'PASS {MODE}: real X11 occlusion and focus loss, workspace metadata, pixmap '
+            print(f'PASS {MODE}: managed type fallback, real X11 occlusion and focus loss, workspace metadata, pixmap '
                   'lifetime across unmap/remap/resize, and withdrawn/closed source filtering')
         finally:
             wm.terminate()

@@ -1849,6 +1849,7 @@ void WindowManager::Manage(WindowID id, bool skipXEmbedCheck, bool adopted)
     }
 
     ManagedWindow* window = m_repository.Add(id);
+    m_connection.SelectInputFor(id, EnterWindowMask | PropertyChangeMask | FocusChangeMask);
 
     window->SetTitle(m_connection.GetWindowTitle(id, m_atoms));
 
@@ -1858,7 +1859,7 @@ void WindowManager::Manage(WindowID id, bool skipXEmbedCheck, bool adopted)
     window->SetClassName(className);
     window->SetInstanceName(instanceName);
     window->SetRole(m_connection.GetWindowRole(id, m_atoms));
-    window->SetWindowType(m_connection.GetWindowTypeName(id, m_atoms));
+    window->SetWindowType(m_connection.ReadManagedWindowTypeName(id, m_atoms));
     window->SetPid(m_connection.GetWindowPid(id, m_atoms));
 
     // Provisional - a `windowrule=workspace:N` match or a transient's
@@ -1887,7 +1888,6 @@ void WindowManager::Manage(WindowID id, bool skipXEmbedCheck, bool adopted)
     m_connection.GetMinSize(id, minWidth, minHeight);
     window->SetMinSize(minWidth, minHeight);
 
-    m_connection.SelectInputFor(id, EnterWindowMask | PropertyChangeMask | FocusChangeMask);
     if (auto* wmHints = XGetWMHints(m_connection.GetDisplay(), id))
     {
         window->SetUrgent(wmHints->flags & XUrgencyHint);
@@ -4614,7 +4614,7 @@ void WindowManager::RefreshWindowIdentity(
     window.SetClassName(className);
     window.SetInstanceName(instanceName);
     window.SetRole(m_connection.GetWindowRole(window.Id(), m_atoms));
-    window.SetWindowType(m_connection.GetWindowTypeName(window.Id(), m_atoms));
+    window.SetWindowType(m_connection.ReadManagedWindowTypeName(window.Id(), m_atoms));
 }
 
 void WindowManager::LogWindowRuleMatches(

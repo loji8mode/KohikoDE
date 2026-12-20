@@ -799,7 +799,7 @@ std::string XConnection::GetWindowRole(::Window window, const XAtoms& atoms)
     return role;
 }
 
-std::string XConnection::GetWindowTypeName(::Window window, const XAtoms& atoms)
+std::string XConnection::ReadManagedWindowTypeName(::Window window, const XAtoms& atoms)
 {
     Atom actualType;
     int actualFormat = 0;
@@ -814,12 +814,43 @@ std::string XConnection::GetWindowTypeName(::Window window, const XAtoms& atoms)
             XA_ATOM, &actualType, &actualFormat, &itemCount, &bytesLeft, &data
         ) == Success && data)
     {
-        // Most specific first, per EWMH: only the first entry is the
-        // window's primary type.
-        if (itemCount > 0)
+        auto isFramelessNormal = [&](Atom type, int format, unsigned long count,
+                                     unsigned long remaining, const unsigned char* value) {
+            if (type != XA_ATOM || format != 32 || count != 2 || remaining != 0 || !value)
+                return false;
+            const auto* types = reinterpret_cast<const Atom*>(value);
+            return types[0] == atoms.KDE_NET_WM_WINDOW_TYPE_OVERRIDE &&
+                   types[1] == atoms.NET_WM_WINDOW_TYPE_NORMAL;
+        };
+
+        if (isFramelessNormal(actualType, actualFormat, itemCount, bytesLeft, data))
+        {
+            // The KDE extension is a decoration hint. First-type-only
+            // consumers miss these normal windows. Keep both atoms, and
+            // recheck under a short grab so a newer client hint wins.
+            unsigned char* current = nullptr;
+            XGrabServer(m_display);
+            if (XGetWindowProperty(m_display, window, atoms.NET_WM_WINDOW_TYPE, 0, 2, False,
+                                   XA_ATOM, &actualType, &actualFormat, &itemCount, &bytesLeft,
+                                   &current) == Success &&
+                isFramelessNormal(actualType, actualFormat, itemCount, bytesLeft, current))
+            {
+                auto* types = reinterpret_cast<Atom*>(current);
+                types[0] = atoms.NET_WM_WINDOW_TYPE_NORMAL;
+                types[1] = atoms.KDE_NET_WM_WINDOW_TYPE_OVERRIDE;
+                XChangeProperty(m_display, window, atoms.NET_WM_WINDOW_TYPE, XA_ATOM, 32,
+                                PropModeReplace, current, 2);
+            }
+            XUngrabServer(m_display);
+            XFlush(m_display);
+            XFree(data);
+            data = current;
+        }
+
+        // For other lists EWMH uses the client's primary type.
+        if (data && actualType == XA_ATOM && actualFormat == 32 && itemCount > 0)
         {
             Atom first = reinterpret_cast<Atom*>(data)[0];
-
             struct Known { Atom atom; const char* name; };
             const Known known[] =
             {
@@ -870,7 +901,8 @@ std::string XConnection::GetWindowTypeName(::Window window, const XAtoms& atoms)
             }
         }
 
-        XFree(data);
+        if (data)
+            XFree(data);
     }
 
     return name;
