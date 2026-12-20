@@ -79,6 +79,7 @@ public:
     // AppInstanceLock) exposes exactly the Fd()/Dispatch() shape this
     // is meant for - e.g. `window.WatchFd(bus.Fd(), [&]{ bus.Dispatch(); });`
     void WatchFd(int fd, FdCallback callback);
+    void UnwatchFd(int fd);
 
     using TimerCallback = std::function<void()>;
 

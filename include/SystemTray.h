@@ -40,6 +40,7 @@ public:
     );
 
     void Shutdown();
+    void AttachTo(::Window bar);
 
     // Called by Bar::Redraw() every time it redraws: repositions the
     // container flush against the right edge of a `barWidth` x
@@ -47,7 +48,8 @@ public:
     // changed (e.g. after a config reload).
     void Reposition(
         int barWidth,
-        int barHeight
+        int barHeight,
+        int maxWidth = 32767
     );
 
     // Current pixel width of the docked-icons area (0 with no icons

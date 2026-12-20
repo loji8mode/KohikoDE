@@ -86,13 +86,19 @@ UiWindow owns its top-level X resources and dispatches events, focus, timers and
 
 UiTheme derives control fills, foreground colors and selection contrast from the same configuration as Settings. UiDrawing rasterizes rounded paths with Cairo on the existing X11 backing targets. Xft and the X11 graphics contexts share the target and clipping bounds. The native vector cache stores premultiplied Lucide rasters by asset, physical size and palette color. Third-party icons still use the icon cache. NativeFont resolves the system sans-serif default and honors explicit native and legacy custom font patterns. UiWindow reloads changes from the profile directory while the corresponding native app is open.
 
-PopupMenu now owns an anchored override-redirect panel and participates in TrayIconClient's existing event loop. The panel clips and scrolls its snapshot within the X screen, grabs input while open, then releases both grabs before invoking a selected action. Device callbacks retain their existing worker queues. The bar and tray icon rendering paths keep their existing sizing and drawing. FolderPicker uses an OperationWorker to read one local directory at a time, and presents only the folders the user elected to browse.
+PopupMenu now owns an anchored override-redirect panel and participates in TrayIconClient's existing event loop. The panel clips and scrolls its snapshot within the X screen, grabs input while open, then releases both grabs before invoking a selected action. Device callbacks retain their existing worker queues. The tray host keeps third-party icons in their XEmbed windows. FolderPicker uses an OperationWorker to read one local directory at a time, and presents only the folders the user elected to browse.
 
 ### Desktop notifications
 
 NotificationServer watches the standard session D-Bus name and claims it without replacing its current owner. EventLoop selects on the notification connection and schedules the nearest active card expiry. NotificationCenter shares the X11 card implementation with the audio widget, groups cards by output geometry and bounds the visible stack. A card never requests input focus. Close and action events are routed from its own X11 window to the client that sent the notification.
 
 NotificationServer bounds and validates UTF-8, action arrays and raw images. App identifiers prefer the reported desktop ID and fall back to a normalized app name. Settings writes preferences to the existing profile and requests live reconfiguration through IPC. The XDG state roster holds only identifiers and display names.
+
+### Panel and system UI
+
+Each Bar keeps an X11 backing pixmap and uses the shared theme and Cairo renderers. The clock reservation is centered in local output coordinates. Workspace, clock, CPU, temperature and right status bands have independent invalidation. SystemTray reparents its existing XEmbed container when the primary bar changes.
+
+PanelMetrics samples Linux CPU counters and allow-listed CPU hwmon channels on a shared worker. The WM consumes the latest sample. The keyboard indicator responds to XKB events and cycles existing groups. The tray popups recompute rows from device snapshots and repaint damaged rows. Full Audio binds playback controls to PipeWire node IDs. The lock screen samples the composed wallpaper and caches contrast separately for the clock and date.
 
 ## Extension points and costs
 

@@ -78,6 +78,20 @@ bool WindowStillExists(Display* display, ::Window window)
     return XGetWindowAttributes(display, window, &attrs) != 0;
 }
 
+// The two connections have no ordering guarantee at the server. Only
+// the observer retries, so a request buffered on the owner still fails.
+template<typename CheckObserver>
+bool WaitForObserver(CheckObserver check)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+    do
+    {
+        if (check()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    } while (std::chrono::steady_clock::now() < deadline);
+    return false;
+}
+
 }
 
 int main()
@@ -323,9 +337,7 @@ int main()
         // production call - no XSync/XFlush of our own after it.
         center.Tick();
 
-        auto afterExpiry = childWindows(observerDisplay);
-
-        Check(withPopup.size() == afterExpiry.size() + 1,
+        Check(WaitForObserver([&] { return withPopup.size() == childWindows(observerDisplay).size() + 1; }),
               "the observer connection sees the root's child window count drop by exactly one after "
               "NotificationCenter::Tick() expires the popup - confirming Tick() itself (the real production "
               "entry point, not just NotificationPopup's destructor in isolation) actually removes the window "
@@ -406,10 +418,8 @@ int main()
             // did before.
         }
 
-        Check(!WindowStillExists(observerDisplay, windowId),
-              "the observer connection - which never touched `display` at all - sees the window is actually gone "
-              "from the X server immediately after the owning NotificationPopup was destroyed, with no delay and "
-              "no round-trip call of the primary connection's own needed to make that true");
+        Check(WaitForObserver([&] { return !WindowStillExists(observerDisplay, windowId); }),
+              "the independent observer sees the server destroy the window without a round trip on the owner");
 
         XCloseDisplay(observerDisplay);
     }

@@ -118,10 +118,16 @@ bool NetworkManagerClient::Connect(bool asyncSnapshots)
         if (!m_asyncSnapshots && m_changeHandler) m_changeHandler();
     });
 
-    m_bus.Subscribe("org.freedesktop.DBus.Properties", "PropertiesChanged", [this](const std::string&, const std::string&, const std::string&, const std::vector<DBusValue>&)
+    m_bus.Subscribe("org.freedesktop.DBus.Properties", "PropertiesChanged", [this](const std::string& path, const std::string&, const std::string&, const std::vector<DBusValue>&)
     {
+        if (!path.starts_with("/org/freedesktop/NetworkManager")) return;
         Refresh();
         if (!m_asyncSnapshots && m_changeHandler) m_changeHandler();
+    });
+    m_bus.Subscribe("org.freedesktop.DBus", "NameOwnerChanged",
+        [this](const std::string&, const std::string&, const std::string&, const std::vector<DBusValue>& args)
+    {
+        if (!args.empty() && args.front().AsString() == "org.freedesktop.NetworkManager") Refresh();
     });
 
     Refresh();
@@ -215,7 +221,11 @@ void NetworkSnapshot::RefreshDevices(DBusClient& bus)
 
         DBusValue stateValue;
         if (bus.GetProperty(kNmService, devicePath, kNmDeviceIface, "State", stateValue))
-            device.connected = stateValue.AsUInt() == 100; // NM_DEVICE_STATE_ACTIVATED
+        {
+            const auto state = stateValue.AsUInt();
+            device.connected = state == 100; // NM_DEVICE_STATE_ACTIVATED
+            device.connecting = state >= 40 && state < 100;
+        }
 
         DBusValue activeConnValue;
         std::string activeConnPath;

@@ -106,6 +106,7 @@ void WindowManager::Initialize()
     // creates its window - AttachSystemTray() just stores the pointer,
     // nothing dereferences it until the first real Redraw()).
     RebuildBars();
+    ConfigurePanel(m_config);
 
     // Advertise EWMH support - _NET_SUPPORTED/_NET_SUPPORTING_WM_CHECK
     // let tools that check for a compliant window manager (flameshot's
@@ -410,7 +411,10 @@ void WindowManager::HandleWallpaperFileChanged()
     // incorrectly treat an actual on-disk edit as nothing to do. See
     // ApplyToRoot()'s own comment.
     if (m_wallpaperManager.Poll())
+    {
         m_wallpaperManager.ApplyToRoot(m_connection, m_monitors, /*forceRerender=*/true);
+        if (m_lockScreen.IsLocked()) m_lockScreen.Reposition(m_monitors, m_wallpaperManager);
+    }
 }
 
 void WindowManager::Tick()
@@ -428,10 +432,7 @@ void WindowManager::Tick()
     CheckIdleTimeoutLock();
     CheckSleepInhibition();
 
-    // Also what clears a Bar::ShowNotification() once it expires - see
-    // Bar::Redraw()'s own expiry check.
-    for (auto& [monitor, bar] : m_bars)
-        bar->Redraw();
+    UpdatePanelStatus();
 }
 
 std::optional<std::chrono::steady_clock::time_point> WindowManager::NextXEmbedDeadline() const
@@ -746,7 +747,9 @@ void WindowManager::HandleDestroyNotify(const XDestroyWindowEvent& event)
     std::erase_if(m_pendingXEmbedWindows,
         [&event](const PendingXEmbedWindow& pending) { return pending.id == event.window; });
 
+    const bool trayIcon = m_tray.IsDocked(event.window);
     m_tray.HandleWindowDestroyed(event.window);
+    if (trayIcon) UpdatePanelStatus();
 }
 
 void WindowManager::HandleEnterNotify(const XCrossingEvent& event)
@@ -883,6 +886,17 @@ void WindowManager::HandlePropertyNotify(const XPropertyEvent& event)
     // but legal) would otherwise leave Kohiko holding the old value
     // forever - and the chooser would then write a rule for a window
     // that no longer exists in that form.
+    if (event.atom == XA_WM_HINTS)
+    {
+        if (auto* window = m_repository.Get(event.window))
+        {
+            auto* hints = XGetWMHints(m_connection.GetDisplay(), event.window);
+            window->SetUrgent(hints && (hints->flags & XUrgencyHint));
+            if (hints) XFree(hints);
+            UpdateAllBars();
+        }
+        return;
+    }
     if (event.atom == m_atoms.NET_WM_STATE || event.atom == XA_WM_TRANSIENT_FOR)
     {
         auto* window = m_repository.Get(event.window);
@@ -1021,6 +1035,7 @@ void WindowManager::HandleClientMessage(const XClientMessageEvent& event)
         // up to a second doing nothing before that sweep notices.
         std::erase_if(m_pendingXEmbedWindows,
             [dockedIcon](const PendingXEmbedWindow& pending) { return pending.id == dockedIcon; });
+        UpdatePanelStatus();
     }
 
     auto* window = m_repository.Get(event.window);
@@ -1630,6 +1645,14 @@ std::string WindowManager::HandleIpcCommand(const std::string& request)
         return "ok";
     }
 
+    if (verb == "reloadpanel")
+    {
+        Config next;
+        if (!next.Load(m_configPath)) return "error: cannot load panel preferences";
+        ConfigurePanel(next);
+        return "ok";
+    }
+
     if (verb == "reloadsearch")
     {
         Config next;
@@ -1816,6 +1839,11 @@ void WindowManager::Manage(WindowID id, bool skipXEmbedCheck, bool adopted)
     window->SetMinSize(minWidth, minHeight);
 
     m_connection.SelectInputFor(id, EnterWindowMask | PropertyChangeMask | FocusChangeMask);
+    if (auto* wmHints = XGetWMHints(m_connection.GetDisplay(), id))
+    {
+        window->SetUrgent(wmHints->flags & XUrgencyHint);
+        XFree(wmHints);
+    }
 
     // Plain (no Super) click-to-focus: sync-grabbed so we always get
     // first refusal, then replayed so the client still sees the click.
@@ -3173,6 +3201,8 @@ void WindowManager::ReloadConfig()
         return;
     }
     const bool modeOnly = m_config.OnlyModeChanged(next);
+    const bool keyboardChanged = next.GetString("keyboard.layouts") != m_config.GetString("keyboard.layouts") ||
+        next.GetString("keyboard.layout_toggle") != m_config.GetString("keyboard.layout_toggle");
     m_config = std::move(next);
     m_placement.Select(ReadMode(m_config));
     if (modeOnly)
@@ -3200,11 +3230,10 @@ void WindowManager::ReloadConfig()
             "launcher.file_manager",
             "default");
 
-    // Re-applying layouts is harmless (setxkbmap just sets the same
-    // thing again) so someone editing `keyboard.layouts` sees it take
-    // effect on reload like everything else - RunAutostart() is
-    // deliberately NOT called here, see its declaration in the header.
-    ApplyKeyboardLayouts();
+    if (keyboardChanged) ApplyKeyboardLayouts();
+    ConfigurePanel(m_config);
+    m_powerMenu.Configure(m_config);
+    RefreshMonitorWorkAreas();
 
     Arrange();
 }
@@ -4345,6 +4374,34 @@ void WindowManager::RebuildBars()
     for (const auto& monitor : m_monitors.All())
         current.push_back(monitor.get());
 
+    // Create (or just reconfigure the geometry of) one for every
+    // monitor that's here now.
+    for (Monitor* monitor : current)
+    {
+        auto it = m_bars.find(monitor);
+
+        if (it == m_bars.end())
+        {
+            auto bar = std::make_unique<Bar>(m_connection);
+            bar->Configure(m_panelConfig ? *m_panelConfig : m_config, monitor->Geometry());
+            bar->Show();
+
+            it = m_bars.emplace(monitor, std::move(bar)).first;
+        }
+        else
+        {
+            it->second->Configure(m_panelConfig ? *m_panelConfig : m_config, monitor->Geometry());
+        }
+    }
+
+    // Keep the same XEmbed container alive even when the primary output disappears.
+    for (auto& [monitor, bar] : m_bars) bar->AttachSystemTray(nullptr);
+    if (Bar* primaryBar = BarFor(m_monitors.Primary()))
+    {
+        m_tray.AttachTo(primaryBar->WindowId());
+        primaryBar->AttachSystemTray(&m_tray);
+    }
+
     // Tear down any bar whose monitor is gone.
     for (auto it = m_bars.begin(); it != m_bars.end(); )
     {
@@ -4358,32 +4415,6 @@ void WindowManager::RebuildBars()
             ++it;
         }
     }
-
-    // Create (or just reconfigure the geometry of) one for every
-    // monitor that's here now.
-    for (Monitor* monitor : current)
-    {
-        auto it = m_bars.find(monitor);
-
-        if (it == m_bars.end())
-        {
-            auto bar = std::make_unique<Bar>(m_connection);
-            bar->Configure(m_config, monitor->Geometry());
-            bar->Show();
-
-            it = m_bars.emplace(monitor, std::move(bar)).first;
-        }
-        else
-        {
-            it->second->Configure(m_config, monitor->Geometry());
-        }
-    }
-
-    // The system tray is a single, X11-wide selection (see
-    // SystemTray.h) - it can only ever live on one bar, so it always
-    // follows whichever monitor is Primary() right now.
-    if (Bar* primaryBar = BarFor(m_monitors.Primary()))
-        primaryBar->AttachSystemTray(&m_tray);
 }
 
 Bar* WindowManager::BarFor(Monitor& monitor) const
@@ -4402,38 +4433,63 @@ Bar* WindowManager::BarWindowMatching(::Window id) const
     return nullptr;
 }
 
-void WindowManager::UpdateAllBars()
+bool WindowManager::HandlePanelEvent(const XEvent& event)
 {
-    ManagedWindow* focusedWindow = m_repository.Focused();
-    Monitor* focusedMonitor = m_monitors.Focused();
-
-    bool scratchpadActive = m_scratchpad.HasWindow() && m_scratchpad.IsVisible();
-    bool notepadActive = m_notepad.HasContent();
-
-    for (const auto& monitor : m_monitors.All())
+    if (m_panelKeyboard.Handle(event))
     {
-        Bar* bar = BarFor(*monitor);
+        UpdatePanelStatus();
+        return true;
+    }
+    if (event.type == MotionNotify || event.type == LeaveNotify)
+        if (auto* bar = BarWindowMatching(event.xany.window))
+        {
+            bar->Hover(event.type == MotionNotify && !m_lockScreen.IsLocked() ?
+                       Point{event.xmotion.x, event.xmotion.y} : Point{-1, -1});
+            return true;
+        }
+    return false;
+}
 
-        if (!bar)
-            continue;
+void WindowManager::ConfigurePanel(const Config& config)
+{
+    m_panelConfig = config;
+    m_panelMetrics.Configure(config.GetBool("bar.show_cpu", true), config.GetBool("bar.show_cpu_temperature", true));
+    m_panelKeyboard.Configure(m_connection.GetDisplay(), config.GetBool("bar.show_keyboard_layout", true));
+    for (auto& [monitor, bar] : m_bars) bar->Configure(config, monitor->Geometry());
+    UpdateAllBars();
+}
 
-        Workspace* workspace = monitor->ActiveWorkspace();
-
-        bar->SetWorkspaces(m_workspaces.Count(), workspace ? workspace->Id() : 0);
-
-        // Only the focused monitor has a genuine "currently focused
-        // window" of its own right now - real X input focus is
-        // singular. Showing the same title on every monitor's bar
-        // (what a single global bar always effectively did) would
-        // misrepresent every *other* monitor as if it were also
-        // focused; showing nothing there instead is honest about it.
-        bar->SetTitle(monitor.get() == focusedMonitor && focusedWindow ? focusedWindow->Title() : "");
-
-        bar->SetScratchpadActive(scratchpadActive);
-        bar->SetNotepadActive(notepadActive);
-
+void WindowManager::UpdatePanelStatus()
+{
+    const auto sample = m_panelMetrics.Values();
+    const auto key = m_panelKeyboard.Label(), description = m_panelKeyboard.Description();
+    for (auto& [monitor, bar] : m_bars)
+    {
+        bar->SetPanelState(sample, key, description);
         bar->Redraw();
     }
+}
+
+void WindowManager::UpdateAllBars()
+{
+    std::uint64_t occupied = 0, urgent = 0;
+    for (auto* window : m_repository.All())
+    {
+        int index = window->Workspace() - 1;
+        if (index < 0 || index >= 64 || window->IsScratchpad()) continue;
+        const auto bit = std::uint64_t(1) << index;
+        occupied |= bit;
+        if (window->Urgent() && !window->Focused()) urgent |= bit;
+    }
+    for (auto& [monitor, bar] : m_bars)
+    {
+        auto* workspace = monitor->ActiveWorkspace();
+        bar->SetWorkspaces(m_workspaces.Count(), workspace ? workspace->Id() : 0);
+        bar->SetWorkspaceState(occupied, urgent);
+        bar->SetScratchpadActive(m_scratchpad.HasWindow() && m_scratchpad.IsVisible());
+        bar->SetNotepadActive(m_notepad.HasContent());
+    }
+    UpdatePanelStatus();
 }
 
 WindowRuleEffect WindowManager::ResolveWindowRules(

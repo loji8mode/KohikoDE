@@ -280,17 +280,10 @@ int main()
     // stay out of the real XEmbed dance - see its own comment), which
     // this section needs to actually reparent into something.
     //
-    // Deliberately NOT UiTheme::Default().background (0x121318, see
-    // UiTheme.h): this is standing in for a real Bar whose
-    // bar.background is actually configured to something else, which
-    // is the ordinary case (0x1e1e2e is this project's own
-    // config/default.conf value) - exactly the case the old
-    // implementation got wrong.
-    constexpr unsigned long kFakeBarBackground = 0x1e1e2e;
-    constexpr unsigned long kFakeBarBackgroundAfterReload = 0x2a1a3a;
-
     TrayIconClient tray2;
     Check(tray2.Create(22), "a second TrayIconClient/X connection can be created for the docking section");
+    const auto kFakeBarBackground = tray2.Theme().background ^ 0x353024u;
+    const auto kFakeBarBackgroundAfterReload = kFakeBarBackground ^ 0x1a2531u;
 
     Display* display2 = tray2.GetDisplay();
     int screen2 = tray2.GetScreen();
@@ -339,14 +332,9 @@ int main()
     unsigned long dockedBackground = SamplePixel(display2, tray2.GetWindow(), 11, 11);
 
     Check(dockedBackground == kFakeBarBackground,
-          "a tray icon docked into a host whose real background is 0x1e1e2e shows that real colour, "
-          "not some other constant of its own");
-
+          "the docked icon inherits the actual tray host background");
     Check(dockedBackground != tray2.Theme().background,
-          "that real colour is not UiTheme::Default().background (0x121318) - this is exactly the "
-          "assertion the pre-fix implementation could never pass once a real host's background "
-          "differed from this struct's built-in constant, which is the ordinary case (see this "
-          "file's own header comment)");
+          "the tray foreground palette leaves the independently configured host background visible");
 
     std::printf("\n-- Confirming this tracks the host live, not just at dock time --\n");
 

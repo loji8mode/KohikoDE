@@ -178,6 +178,17 @@ const std::vector<ConfigOption>& ConfigSchema::All()
         {"Appearance", "Typography", "ui.font", ConfigValueType::String, "auto",
          "Automatic system sans-serif or an explicit fontconfig pattern for native interfaces.", {}},
 
+        {"Bar", "Status indicators", "bar.show_cpu", ConfigValueType::Boolean, "true",
+            "Show total CPU utilization beside the clock.", {}},
+        {"Bar", "Status indicators", "bar.show_cpu_temperature", ConfigValueType::Boolean, "true",
+            "Show CPU temperature when a supported sensor is available.", {}},
+        {"Bar", "Status indicators", "bar.show_keyboard_layout", ConfigValueType::Boolean, "true",
+            "Display the active XKB group and click to cycle through layouts.", {}},
+        {"Bar", "Clock", "bar.clock_format", ConfigValueType::String, "%H:%M:%S",
+            "Clock format using strftime directives.", {}},
+        {"Bar", "Clock", "bar.date_format", ConfigValueType::String, "%A, %d %B %Y",
+            "Date format shown when hovering over the clock.", {}},
+
         {"Notifications", "", "notifications.enabled", ConfigValueType::Boolean, "true",
             "Show desktop notifications and Kohiko alerts.", {}},
         {"Notifications", "", "notifications.timeout_ms", ConfigValueType::Int, "0",

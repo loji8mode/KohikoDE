@@ -134,11 +134,34 @@ bool AudioWindow::Initialize()
 
     m_window.WatchFd(m_instanceLock.Fd(), [this] { m_instanceLock.Dispatch(); });
 
-    if (m_pipewire.Available())
-    {
-        m_window.WatchFd(m_pipewire.Fd(), [this] { m_pipewire.Iterate(); });
-    }
+    if (m_pipewire.Available()) WatchPipeWire();
+    else RetryPipeWire();
     return true;
+}
+
+void AudioWindow::WatchPipeWire()
+{
+    const auto fd = m_pipewire.Fd();
+    m_window.WatchFd(fd, [this, fd] {
+        m_pipewire.Iterate();
+        if (!m_pipewire.Available())
+        {
+            m_window.UnwatchFd(fd);
+            RetryPipeWire();
+        }
+    });
+}
+
+void AudioWindow::RetryPipeWire()
+{
+    if (m_reconnect) return;
+    m_reconnect = m_window.SetInterval(2000, [this] {
+        if (!m_pipewire.Connect(true)) return;
+        m_window.CancelInterval(*m_reconnect);
+        m_reconnect.reset();
+        WatchPipeWire();
+        ScheduleUpdate();
+    });
 }
 
 // Coalesce PipeWire bursts. Volume and mute updates keep the controls and
@@ -159,7 +182,7 @@ void AudioWindow::ScheduleUpdate()
                                    {
                                        return a.id == b.id && a.name == b.name && a.description == b.description &&
                                               a.isDefault == b.isDefault && a.isSource == b.isSource &&
-                                              a.playback == b.playback &&
+                                              a.playback == b.playback && a.appIcon == b.appIcon &&
                                               a.perChannelVolumes.size() == b.perChannelVolumes.size();
                                    });
             if (!same)
@@ -255,7 +278,10 @@ std::unique_ptr<Widget> AudioWindow::BuildDeviceRow(const AudioNode& node, const
 
     std::uint32_t nodeId = node.id;
     if (node.playback)
-        row->iconName = "audio-x-generic";
+    {
+        row->applicationIcon = !node.appIcon.empty();
+        row->iconName = row->applicationIcon ? node.appIcon : "audio-x-generic";
+    }
     else
         row->onClick = [this, nodeId] { m_pipewire.SetDefaultNode(nodeId); };
     row->selected = node.isDefault;

@@ -45,10 +45,16 @@ bool BluezClient::Connect(bool asyncSnapshots)
         if (!m_asyncSnapshots && m_changeHandler) m_changeHandler();
     });
 
-    m_bus.Subscribe("org.freedesktop.DBus.Properties", "PropertiesChanged", [this](const std::string&, const std::string&, const std::string&, const std::vector<DBusValue>&)
+    m_bus.Subscribe("org.freedesktop.DBus.Properties", "PropertiesChanged", [this](const std::string& path, const std::string&, const std::string&, const std::vector<DBusValue>&)
     {
+        if (!path.starts_with("/org/bluez")) return;
         Refresh();
         if (!m_asyncSnapshots && m_changeHandler) m_changeHandler();
+    });
+    m_bus.Subscribe("org.freedesktop.DBus", "NameOwnerChanged",
+        [this](const std::string&, const std::string&, const std::string&, const std::vector<DBusValue>& args)
+    {
+        if (!args.empty() && args.front().AsString() == "org.bluez") Refresh();
     });
 
     Refresh();

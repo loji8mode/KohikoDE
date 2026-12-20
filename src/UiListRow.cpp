@@ -62,7 +62,7 @@ void ListRow::Draw(UiWindow& window)
     {
         Rect iconRect{ bounds.x + m_iconOffsetX, bounds.y + m_iconOffsetY, m_iconSize, m_iconSize };
         window.FillRoundedRect(iconRect, UiTheme::Mix(theme.surface, theme.accent, 16), 7);
-        window.DrawIcon(iconRect.Shrunk(4), iconName);
+        window.DrawIcon(iconRect.Shrunk(4), iconName, applicationIcon);
     }
 
     Rect textRect{ bounds.x + m_textOffsetX, bounds.y + m_textOffsetY, m_textWidth, m_textHeight };

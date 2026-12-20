@@ -377,6 +377,14 @@ bool DBusClient::Connect(Bus bus)
     // safe to call repeatedly, and a no-op once it has succeeded.
     dbus_threads_init_default();
 
+    if (m_available) return true;
+    if (m_connection)
+    {
+        dbus_connection_close(m_connection);
+        dbus_connection_unref(m_connection);
+        m_subscriptions.clear();
+    }
+
     DBusError error;
     dbus_error_init(&error);
 
@@ -432,6 +440,7 @@ void DBusClient::Dispatch()
         if (status != DBUS_DISPATCH_DATA_REMAINS)
             break;
     }
+    m_available = dbus_connection_get_is_connected(m_connection);
 }
 
 bool DBusClient::Call(

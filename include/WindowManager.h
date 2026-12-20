@@ -3,6 +3,7 @@
 #include "Animator.h"
 #include "AppDirWatcher.h"
 #include "Bar.h"
+#include "PanelKeyboard.h"
 #include "CursorManager.h"
 #include "EventDispatcher.h"
 #include "IPCServer.h"
@@ -214,6 +215,7 @@ public:
     // that priority chain.
     bool HandleNotificationClick(const XButtonEvent& event) { return m_notifications.HandleClick(event); }
     NotificationServer& Notifications() { return m_notificationServer; }
+    bool HandlePanelEvent(const XEvent&);
     bool HandleBarOrPowerMenuButtonPress(const XButtonEvent& event);
 
     void ClosePowerMenu();
@@ -632,6 +634,8 @@ private:
     // SystemTray.h - so it can only ever live on *one* bar) to
     // whichever bar now corresponds to Primary().
     void RebuildBars();
+    void ConfigurePanel(const Config&);
+    void UpdatePanelStatus();
 
     // (Re)builds m_notifications' font/theme from m_config - same
     // "bar.background/bar.foreground/general.border_color_active,
@@ -981,6 +985,9 @@ private:
     // rather than flickering through a destroy/recreate. Built/torn
     // down by RebuildBars().
     std::map<Monitor*, std::unique_ptr<Bar>> m_bars;
+    std::optional<Config> m_panelConfig;
+    PanelMetrics m_panelMetrics;
+    PanelKeyboard m_panelKeyboard;
     SystemTray m_tray;
     Launcher m_launcher;
     Notepad m_notepad;

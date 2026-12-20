@@ -71,6 +71,7 @@ public:
 
     using FdCallback = std::function<void()>;
     void WatchFd(int fd, FdCallback callback);
+    void UnwatchFd(int fd);
 
     using TimerCallback = std::function<void()>;
 
@@ -104,6 +105,7 @@ public:
     using EventHandler = std::function<void(XEvent&)>;
     void SetEventHandler(EventHandler handler);
 
+    void LoadTheme();
     void RequestRedraw() { m_dirty = true; }
 
     // Clears this widget's own window to its real, live background
@@ -159,6 +161,7 @@ private:
     bool m_docked = false;
 
     Font m_font;
+    int m_themeWatch = -1;
     UiTheme m_theme;
     std::unique_ptr<PopupMenu> m_popup;
 

@@ -109,8 +109,8 @@ check "$("$PROBE" focus)" "$(printf '0x%x' "$("$KOHIKOCTL" launcher | sed -n 's/
 
 echo "== 6. Other bar interactions still work =="
 BEFORE=$("$PROBE" tree | grep -c ' state=mapped or=1 ')
-# [Power] sits just left of the clock at the right end of the 1920 px bar.
-"$INPUT" click 1790 13; sleep 0.3
+# The power icon anchors the right edge of the 1920 px bar.
+"$INPUT" click 1906 13; sleep 0.3
 AFTER=$("$PROBE" tree | grep -c ' state=mapped or=1 ')
 check "$(active_ws)" "4" "a click on the power button does not switch workspace"
 check_true "...it opens the power menu (an extra override-redirect window is mapped)" [ "$AFTER" -gt "$BEFORE" ]

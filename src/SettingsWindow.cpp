@@ -303,6 +303,9 @@ std::string SettingsWindow::HumanizeKey(
     if (key == "general.font") return "Desktop font";
     if (key == "ui.font") return "Interface font";
     if (key == "launcher.file_search") return "Search files and folders";
+    if (key == "bar.show_cpu") return "CPU utilization";
+    if (key == "bar.show_cpu_temperature") return "CPU temperature";
+    if (key == "bar.show_keyboard_layout") return "Keyboard layout indicator";
     if (key == "notifications.enabled") return "Desktop notifications";
     if (key == "notifications.timeout_ms") return "Timeout override (ms)";
     // "lockscreen.show_clock" -> "Show clock" - drop the namespace
@@ -1521,16 +1524,17 @@ void SettingsWindow::ToggleBoolField(Field& field)
 {
     field.currentValue = (field.currentValue == "true") ? "false" : "true";
     const bool search = field.option->key == "launcher.file_search";
-    if (!search && field.option->key != "notifications.enabled") return;
+    const bool panel = field.option->key.starts_with("bar.show_");
+    if (!search && !panel && field.option->key != "notifications.enabled") return;
     if (!Save(&field))
     {
         field.currentValue = field.loadedValue;
         return;
     }
     if (search && FileSearchEnabled()) m_locations = SearchPaths::Volumes();
-    if (!search) m_notificationPrefs.enabled = field.currentValue == "true";
-    ShowStatus(ReloadRunningKohiko(search ? "reloadsearch" : "reloadnotifications")
-        ? (search ? "Search preference saved." : "Notification preference saved.")
+    if (!search && !panel) m_notificationPrefs.enabled = field.currentValue == "true";
+    ShowStatus(ReloadRunningKohiko(search ? "reloadsearch" : panel ? "reloadpanel" : "reloadnotifications")
+        ? (search ? "Search preference saved." : panel ? "Panel preference saved." : "Notification preference saved.")
         : "Saved. Could not reach Kohiko to apply this change.");
 }
 
@@ -2900,7 +2904,7 @@ void SettingsWindow::LayoutAndDrawField(
 
     bool isFocused = (m_focusedField == &field);
 
-    if (field.option->key == "launcher.file_search" || field.option->key == "notifications.enabled")
+    if (field.option->key == "launcher.file_search" || field.option->key == "notifications.enabled" || field.option->key.starts_with("bar.show_"))
     {
         bool on = field.currentValue == "true";
         field.widgetRect = {labelX, y, x + width - labelX, rowH};

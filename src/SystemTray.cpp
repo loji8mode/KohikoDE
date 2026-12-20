@@ -145,9 +145,20 @@ void SystemTray::Shutdown()
     m_icons.clear();
 }
 
+void SystemTray::AttachTo(::Window bar)
+{
+    if (!m_connection || !m_container || m_barWindow == bar) return;
+    m_barWindow = bar;
+    auto* display = m_connection->GetDisplay();
+    XReparentWindow(display, m_container, bar, 0, 0);
+    XMapWindow(display, m_container);
+    m_lastContainerX = -1;
+}
+
 void SystemTray::Reposition(
     int barWidth,
-    int barHeight)
+    int barHeight,
+    int maxWidth)
 {
     if (!m_ownsSelection || !m_connection || m_container == 0)
         return;
@@ -159,8 +170,8 @@ void SystemTray::Reposition(
         ReflowIcons();
     }
 
-    int width = Width();
-    int x = std::max(0, barWidth - width - m_margin);
+    int width = std::min(Width(), std::max(0, maxWidth));
+    int x = std::max(0, barWidth - std::max(1, width) - m_margin);
     int y = std::max(0, (barHeight - m_iconSize) / 2);
     int clampedWidth = std::max(width, 1);
 

@@ -33,6 +33,7 @@ struct AudioNode
     bool isSource = false;    // false = an output (Audio/Sink), true = an input (Audio/Source)
     bool isDefault = false;
     bool playback = false;
+    std::string appIcon;
     bool muted = false;
 
     // Linear 0.0-1.0, averaged across channels (see

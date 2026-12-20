@@ -70,7 +70,7 @@ void PopupMenu::AddItem(const std::string& label, std::function<void()> action, 
 }
 
 void PopupMenu::AddRow(std::string label, std::string icon, std::string detail, std::string actionLabel,
-                      std::function<void()> action, std::optional<bool> toggle)
+                      std::function<void()> action, std::optional<bool> toggle, bool stayOpen)
 {
     Item item;
     item.label = std::move(label);
@@ -79,6 +79,7 @@ void PopupMenu::AddRow(std::string label, std::string icon, std::string detail, 
     item.actionLabel = std::move(actionLabel);
     item.action = std::move(action);
     item.toggle = toggle;
+    item.stayOpen = stayOpen || toggle.has_value();
     m_items.push_back(std::move(item));
 }
 
@@ -106,6 +107,87 @@ int PopupMenu::Height(const Item& item) const
     return std::max(item.detail.empty() ? 34 : 46, m_font.Height() * (item.detail.empty() ? 1 : 2) + 8);
 }
 
+void PopupMenu::SetBuilder(std::function<void(PopupMenu&)> builder)
+{
+    m_builder = std::move(builder);
+    m_items.clear();
+    if (m_builder) m_builder(*this);
+}
+
+Rect PopupMenu::Bounds(int contentHeight) const
+{
+    const auto& output = m_output;
+    const int width = std::min(332, output.width - 12);
+    const int height = std::min(kTop + contentHeight + kInset, std::min(530, output.height - 12));
+    const int below = m_anchor.Bottom() + 6;
+    const int above = m_anchor.y - height - 6;
+    const int x = std::clamp(m_anchor.Right() - width, output.x + 6, output.Right() - width - 6);
+    const int y = std::clamp(below + height <= output.Bottom() - 6 || above < output.y + 6 ? below : above,
+                             output.y + 6, output.Bottom() - height - 6);
+    return {x, y, width, height};
+}
+
+void PopupMenu::ResizeFrame()
+{
+    if (m_draw) XftDrawDestroy(m_draw);
+    if (m_frame) XFreePixmap(m_display, m_frame);
+    m_frame = XCreatePixmap(m_display, m_window, m_bounds.width, m_bounds.height, DefaultDepth(m_display, m_screen));
+    m_draw = XftDrawCreate(m_display, m_frame, DefaultVisual(m_display, m_screen), DefaultColormap(m_display, m_screen));
+}
+
+void PopupMenu::Refresh()
+{
+    if (!IsOpen() || !m_builder) return;
+    auto old = std::move(m_items);
+    m_items.clear();
+    m_builder(*this);
+    bool structure = old.size() != m_items.size();
+    auto equal = [](const Item& a, const Item& b) {
+        return a.label == b.label && a.icon == b.icon && a.detail == b.detail &&
+            a.actionLabel == b.actionLabel && a.toggle == b.toggle && a.heading == b.heading &&
+            a.separator == b.separator && a.fraction == b.fraction && a.maxPercent == b.maxPercent &&
+            bool(a.action) == bool(b.action) && bool(a.change) == bool(b.change);
+    };
+    int height = 0, first = m_bounds.height, last = 0;
+    for (std::size_t i = 0; i < m_items.size(); ++i)
+    {
+        const int row = Height(m_items[i]);
+        if (i >= old.size() || Height(old[i]) != row) structure = true;
+        if (structure || !equal(old[i], m_items[i]))
+        {
+            const int y = kTop + height - m_offset;
+            first = std::min(first, y);
+            last = y + row;
+        }
+        height += row;
+    }
+    auto targetChanged = [&](int idx) {
+        return idx >= 0 && (idx >= int(old.size()) || idx >= int(m_items.size()) ||
+            old[idx].label != m_items[idx].label || bool(old[idx].change) != bool(m_items[idx].change));
+    };
+    if (targetChanged(m_pressed)) m_pressed = -1;
+    if (targetChanged(m_hovered)) m_hovered = -1;
+    m_contentHeight = height;
+    if (structure)
+    {
+        const auto bounds = Bounds(height);
+        if (m_bounds != bounds)
+        {
+            m_bounds = bounds;
+            XMoveResizeWindow(m_display, m_window, bounds.x, bounds.y, bounds.width, bounds.height);
+            UiShapeWindow(m_display, m_window, bounds.width, bounds.height, 10);
+            ResizeFrame();
+        }
+        m_offset = std::clamp(m_offset, 0, std::max(0, kTop + height + kInset - m_bounds.height));
+        Draw();
+    }
+    else if (first < last && last > kTop && first < m_bounds.height)
+    {
+        first = std::max(first, kTop);
+        Draw({0, first, m_bounds.width, std::min(last, m_bounds.height) - first});
+    }
+}
+
 bool PopupMenu::Show(Display* d, int screen, ::Window anchor, const Config& config)
 {
     if (m_items.empty() || IsOpen()) return false;
@@ -122,16 +204,10 @@ bool PopupMenu::Show(Display* d, int screen, ::Window anchor, const Config& conf
     m_font.Load(d, screen, NativeFont(config, 13));
     m_title.Load(d, screen, NativeFont(config, 15, "semibold"));
     for (const auto& item : m_items) m_contentHeight += Height(item);
-    const auto output = PopupScreen(d, screen, m_anchor);
-    if (output.width < 160 || output.height < 100) return false;
-    const int width = std::min(332, output.width - 12);
-    const int height = std::min(kTop + m_contentHeight + kInset, std::min(530, output.height - 12));
-    const int below = m_anchor.Bottom() + 6;
-    const int above = m_anchor.y - height - 6;
-    const int x = std::clamp(m_anchor.Right() - width, output.x + 6, output.Right() - width - 6);
-    const int y = std::clamp(below + height <= output.Bottom() - 6 || above < output.y + 6 ? below : above,
-                             output.y + 6, output.Bottom() - height - 6);
-    m_bounds = {x, y, width, height};
+    m_output = PopupScreen(d, screen, m_anchor);
+    if (m_output.width < 160 || m_output.height < 100) return false;
+    m_bounds = Bounds(m_contentHeight);
+    const auto [x, y, width, height] = m_bounds;
 
     XSetWindowAttributes attrs{};
     attrs.override_redirect = True;
@@ -156,8 +232,7 @@ bool PopupMenu::Show(Display* d, int screen, ::Window anchor, const Config& conf
     m_keyboardGrab = XGrabKeyboard(d, m_window, False, GrabModeAsync, GrabModeAsync, CurrentTime) == GrabSuccess;
     m_gc = XCreateGC(d, m_window, 0, nullptr);
     XSetGraphicsExposures(d, m_gc, False);
-    m_frame = XCreatePixmap(d, m_window, width, height, DefaultDepth(d, screen));
-    m_draw = XftDrawCreate(d, m_frame, DefaultVisual(d, screen), DefaultColormap(d, screen));
+    ResizeFrame();
     Draw();
     return true;
 }
@@ -176,13 +251,15 @@ void PopupMenu::Close()
         XFlush(m_display);
     }
     m_draw = nullptr;
+    m_frame = None;
     m_font.Unload();
     m_title.Unload();
 }
 
-void PopupMenu::Draw()
+void PopupMenu::Draw(Rect damage)
 {
     const int width = m_bounds.width, height = m_bounds.height;
+    if (!damage.height) damage = {0, 0, width, height};
     UiPaintFrame frame(m_display, m_frame, DefaultVisual(m_display, m_screen), width, height);
     auto fill = [&](Rect r, unsigned color, int radius = 0) { UiRound(m_display, m_frame, m_gc, r, color, radius); };
     auto symbol = [&](Rect r, std::string_view name, unsigned color)
@@ -199,10 +276,17 @@ void PopupMenu::Draw()
         font.DrawString(m_draw, x, y, label, fg.Get());
         XftDrawSetClip(m_draw, nullptr);
     };
+    XRectangle damaged{0, short(damage.y), static_cast<unsigned short>(width),
+                       static_cast<unsigned short>(damage.height)};
+    XSetClipRectangles(m_display, m_gc, 0, 0, &damaged, 1, Unsorted);
+    UiPaintFrame::Clip(m_frame, &damage);
     fill({0,0,width,height}, m_theme.background);
     fill({0,0,width,height}, m_theme.border, 10);
     fill({1,1,width-2,height-2}, m_theme.background, 8);
-    XRectangle clip{1, kTop, static_cast<unsigned short>(width - 2), static_cast<unsigned short>(height - kTop - 1)};
+    const int topClip = std::max(kTop, damage.y);
+    const int bottomClip = std::min(height - 1, damage.Bottom());
+    XRectangle clip{1, short(topClip), static_cast<unsigned short>(width - 2),
+                    static_cast<unsigned short>(std::max(0, bottomClip - topClip))};
     Rect viewport{clip.x, clip.y, clip.width, clip.height};
     UiPaintFrame::Clip(m_frame, &viewport);
     XSetClipRectangles(m_display, m_gc, 0, 0, &clip, 1, Unsorted);
@@ -213,7 +297,7 @@ void PopupMenu::Draw()
         const int rowHeight = Height(item);
         int top = y;
         y += rowHeight;
-        if (y <= kTop || top >= height) continue;
+        if (y <= topClip || top >= bottomClip) continue;
         if (item.separator)
         {
             fill({12, top + 4, width - 24, 1}, m_theme.border);
@@ -273,11 +357,13 @@ void PopupMenu::Draw()
     }
     UiPaintFrame::Clip(m_frame, nullptr);
     XSetClipMask(m_display, m_gc, None);
-    // The fixed heading also masks the edge of the scrolling rows.
-    fill({1, 1, width - 2, kTop - 1}, m_theme.surface, 7);
-    symbol({14, 12, 19, 19}, m_icon, m_theme.accent);
-    text(m_title, 44, 27, width - 14, m_heading, m_theme.foreground);
-    XCopyArea(m_display, m_frame, m_window, m_gc, 0, 0, width, height, 0, 0);
+    if (damage.y < kTop)
+    {
+        fill({1, 1, width - 2, kTop - 1}, m_theme.surface, 7);
+        symbol({14, 12, 19, 19}, m_icon, m_theme.accent);
+        text(m_title, 44, 27, width - 14, m_heading, m_theme.foreground);
+    }
+    XCopyArea(m_display, m_frame, m_window, m_gc, damage.x, damage.y, damage.width, damage.height, damage.x, damage.y);
     XFlush(m_display);
 }
 
@@ -317,7 +403,7 @@ void PopupMenu::Select(int dir)
 
 void PopupMenu::Activate(int index, int x)
 {
-    if (index < 0) return;
+    if (index < 0 || index >= int(m_items.size())) return;
     auto& item = m_items[index];
     if (item.change)
     {
@@ -338,8 +424,10 @@ void PopupMenu::Activate(int index, int x)
     else if (item.action)
     {
         auto action = item.action;
-        Close();
+        const bool live = item.stayOpen;
+        if (!live) Close();
         action();
+        if (live) Refresh();
     }
 }
 

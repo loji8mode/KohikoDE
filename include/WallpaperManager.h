@@ -194,7 +194,7 @@ private:
         ImageScaleMode mode = ImageScaleMode::Fill;
     };
 
-    std::string m_defaultPath;
+    std::string m_defaultPath, m_lockPath;
     ImageScaleMode m_defaultMode = ImageScaleMode::Fill;
     unsigned long m_backgroundColor = 0x000000;
 

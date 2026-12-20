@@ -1,6 +1,8 @@
 #include "PowerMenu.h"
 
 #include "Config.h"
+#include "UiDrawing.h"
+#include <X11/Xatom.h>
 #include "Process.h"
 #include "XConnection.h"
 
@@ -28,6 +30,7 @@ PowerMenu::~PowerMenu()
     if (m_xftDraw)
         XftDrawDestroy(m_xftDraw);
 
+    if (m_frame) XFreePixmap(display, m_frame);
     m_font.Unload();
 
     if (m_gc)
@@ -40,45 +43,32 @@ PowerMenu::~PowerMenu()
 void PowerMenu::Configure(
     const Config& config)
 {
-    m_rows.clear();
-    m_rows.push_back({"Shutdown", config.GetString("power.shutdown_command", "systemctl poweroff")});
-    m_rows.push_back({"Restart",  config.GetString("power.restart_command",  "systemctl reboot")});
-    m_rows.push_back({"Suspend",  config.GetString("power.suspend_command",  "systemctl suspend")});
-
-    // Same palette as Bar/Launcher/Notepad, so this reads as one
-    // consistent visual family rather than a separately-themed popup.
-    m_backgroundPixel = std::strtoul(config.GetString("bar.background", "0x1e1e2e").c_str(), nullptr, 0);
-    m_foregroundPixel = std::strtoul(config.GetString("bar.foreground", "0xcdd6f4").c_str(), nullptr, 0);
-    m_borderPixel     = std::strtoul(config.GetString("general.border_color_active", "0x89b4fa").c_str(), nullptr, 0);
-
-    if (m_window != 0)
+    m_rows = {
+        {"Shutdown", config.GetString("power.shutdown_command", "systemctl poweroff"), "power"},
+        {"Restart", config.GetString("power.restart_command", "systemctl reboot"), "rotate-ccw"},
+        {"Suspend", config.GetString("power.suspend_command", "systemctl suspend"), "moon"},
+    };
+    m_theme = UiTheme::From(config);
+    auto* display = m_connection.GetDisplay();
+    const int screen = m_connection.Screen();
+    m_font.Load(display, screen, NativeFont(config));
+    if (m_window)
     {
-        Display* display = m_connection.GetDisplay();
-        XSetWindowBackground(display, m_window, m_backgroundPixel);
-        XSetWindowBorder(display, m_window, m_borderPixel);
+        Redraw();
         return;
     }
 
-    Display* display = m_connection.GetDisplay();
-    int screen = m_connection.Screen();
-
-    m_font.Load(
-        display,
-        screen,
-        config.GetString("general.font", "monospace:pixelsize=14"));
-
-    m_rowHeight = m_font.Height() + 14;
+    m_rowHeight = std::max(34, m_font.Height() + 14);
 
     // Real geometry gets set on every Open() (it depends on the click
     // position) - this initial size just needs to be non-zero for
     // XCreateWindow.
-    m_geometry.width = 140;
+    m_geometry.width = 176;
     m_geometry.height = m_rowHeight * static_cast<int>(m_rows.size());
 
     XSetWindowAttributes attrs{};
     attrs.override_redirect = True; // this is *our* window - never redirect it back to ourselves as a MapRequest
-    attrs.background_pixel = m_backgroundPixel;
-    attrs.border_pixel = m_borderPixel;
+    attrs.background_pixel = m_theme.surface;
     attrs.event_mask = ExposureMask | ButtonPressMask | KeyPressMask;
 
     m_window = XCreateWindow(
@@ -87,21 +77,22 @@ void PowerMenu::Configure(
         -1, -1,
         static_cast<unsigned int>(m_geometry.width),
         static_cast<unsigned int>(m_geometry.height),
-        2,
+        0,
         DefaultDepth(display, screen),
         InputOutput,
         DefaultVisual(display, screen),
-        CWOverrideRedirect | CWBackPixel | CWBorderPixel | CWEventMask,
+        CWOverrideRedirect | CWBackPixel | CWEventMask,
         &attrs
     );
 
     m_gc = XCreateGC(display, m_window, 0, nullptr);
 
-    m_xftDraw = XftDrawCreate(
-        display,
-        m_window,
-        DefaultVisual(display, screen),
-        DefaultColormap(display, screen));
+    XSetGraphicsExposures(display, m_gc, False);
+    auto type = XInternAtom(display, "_NET_WM_WINDOW_TYPE_POPUP_MENU", False);
+    XChangeProperty(display, m_window, XInternAtom(display, "_NET_WM_WINDOW_TYPE", False),
+                    XA_ATOM, 32, PropModeReplace, reinterpret_cast<unsigned char*>(&type), 1);
+    XStoreName(display, m_window, "Kohiko Power");
+
 }
 
 void PowerMenu::Open(
@@ -111,9 +102,9 @@ void PowerMenu::Open(
     if (m_window == 0)
         return;
 
-    m_geometry.width  = 140;
-    m_geometry.height = m_rowHeight * static_cast<int>(m_rows.size());
-    m_geometry.x = anchor.x;
+    m_geometry.width = 176;
+    m_geometry.height = 12 + m_rowHeight * static_cast<int>(m_rows.size());
+    m_geometry.x = anchor.x - m_geometry.width;
     m_geometry.y = anchor.y;
 
     // Same "never partly off-screen" guarantee a floating window
@@ -123,6 +114,13 @@ void PowerMenu::Open(
     m_geometry = m_geometry.ClampedTo(monitorGeometry, 2);
 
     m_connection.MoveResizeWindow(m_window, m_geometry);
+    auto display = m_connection.GetDisplay();
+    const auto screen = m_connection.Screen();
+    if (m_xftDraw) XftDrawDestroy(m_xftDraw);
+    if (m_frame) XFreePixmap(display, m_frame);
+    m_frame = XCreatePixmap(display, m_window, m_geometry.width, m_geometry.height, DefaultDepth(display, screen));
+    m_xftDraw = XftDrawCreate(display, m_frame, DefaultVisual(display, screen), DefaultColormap(display, screen));
+    UiShapeWindow(display, m_window, m_geometry.width, m_geometry.height, 10);
     m_connection.MapWindow(m_window);
     m_connection.Raise(m_window);
 
@@ -164,7 +162,8 @@ void PowerMenu::SetSuspendCallback(
 void PowerMenu::HandleButtonPress(
     const XButtonEvent& event)
 {
-    int row = event.y / m_rowHeight;
+    if (event.button != Button1 || event.y < 6) return;
+    int row = (event.y - 6) / m_rowHeight;
 
     if (row < 0 || row >= static_cast<int>(m_rows.size()))
         return;
@@ -192,32 +191,26 @@ void PowerMenu::Redraw()
     if (!m_open || m_window == 0 || !m_xftDraw)
         return;
 
-    Display* display = m_connection.GetDisplay();
-
-    XClearWindow(display, m_window);
-
-    XSetForeground(display, m_gc, m_borderPixel);
-
-    for (std::size_t i = 1; i < m_rows.size(); ++i)
-    {
-        int y = static_cast<int>(i) * m_rowHeight;
-        XDrawLine(display, m_window, m_gc, 0, y, m_geometry.width, y);
-    }
-
-    TextColor textColor(
-        display,
-        DefaultVisual(display, m_connection.Screen()),
-        DefaultColormap(display, m_connection.Screen()),
-        m_foregroundPixel);
-
+    auto display = m_connection.GetDisplay();
+    const auto screen = m_connection.Screen();
+    auto visual = DefaultVisual(display, screen);
+    const auto map = DefaultColormap(display, screen);
+    const auto width = m_geometry.width, height = m_geometry.height;
+    UiPaintFrame paint(display, m_frame, visual, width, height);
+    UiRound(display, m_frame, m_gc, {0, 0, width, height}, m_theme.background, 0);
+    UiRound(display, m_frame, m_gc, {0, 0, width, height}, m_theme.border, 10);
+    UiRound(display, m_frame, m_gc, {1, 1, width - 2, height - 2}, m_theme.surface, 9);
+    TextColor fg(display, visual, map, m_theme.foreground);
     for (std::size_t i = 0; i < m_rows.size(); ++i)
     {
-        int baseline = static_cast<int>(i) * m_rowHeight + m_rowHeight / 2 + m_font.Ascent() / 2;
-
-        m_font.DrawString(m_xftDraw, 14, baseline, m_rows[i].label, textColor.Get());
+        int y = 6 + int(i) * m_rowHeight;
+        Rect tile{8, y + (m_rowHeight - 26) / 2, 26, 26};
+        UiRound(display, m_frame, m_gc, tile, m_theme.surfaceActive, 6);
+        UiSymbol(display, m_frame, m_gc, tile.Shrunk(5), m_rows[i].icon, m_theme.accent);
+        m_font.DrawString(m_xftDraw, 43, y + (m_rowHeight - m_font.Height()) / 2 + m_font.Ascent(),
+                          m_rows[i].label, fg.Get());
     }
-
+    XCopyArea(display, m_frame, m_window, m_gc, 0, 0, width, height, 0, 0);
     XFlush(display);
 }
-
 }

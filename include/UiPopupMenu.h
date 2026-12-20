@@ -21,9 +21,12 @@ public:
     void AddHeading(std::string label);
     void AddItem(const std::string& label, std::function<void()> action, bool enabled = true);
     void AddRow(std::string label, std::string icon, std::string detail, std::string actionLabel,
-                std::function<void()> action = {}, std::optional<bool> toggle = {});
+                std::function<void()> action = {}, std::optional<bool> toggle = {}, bool stayOpen = false);
     void AddSlider(std::string label, float fraction, std::function<void(float)> change, int maxPercent = 100);
     void AddSeparator();
+    void SetBuilder(std::function<void(PopupMenu&)> builder);
+    void Refresh();
+    void SetPalette(const UiTheme& theme) { if (m_theme != theme) { m_theme = theme; if (IsOpen()) Draw(); } }
 
     bool Show(Display*, int screen, ::Window anchor, const Config&);
     bool Handle(XEvent&);
@@ -37,6 +40,7 @@ private:
         std::function<void()> action;
         std::function<void(float)> change;
         std::optional<bool> toggle;
+        bool stayOpen = false;
         bool heading = false;
         bool separator = false;
         float fraction = 0;
@@ -45,12 +49,15 @@ private:
 
     int Height(const Item&) const;
     int At(int x, int y) const;
-    void Draw();
+    void Draw(Rect damage = {});
+    Rect Bounds(int contentHeight) const;
+    void ResizeFrame();
     void Select(int dir);
     void Activate(int index, int x);
     void Scroll(int amount);
 
     std::vector<Item> m_items;
+    std::function<void(PopupMenu&)> m_builder;
     std::string m_heading, m_icon;
     Display* m_display = nullptr;
     int m_screen = 0;
@@ -60,7 +67,7 @@ private:
     XftDraw* m_draw = nullptr;
     UiTheme m_theme;
     Font m_font, m_title;
-    Rect m_bounds{}, m_anchor{};
+    Rect m_bounds{}, m_anchor{}, m_output{};
     int m_offset = 0, m_contentHeight = 0;
     int m_hovered = -1, m_pressed = -1;
     bool m_keyboardGrab = false;

@@ -1,4 +1,4 @@
-# Validation record · 0.23.5.2 · 2026-12-20
+# Validation record · 0.23.6 · 2026-12-20
 
 ## Reproduce
 
@@ -26,6 +26,12 @@ cmake --build build-cmake -j3
 ```
 
 The Make recipe starts individual Xvfb instances for live tests. CTest also uses an outer Xvfb for standalone X clients. For a focused run after Make has built the helpers, use `sh tests/test_mode_switch_live.sh`, `sh tests/test_adaptive_live.sh`, `sh tests/test_window_rules_live.sh`, `sh tests/test_native_startup_live.sh` or `make clipboard-test` in the same isolated environment. Inspect logs for skips even on success. Never point a live test at an existing graphical login.
+
+## Stage 6 · 0.23.6
+
+PanelLive exercises real XKB group events, click cycling, independently disabled indicators, crowded layouts, power dismissal and rendered wallpaper contrast. PanelSystem verifies CPU counter deltas and AMD, Intel and missing sensor selection. PanelDevicesLive supplies a private D-Bus for NetworkManager and BlueZ. The audio notification test uses a private PipeWire graph for volume, mute, application stream isolation and quick popup updates.
+
+See the [Stage 6 report](docs/STAGE-6.md) for captured interfaces and physical checks.
 
 ## Stage 5.2 · 0.23.5.2
 

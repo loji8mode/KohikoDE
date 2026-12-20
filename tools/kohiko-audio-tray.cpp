@@ -6,7 +6,7 @@
 #include "PipeWireClient.h"
 #include "TrayIconClient.h"
 #include "TrayInteraction.h"
-#include "UiIconCache.h"
+#include "UiDrawing.h"
 #include "UiPopupMenu.h"
 
 #include <X11/Xlib.h>
@@ -31,34 +31,12 @@ const AudioNode* FindDefaultOutput(const PipeWireClient& pw)
 std::string IconForOutput(const AudioNode* node)
 {
     if (!node || node->muted || node->volume <= 0.001f)
-        return "audio-volume-muted";
+        return "volume-x";
     if (node->volume < 0.33f)
-        return "audio-volume-low";
+        return "volume-1";
     if (node->volume < 0.66f)
-        return "audio-volume-medium";
-    return "audio-volume-high";
-}
-
-// Drawn instead whenever the installed icon theme doesn't actually
-// have IconForOutput()'s name (UiIconCache::Get() returning false) -
-// see TrayIconClient::DrawText()'s own comment for why this can never
-// itself fail to render something. Block-height characters for the
-// three "has volume" levels read as a simple level meter even at
-// tray-icon size; deliberately its own small switch over the same
-// states above rather than trying to derive one representation from
-// the other, since a filename-shaped string and a one-glyph fallback
-// don't share enough structure for that to simplify anything.
-struct IconFallback { std::string glyph; unsigned long color; };
-
-IconFallback FallbackForOutput(const TrayIconClient& tray, const AudioNode* node)
-{
-    if (!node || node->muted || node->volume <= 0.001f)
-        return { "\u00d7", tray.Theme().muted }; // ×
-    if (node->volume < 0.33f)
-        return { "\u2582", tray.Theme().foreground }; // ▂
-    if (node->volume < 0.66f)
-        return { "\u2585", tray.Theme().foreground }; // ▅
-    return { "\u2587", tray.Theme().foreground }; // ▇
+        return "volume-1";
+    return "volume-2";
 }
 
 // id -> what the toast should call it - node.description when
@@ -95,8 +73,7 @@ int main()
     PipeWireClient pipewire;
     pipewire.Connect();
 
-    UiIconCache iconCache(tray.GetDisplay(), tray.GetVisual(), tray.GetColormap(),
-        RootWindow(tray.GetDisplay(), tray.GetScreen()));
+
 
     // Audio keeps a native toast for PipeWire device transitions, even
     // in sessions without a desktop notification provider.
@@ -227,54 +204,36 @@ int main()
         knownNodes = std::move(currentNodes);
     });
 
-    if (pipewire.Available())
-        tray.WatchFd(pipewire.Fd(), [&] { pipewire.Iterate(); });
-
-    // Retries connecting to PipeWire periodically in case this tray
-    // widget's own autostart entry runs before the audio stack has
-    // finished starting - the same session-startup race
-    // TrayIconClient's own dock-retry timer covers for the system
-    // tray itself.
-    tray.SetInterval(2000, [&]
-    {
-        if (!pipewire.Available() && pipewire.Connect())
-            tray.WatchFd(pipewire.Fd(), [&] { pipewire.Iterate(); });
-    });
-
-    tray.SetDrawCallback([&](Display* display, Window window, GC gc, Visual*, Colormap, int size)
-    {
-        // TrayIconClient::Redraw() has already cleared `window` to the
-        // tray host's real, live background (ParentRelative, chained
-        // all the way to the Bar's own `bar.background`) before
-        // calling this - see that function's own comment for why
-        // painting a solid fill of our own here would be wrong.
-        const AudioNode* node = FindDefaultOutput(pipewire);
-        std::string iconName = IconForOutput(node);
-
-        Pixmap pixmap = None, mask = None;
-        if (iconCache.Get(iconName, size - 4, pixmap, mask))
-        {
-            int offset = (size - (size - 4)) / 2;
-            if (mask != None)
+    std::optional<TrayIconClient::TimerId> reconnect;
+    std::function<void()> watchPipeWire;
+    auto retryPipeWire = [&] {
+        if (reconnect) return;
+        reconnect = tray.SetInterval(2000, [&] {
+            if (!pipewire.Connect()) return;
+            tray.CancelInterval(*reconnect);
+            reconnect.reset();
+            watchPipeWire();
+        });
+    };
+    watchPipeWire = [&] {
+        const auto fd = pipewire.Fd();
+        tray.WatchFd(fd, [&, fd] {
+            pipewire.Iterate();
+            if (!pipewire.Available())
             {
-                XSetClipMask(display, gc, mask);
-                XSetClipOrigin(display, gc, offset, offset);
+                tray.UnwatchFd(fd);
+                retryPipeWire();
             }
-            XCopyArea(display, pixmap, window, gc, 0, 0, size - 4, size - 4, offset, offset);
-            if (mask != None)
-                XSetClipMask(display, gc, None);
-        }
-        else
-        {
-            // The installed icon theme doesn't have IconForOutput()'s
-            // name (very common - see FallbackForOutput()'s own
-            // comment) - draw a guaranteed-to-render substitute rather
-            // than leaving this icon slot blank.
-            IconFallback fallback = FallbackForOutput(tray, node);
-            int textWidth = tray.GetFont().TextWidth(fallback.glyph);
-            int baseline = (size + tray.GetFont().Ascent()) / 2;
-            tray.DrawText((size - textWidth) / 2, baseline, fallback.glyph, fallback.color);
-        }
+        });
+    };
+    if (pipewire.Available()) watchPipeWire();
+    else retryPipeWire();
+
+    tray.SetDrawCallback([&](Display* display, Window window, GC gc, Visual* visual, Colormap, int size)
+    {
+        const auto icon = IconForOutput(FindDefaultOutput(pipewire));
+        UiPaintFrame paint(display, window, visual, size, size);
+        UiSymbol(display, window, gc, Rect{0, 0, size, size}.Shrunk(2), icon, tray.Theme().foreground);
     });
 
     tray.SetScrollHandler([&](int delta)
@@ -309,7 +268,7 @@ int main()
         const bool muted = node->muted;
         menu.AddRow(node->description, muted ? "audio-volume-muted" : "audio-volume-high",
                     "Current output",
-                    muted ? "Unmute" : "Mute", [&pipewire, id, muted] { pipewire.SetMute(id, !muted); });
+                    muted ? "Unmute" : "Mute", [&pipewire, id, muted] { pipewire.SetMute(id, !muted); }, {}, true);
         menu.AddSlider("Volume", node->volume / 1.5f,
                        [&pipewire, id](float ratio) { pipewire.SetVolume(id, ratio * 1.5f); }, 150);
         bool hasAlternatives = false;
@@ -320,7 +279,7 @@ int main()
             hasAlternatives = true;
             const auto output = other.id;
             menu.AddRow(other.description, "audio-card", {}, "Select",
-                        [&pipewire, output] { pipewire.SetDefaultNode(output); });
+                        [&pipewire, output] { pipewire.SetDefaultNode(output); }, {}, true);
         }
         menu.AddSeparator();
     };

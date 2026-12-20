@@ -38,7 +38,7 @@ Native controls use Cairo paths and cached Lucide icons. Kohiko serves desktop n
 
 ## Stage 6 · Panel and power
 
-Extend BarLayout and Bar with a physically centered clock, readable workspace indicators, icon-based power controls and an updated menu. Make CPU, temperature, memory, GPU and other indicators configurable. Add hover details and unavailable-sensor states. Share widget rendering, cache metrics, bound sampling and redraw only affected regions. Check narrow outputs, tray contention and mixed resolutions.
+The redesigned panel centers the clock on each output, adds optional CPU and XKB status, and presents live tray controls. The lock screen adapts clock and date contrast to the wallpaper. See the [Stage 6 report](docs/STAGE-6.md) for evidence and physical checks.
 
 ## Stage 7 · Screen sharing investigation and implementation
 

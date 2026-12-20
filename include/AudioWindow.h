@@ -46,6 +46,8 @@ private:
     enum class Page { Main, Advanced };
 
     void RebuildChrome();
+    void WatchPipeWire();
+    void RetryPipeWire();
     void RebuildPage();
     int RebuildMainPage(Widget& content, int contentWidth);
     int RebuildAdvancedPage(Widget& content, int contentWidth);
@@ -93,7 +95,7 @@ private:
     };
     std::map<unsigned, Binding> m_bindings;
     std::vector<AudioNode> m_snapshot;
-    std::optional<UiWindow::TimerId> m_update, m_meter;
+    std::optional<UiWindow::TimerId> m_update, m_meter, m_reconnect;
     void ScheduleUpdate();
 
     // Tracks the default output's description across rebuilds purely

@@ -269,7 +269,7 @@ build/test_fileindex: tests/test_fileindex.cpp build/FileIndex.o build/SearchPat
 build/test_textedit: tests/test_textedit.cpp build/TextEdit.o build/Utils.o build/Font.o | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(UI_LIBS)
 
-test: all build/test_uidrawing build/test_textedit build/test_fileindex build/test_appindex build/test_placementhabits build/test_clipboard_live build/x11_test_client build/test_bsptree build/test_launcherscoring build/test_windowrule build/test_windowruledraft build/test_windowrulestore build/test_autostartplan build/test_choosewindowmodel build/test_dbusvalue build/test_sessionstore build/test_configmigration build/test_recoverymode build/test_lockrecovery build/test_appdirwatcher build/test_autologinconfigurator build/test_consoleautologinconfigurator build/test_wallpapermanager build/test_desktopentry build/test_iconresolver build/test_eventloop build/test_windowplacementnotice build/test_rect_clamping build/test_notificationlayout build/test_devicenotificationdiff build/test_barlayout build/test_operationworker build/x11_input build/x11_probe build/lock_probe_app build/launch_or_raise_probe $(TEST_NETWORKMANAGERCLIENT) $(TEST_SCROLLHITTEST) $(TEST_NETWORKWINDOW) $(TEST_NETWORKMANAGER_LIVE_HARNESS) $(TEST_BLUETOOTHWINDOW) $(TEST_AUDIO_LIVE_DEPS) $(TEST_TRAY_REDRAW)
+test: all build/test_panel_system build/test_uidrawing build/test_textedit build/test_fileindex build/test_appindex build/test_placementhabits build/test_clipboard_live build/x11_test_client build/test_bsptree build/test_launcherscoring build/test_windowrule build/test_windowruledraft build/test_windowrulestore build/test_autostartplan build/test_choosewindowmodel build/test_dbusvalue build/test_sessionstore build/test_configmigration build/test_recoverymode build/test_lockrecovery build/test_appdirwatcher build/test_autologinconfigurator build/test_consoleautologinconfigurator build/test_wallpapermanager build/test_desktopentry build/test_iconresolver build/test_eventloop build/test_windowplacementnotice build/test_rect_clamping build/test_notificationlayout build/test_devicenotificationdiff build/test_barlayout build/test_operationworker build/x11_input build/x11_probe build/lock_probe_app build/launch_or_raise_probe $(TEST_NETWORKMANAGERCLIENT) $(TEST_SCROLLHITTEST) $(TEST_NETWORKWINDOW) $(TEST_NETWORKMANAGER_LIVE_HARNESS) $(TEST_BLUETOOTHWINDOW) $(TEST_AUDIO_LIVE_DEPS) $(TEST_TRAY_REDRAW)
 	./build/test_bsptree
 	./build/test_launcherscoring
 	./build/test_windowrule
@@ -295,6 +295,8 @@ test: all build/test_uidrawing build/test_textedit build/test_fileindex build/te
 	./build/test_windowplacementnotice
 	./build/test_rect_clamping
 	xvfb-run -a -s "-screen 0 1280x800x24" ./build/test_uidrawing
+	./build/test_panel_system
+	sh tests/test_panel_live.sh
 	./build/test_notificationlayout
 ifeq ($(KOHIKO_HAVE_DBUS_PKG),yes)
 	sh tests/test_notifications_live.sh
@@ -338,6 +340,7 @@ ifeq ($(KOHIKO_HAVE_PIPEWIRE)-$(KOHIKO_HAVE_DBUS_PKG)-$(KOHIKO_HAVE_LIBRSVG),yes
 	./build/test_bluetoothwindow
 	sh tests/test_native_startup_live.sh
 	sh tests/test_audio_notification_live.sh
+	sh tests/test_panel_devices_live.sh
 	sh tests/test_tray_redraw_latency.sh
 endif
 
@@ -543,6 +546,9 @@ build/test_rect_clamping: tests/test_rect_clamping.cpp | build
 # below - needs a real display, so it's kept out of `make test` the
 # same way test-bar/test-windowclassification/test-trayiconclient
 # /test-trayiconclient-timers are).
+build/test_panel_system: tests/test_panel_system.cpp src/PanelMetrics.cpp | build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ -pthread
+
 build/test_uidrawing: tests/test_uidrawing.cpp include/UiDrawing.h include/UiIconAssets.h | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $< -o $@ $(RSVG_LIBS) -lX11
 
@@ -632,7 +638,7 @@ test-bar: build/test_bar
 	./build/test_bar
 
 build/test_bar: tests/test_bar.cpp src/Bar.cpp src/SystemTray.cpp src/Font.cpp src/Config.cpp src/XConnection.cpp src/XAtoms.cpp src/Utils.cpp src/Logger.cpp | build
-	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(LIBS)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(LIBS) $(RSVG_LIBS)
 
 # Same "needs a real X11 connection, kept out of `make test`" deal
 # again - regression test for the 0.20.8 tray-icon fallback fix (see

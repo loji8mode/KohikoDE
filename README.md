@@ -1,6 +1,6 @@
 # KohikoDE Unified
 
-**Current version: 0.23.5.2**
+**Current version: 0.23.6**
 
 KohikoDE is an X11 desktop for Arch Linux with a single BSP window manager and two placement modes. It includes a panel, XEmbed tray, launcher, notepad, lock screen, clipboard keeper and native Settings, Audio, Network and Bluetooth apps.
 
@@ -109,6 +109,12 @@ Right-click the Audio, Bluetooth or Network tray icon to open its compact panel.
 Use **Add folder** or **Add exclusion** under **Launcher & Search** to browse local storage. The folder and exclusion lists are staged until **Save**, with manual paths and the other existing controls under **Advanced search settings**. The search switch still applies immediately.
 
 See the [Stage 5.1 report](docs/STAGE-5.1.md) for comparisons, benchmark results and physical checks.
+
+## Panel and system controls
+
+The clock sits at each output's horizontal center. **Kohiko Settings → Bar** has independent controls for CPU utilization, CPU temperature and the active keyboard layout. Hover over the clock for the date, and over a CPU indicator for sample or sensor details. A dash means a reading is unavailable. Click the keyboard label to cycle through the groups already configured on the X server.
+
+Right-click the Audio tray icon for the default output's volume and mute controls. Open Sound Settings for output and input selection and independent application playback controls. Audio, Bluetooth, and Network panels follow state changes while open. The lock screen chooses black or white clock and date text from the rendered area behind each. See the [Stage 6 report](docs/STAGE-6.md).
 
 ## Notifications
 

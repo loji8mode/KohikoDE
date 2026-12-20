@@ -8,6 +8,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <poll.h>
+#include <filesystem>
+#include <sys/inotify.h>
+#include <unistd.h>
 
 namespace Kohiko
 {
@@ -25,6 +28,7 @@ TrayIconClient::TrayIconClient() = default;
 TrayIconClient::~TrayIconClient()
 {
     m_popup.reset();
+    if (m_themeWatch >= 0) close(m_themeWatch);
     if (m_xftDraw) XftDrawDestroy(m_xftDraw);
 
     // Explicit, ahead of XCloseDisplay() below: m_font's own
@@ -85,7 +89,7 @@ bool TrayIconClient::Create(int iconSize)
     // RequestRedraw() with no real Expose behind it at all.
     XSetWindowAttributes attrs{};
     attrs.background_pixmap = ParentRelative;
-    attrs.event_mask = ExposureMask | ButtonPressMask | ButtonReleaseMask;
+    attrs.event_mask = ExposureMask | ButtonPressMask | ButtonReleaseMask | StructureNotifyMask;
 
     m_window = XCreateWindow(
         m_display, RootWindow(m_display, m_screen),
@@ -103,6 +107,27 @@ bool TrayIconClient::Create(int iconSize)
     long xembedInfo[2] = { 0, kXembedMapped };
     XChangeProperty(m_display, m_window, xembedInfoAtom, xembedInfoAtom, 32,
         PropModeReplace, reinterpret_cast<unsigned char*>(xembedInfo), 2);
+
+    LoadTheme();
+    const std::filesystem::path path = ConfigPath();
+    m_themeWatch = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (m_themeWatch >= 0 && inotify_add_watch(m_themeWatch, path.parent_path().c_str(),
+                                              IN_MOVED_TO | IN_CLOSE_WRITE) >= 0)
+    {
+        WatchFd(m_themeWatch, [this, name = path.filename().string()] {
+            alignas(inotify_event) char buffer[4096];
+            bool changed = false;
+            ssize_t count;
+            while ((count = read(m_themeWatch, buffer, sizeof(buffer))) > 0)
+                for (ssize_t i = 0; i < count;)
+                {
+                    const auto& event = *reinterpret_cast<inotify_event*>(buffer + i);
+                    changed |= event.len && name == event.name;
+                    i += sizeof(event) + event.len;
+                }
+            if (changed) LoadTheme();
+        });
+    }
 
     m_font.Load(m_display, m_screen, "monospace:pixelsize=14");
 
@@ -159,8 +184,20 @@ void TrayIconClient::SetScrollHandler(ScrollHandler handler) { m_scroll = std::m
 
 void TrayIconClient::WatchFd(int fd, FdCallback callback)
 {
-    if (fd >= 0)
-        m_fdWatches.push_back({ fd, std::move(callback) });
+    if (fd < 0) return;
+    for (auto& watch : m_fdWatches)
+        if (watch.fd == fd || watch.fd < 0)
+        {
+            watch = {fd, std::move(callback)};
+            return;
+        }
+    m_fdWatches.push_back({fd, std::move(callback)});
+}
+
+void TrayIconClient::UnwatchFd(int fd)
+{
+    for (auto& watch : m_fdWatches)
+        if (watch.fd == fd) watch.fd = -1;
 }
 
 TrayIconClient::TimerId TrayIconClient::SetInterval(int intervalMs, TimerCallback callback)
@@ -232,6 +269,15 @@ void TrayIconClient::Redraw()
     m_dirty = false;
 }
 
+void TrayIconClient::LoadTheme()
+{
+    Config config;
+    config.Load(ConfigPath());
+    m_theme = UiTheme::From(config);
+    if (m_popup) m_popup->SetPalette(m_theme);
+    RequestRedraw();
+}
+
 void TrayIconClient::ShowPopup(std::unique_ptr<PopupMenu> popup)
 {
     m_popup.reset();
@@ -251,6 +297,16 @@ void TrayIconClient::HandleEvent(XEvent& event)
     if (event.xany.window != m_window) return;
     switch (event.type)
     {
+        case ConfigureNotify:
+        {
+            const int size = std::max(1, std::min(event.xconfigure.width, event.xconfigure.height));
+            if (size != m_iconSize)
+            {
+                m_iconSize = size;
+                RequestRedraw();
+            }
+            break;
+        }
         case Expose:
             if (event.xexpose.count == 0 && event.xexpose.window == m_window)
                 m_dirty = true;
@@ -317,7 +373,10 @@ void TrayIconClient::Run()
         }
 
         if (m_dirty)
+        {
+            if (m_popup) m_popup->Refresh();
             Redraw();
+        }
 
         std::vector<pollfd> pfds;
         pfds.push_back({ x11Fd, POLLIN, 0 });
@@ -395,32 +454,24 @@ void TrayIconClient::Run()
                 m_extraEventHandler(event);
         }
 
-        for (std::size_t i = 0; i < m_fdWatches.size(); ++i)
+        for (std::size_t i = 0; i + 1 < pfds.size(); ++i)
         {
-            if (pfds[i + 1].revents & POLLIN)
-                m_fdWatches[i].callback();
-        }
-
-        now = std::chrono::steady_clock::now();
-        for (auto& timer : m_timers)
-        {
-            if (timer.cancelled)
-                continue;
-
-            if (now >= timer.next)
+            if (m_fdWatches[i].fd >= 0 && (pfds[i + 1].revents & (POLLIN | POLLERR | POLLHUP)))
             {
-                timer.callback();
-                timer.next = now + timer.interval;
+                auto callback = m_fdWatches[i].callback;
+                callback();
             }
         }
 
-        // Actually erased here, after the loop above is done with
-        // m_timers - not inside CancelInterval() itself, which only
-        // sets the flag precisely so it's safe to call from within the
-        // very callback this loop is in the middle of invoking (the
-        // loop above already skips cancelled entries; std::vector::erase
-        // done *during* that same iteration would invalidate its
-        // reference into this vector instead).
+        now = std::chrono::steady_clock::now();
+        for (std::size_t i = 0; i < m_timers.size(); ++i)
+        {
+            if (m_timers[i].cancelled || now < m_timers[i].next) continue;
+            auto callback = m_timers[i].callback;
+            m_timers[i].next = now + m_timers[i].interval;
+            callback();
+        }
+
         m_timers.erase(
             std::remove_if(m_timers.begin(), m_timers.end(), [](const Timer& t) { return t.cancelled; }),
             m_timers.end());

@@ -78,6 +78,8 @@ unset KOHIKO_CONFIG_PATH KOHIKO_STATE_DIR PIPEWIRE_REMOTE PIPEWIRE_RUNTIME_DIR P
 export KOHIKO_NO_AUTO_VOLUMES=1 DBUS_SYSTEM_BUS_ADDRESS="unix:path=$WORKDIR/no-system-bus"
 export HOME="$WORKDIR/home" XDG_CONFIG_DIRS="$WORKDIR/empty" XDG_DATA_HOME="$WORKDIR/data"
 mkdir -p "$HOME"
+mkdir -p "$HOME/.config/kohiko"
+printf '%s\n' 'auto_start_programs=' > "$HOME/.config/kohiko/kohiko.conf"
 XVFB_PID=""
 DBUS_PID=""
 DBUSMON_PID=""
@@ -388,6 +390,43 @@ echo "-- THE ACTUAL REGRESSION: zero calls to org.freedesktop.Notifications, eve
 
 check "$(grep -c 'member=Notify$' "$WORKDIR/dbus-traffic.log")" "0" \
     "across the entire test - connect, disconnect, and a forced default-output change, all with \"notify_default_change\" explicitly enabled - not one single Notify method call was made on the session bus. This is the actual fix: the old mechanism (AudioWindow::MaybeNotifyDefaultChanged() calling an external org.freedesktop.Notifications daemon) no longer exists, so it can't render an old, unclassified window regardless of what notification daemon (if any) the real user's own session happens to be running"
+
+if command -v pw-play >/dev/null 2>&1 && python3 -c 'import Xlib, PIL' >/dev/null 2>&1; then
+    if python3 "$SCRIPT_DIR/live/audio_panel.py"; then
+        check yes yes "actual PipeWire streams and live audio popup"
+        # All three processes belong to this test's isolated graph.
+        kill "$PWP_PID" "$WP_PID" "$PW_PID"
+        wait "$PWP_PID" "$WP_PID" "$PW_PID" 2>/dev/null || :
+        sleep 0.5
+        pipewire >> "$WORKDIR/pipewire.log" 2>&1 &
+        PW_PID=$!
+        sleep 0.3
+        pipewire-pulse >> "$WORKDIR/pipewire-pulse.log" 2>&1 &
+        PWP_PID=$!
+        wireplumber -p policy >> "$WORKDIR/wireplumber.log" 2>&1 &
+        WP_PID=$!
+        waited=0
+        while ! pactl info >/dev/null 2>&1 && [ "$waited" -lt 50 ]; do
+            sleep 0.1
+            waited=$((waited + 1))
+        done
+        if pactl load-module module-null-sink sink_name=existing_hw \
+                sink_properties=device.description=Recovered_Speakers >/dev/null; then
+            sleep 2.4
+            if KOHIKO_TEST_SHOTS='' python3 "$SCRIPT_DIR/live/audio_panel.py"; then
+                check yes yes "Audio app and popup reconnect to a restarted private service"
+            else
+                check no yes "Audio app and popup reconnect to a restarted private service"
+            fi
+        else
+            check no yes "private audio service restarted"
+        fi
+    else
+        check no yes "actual PipeWire streams and live audio popup"
+    fi
+else
+    echo "SKIP: audio popup and playback pixels require pw-play, Python Xlib and Pillow"
+fi
 
 echo
 echo "-- Logs, for context if anything above failed --"

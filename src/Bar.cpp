@@ -4,6 +4,8 @@
 #include "Config.h"
 #include "SystemTray.h"
 #include "XConnection.h"
+#include "UiDrawing.h"
+#include "Utils.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -37,8 +39,8 @@ Bar::~Bar()
     if (m_gc)
         XFreeGC(display, m_gc);
 
-    if (m_window)
-        XDestroyWindow(display, m_window);
+    if (m_tip) XDestroyWindow(display, m_tip);
+    if (m_window) XDestroyWindow(display, m_window);
 }
 
 void Bar::ResizeBacking(
@@ -68,6 +70,7 @@ void Bar::Configure(
     const Config& config,
     const Rect& monitorGeometry)
 {
+    const auto previous = m_geometry;
     m_height = config.GetInt("general.bar_height", 26);
 
     m_geometry = monitorGeometry;
@@ -81,7 +84,7 @@ void Bar::Configure(
         XSetWindowAttributes attrs{};
         attrs.override_redirect = True; // this is *our* window - never redirect it back to ourselves as a MapRequest
         attrs.background_pixel = BlackPixel(display, screen);
-        attrs.event_mask = ExposureMask | ButtonPressMask;
+        attrs.event_mask = ExposureMask | ButtonPressMask | PointerMotionMask | LeaveWindowMask;
 
         m_window = XCreateWindow(
             display,
@@ -98,11 +101,7 @@ void Bar::Configure(
         );
 
         m_gc = XCreateGC(display, m_window, 0, nullptr);
-
-        m_font.Load(
-            display,
-            screen,
-            config.GetString("general.font", "monospace:pixelsize=14"));
+        XSetGraphicsExposures(display, m_gc, False);
 
         ResizeBacking(m_geometry.width, m_height);
     }
@@ -116,30 +115,27 @@ void Bar::Configure(
             static_cast<unsigned int>(m_height)
         );
 
-        // Bar height comes from config and never changes at runtime,
-        // but width follows monitor geometry - a resolution change or
-        // hotplug can and does alter it, and the backing pixmap has to
-        // stay exactly window-sized (a stale, too-small one would just
-        // silently clip everything drawn past its old width).
-        if (m_geometry.width != m_backingWidth)
+        if (m_geometry.width != previous.width || m_height != previous.height)
             ResizeBacking(m_geometry.width, m_height);
     }
 
-    m_backingWidth = m_geometry.width;
-
-    m_backgroundPixel = std::strtoul(config.GetString("bar.background", "0x1e1e2e").c_str(), nullptr, 0);
-    m_foregroundPixel = std::strtoul(config.GetString("bar.foreground", "0xcdd6f4").c_str(), nullptr, 0);
-    m_activePixel     = std::strtoul(config.GetString("bar.active",     "0x89b4fa").c_str(), nullptr, 0);
-
-    XSetWindowBackground(display, m_window, m_backgroundPixel);
-
-    // The geometry and/or colors above may just have changed (a
-    // resolution change/hotplug, or a config reload) - whatever
-    // Redraw() last painted is no longer guaranteed to still be
-    // correct on screen, so its clock-only fast path isn't safe to
-    // take until a full repaint has happened at least once more. See
-    // m_hasDrawnOnce's own comment.
-    m_hasDrawnOnce = false;
+    auto font = NativeFont(config, std::clamp(m_height - 12, 9, 16));
+    if (font != m_fontPattern)
+    {
+        m_font.Load(display, screen, font);
+        m_fontPattern = std::move(font);
+    }
+    m_theme = UiTheme::From(config);
+    m_showCpu = config.GetBool("bar.show_cpu", true);
+    m_showTemp = config.GetBool("bar.show_cpu_temperature", true);
+    m_showKeyboard = config.GetBool("bar.show_keyboard_layout", true);
+    m_clockFormat = config.GetString("bar.clock_format", "%H:%M:%S");
+    m_dateFormat = config.GetString("bar.date_format", "%A, %d %B %Y");
+    m_clockWidth = std::max(68, m_font.TextWidth("88:88:88") + 20);
+    if (m_clockFormat != "%H:%M:%S") m_clockWidth = std::max(m_clockWidth, m_font.TextWidth(m_clockFormat) + 28);
+    XSetWindowBackground(display, m_window, m_theme.background);
+    HideTip();
+    m_invalid = true;
 }
 
 void Bar::Show()
@@ -152,14 +148,7 @@ void Bar::Show()
     m_connection.MapWindow(m_window);
     m_connection.Raise(m_window);
 
-    // Unlike m_backing (an off-screen pixmap, untouched by
-    // unmapping), X11 doesn't guarantee a plain window's prior pixels
-    // survive an unmap/remap cycle - so the next Redraw() can't trust
-    // that the window still shows what m_lastDrawn* claims it does,
-    // and needs to do a real full repaint at least once before the
-    // clock-only fast path is safe to take again. See m_hasDrawnOnce's
-    // own comment.
-    m_hasDrawnOnce = false;
+    m_invalid = true;
 }
 
 void Bar::Hide()
@@ -168,7 +157,7 @@ void Bar::Hide()
         return;
 
     m_visible = false;
-
+    HideTip();
     m_connection.UnmapWindow(m_window);
 }
 
@@ -190,12 +179,18 @@ void Bar::SetWorkspaces(
     m_currentWorkspace = current;
 }
 
-void Bar::SetTitle(
-    const std::string& title)
+void Bar::SetWorkspaceState(std::uint64_t occupied, std::uint64_t urgent)
 {
-    m_title = title;
+    m_occupied = occupied;
+    m_urgent = urgent;
 }
 
+void Bar::SetPanelState(const PanelValues& metrics, const std::string& layout, const std::string& description)
+{
+    m_metrics = metrics;
+    m_keyboard = layout;
+    m_keyboardDescription = description;
+}
 void Bar::ShowNotification(
     const std::string& text,
     int durationMs)
@@ -231,12 +226,13 @@ int Bar::WorkspaceAt(
     int x,
     int y) const
 {
-    return BarLayout::WorkspaceAt(x, y, m_workspaceCount, m_height);
+    if (y < 0 || y >= m_height || x < 6 || x >= 6 + m_visibleWorkspaces * m_step) return 0;
+    return m_firstWorkspace + (x - 6) / m_step;
 }
 
 const Rect& Bar::PowerButtonRect() const
 {
-    return m_powerButtonRect;
+    return m_right[1];
 }
 
 const Rect& Bar::Geometry() const
@@ -244,193 +240,222 @@ const Rect& Bar::Geometry() const
     return m_geometry;
 }
 
+namespace
+{
+std::string FormatTime(const std::string& format)
+{
+    auto now = std::time(nullptr);
+    std::tm local{};
+    localtime_r(&now, &local);
+    char buffer[256]{};
+    return std::strftime(buffer, sizeof(buffer), format.c_str(), &local) ? buffer : "";
+}
+}
+
 void Bar::Redraw(bool forceFullRepaint)
 {
-    if (!m_visible || m_window == 0 || !m_backing)
-        return;
-
-    Display* display = m_connection.GetDisplay();
-
+    if (!m_visible || !m_window || !m_backing) return;
+    auto* display = m_connection.GetDisplay();
     if (!m_notificationText.empty() && std::chrono::steady_clock::now() >= m_notificationExpiry)
         m_notificationText.clear();
 
-    // A plain arithmetic computation (see SystemTray::Width()), not an
-    // X11 round trip - cheap enough to call here purely to compare
-    // against m_lastDrawnTrayWidth, even though the full-redraw path
-    // below computes it again itself (unchanged) as part of actually
-    // repositioning the tray container.
-    int trayWidth = 0;
+    const int width = m_geometry.width;
+    const int clockWidth = std::clamp(m_clockWidth, 1, std::max(1, width - 68));
+    const int middle = (width - clockWidth) / 2;
+    const int icon = std::max(5, std::min(18, m_height - 6));
+    const int power = std::min(width, std::max(25, icon + 10));
+    const int kbd = 42;
+    const int badge = std::max(62, m_font.TextWidth("100 °C") + 25);
+    const int freeRight = std::max(0, width - power - (middle + clockWidth));
+    const int requestedTray = m_tray ? m_tray->Width() : 0;
+    const int showKbd = m_showKeyboard && !m_keyboard.empty() && freeRight >= kbd + 8 &&
+                        requestedTray <= freeRight - kbd - 8 ? kbd : 0;
+    const int trayWidth = std::min(requestedTray, std::max(0, freeRight - showKbd - 8));
+    const int trayStart = width - power - trayWidth - 6;
+    m_right[0] = showKbd ? Rect{trayStart - showKbd, 0, showKbd, m_height} : Rect{};
+    m_right[1] = {width - power, 0, power, m_height};
+    m_center[1] = {middle, 0, clockWidth, m_height};
+    int tempEnd = showKbd ? m_right[0].x : trayStart;
+    m_center[2] = m_showTemp && middle + clockWidth + badge + 5 <= tempEnd
+        ? Rect{middle + clockWidth + 2, 0, badge, m_height} : Rect{};
+    m_center[0] = m_showCpu && middle >= badge + 82
+        ? Rect{middle - badge - 2, 0, badge, m_height} : Rect{};
+    const int availableLeft = m_center[0].width ? m_center[0].x : middle;
+    m_step = std::clamp((availableLeft - 6) / std::max(1, m_workspaceCount), 12, BarLayout::kWorkspaceStep);
+    m_visibleWorkspaces = std::clamp((availableLeft - 6) / m_step, 0, m_workspaceCount);
+    m_firstWorkspace = std::clamp(m_currentWorkspace - m_visibleWorkspaces + 1, 1,
+                                  std::max(1, m_workspaceCount - m_visibleWorkspaces + 1));
 
-    if (m_tray)
+    const int leftWidth = std::max(0, availableLeft);
+    const std::string leftKey = std::to_string(m_visibleWorkspaces) + "," + std::to_string(m_firstWorkspace) + "," +
+        std::to_string(m_currentWorkspace) + "," + std::to_string(m_occupied) + "," + std::to_string(m_urgent) +
+        (m_scratchpadActive ? ",S" : "") + (m_notepadActive ? ",N" : "") + "," + m_notificationText;
+    std::array<std::string,3> centerText{
+        m_metrics.cpu ? std::to_string(*m_metrics.cpu) + "%" : "—",
+        FormatTime(m_clockFormat),
+        m_metrics.temperature ? std::to_string(*m_metrics.temperature) + "°C" : "—"
+    };
+    const bool layout = m_invalid || m_lastCenter != m_center || m_lastRight != m_right || m_leftWidth != leftWidth;
+    const bool left = layout || leftKey != m_drawnLeft;
+    const bool right = layout || m_drawnKeyboard != m_keyboard;
+    if (m_tray) m_tray->Reposition(width - power, m_height, trayWidth);
+    if (forceFullRepaint && !layout)
+        XCopyArea(display, m_backing, m_window, m_gc, 0, 0, width, m_height, 0, 0);
+    if (!left && !right && centerText == m_centerText)
     {
-        trayWidth = m_tray->Width();
-
-        if (trayWidth > 0)
-            trayWidth += 12;
-    }
-
-    std::time_t now = std::time(nullptr);
-    std::tm local{};
-    localtime_r(&now, &local);
-
-    char clockText[16];
-    std::strftime(clockText, sizeof(clockText), "%H:%M:%S", &local);
-
-    int clockLen = static_cast<int>(std::strlen(clockText));
-    int clockWidth = m_font.TextWidth(clockText);
-
-    if (clockWidth == 0)
-        clockWidth = clockLen * 8;
-
-    // True when every part of the bar besides the clock text itself is
-    // provably identical to what's already on screen - "provably"
-    // because it's a direct comparison against exactly what the last
-    // full redraw actually painted (m_lastDrawn*), not an assumption.
-    // trayWidth matching means the clock's own x position hasn't
-    // moved either (nothing else this bar draws depends on the
-    // system's wall-clock time), so the fast path below never has to
-    // guess at where the clock's rectangle is - it's exactly where the
-    // last full redraw put it.
-    bool onlyClockCouldDiffer =
-        !forceFullRepaint &&
-        m_hasDrawnOnce &&
-        m_workspaceCount == m_lastDrawnWorkspaceCount &&
-        m_currentWorkspace == m_lastDrawnCurrentWorkspace &&
-        m_scratchpadActive == m_lastDrawnScratchpadActive &&
-        m_notepadActive == m_lastDrawnNotepadActive &&
-        m_notificationText == m_lastDrawnNotificationText &&
-        trayWidth == m_lastDrawnTrayWidth &&
-        clockWidth == m_lastDrawnClockWidth;
-
-    if (onlyClockCouldDiffer && clockText == m_lastDrawnClockText)
-        return; // truly nothing changed at all - not even worth touching the X server
-
-    if (onlyClockCouldDiffer)
-    {
-        int clockX = m_geometry.width - clockWidth - 12 - trayWidth;
-        int baseline = m_height / 2 + 5;
-
-        XSetForeground(display, m_gc, m_backgroundPixel);
-        XFillRectangle(
-            display, m_backing, m_gc,
-            clockX, 0,
-            static_cast<unsigned int>(clockWidth > 0 ? clockWidth : 1),
-            static_cast<unsigned int>(m_height));
-
-        DrawText(clockX, baseline, clockText, m_foregroundPixel);
-
-        XCopyArea(
-            display, m_backing, m_window, m_gc,
-            clockX, 0,
-            static_cast<unsigned int>(clockWidth > 0 ? clockWidth : 1),
-            static_cast<unsigned int>(m_height),
-            clockX, 0);
-
-        XFlush(display);
-
-        m_lastDrawnClockText = clockText;
+        if (forceFullRepaint) XFlush(display);
         return;
     }
 
-    // --- Full redraw - identical to how this always worked, for any
-    // call where something besides just the clock's digits changed
-    // (including the very first call). ---
-
-    // Everything below draws onto m_backing (via m_xftDraw, which
-    // Configure()/ResizeBacking() point at it, not m_window) - the
-    // window itself is only ever touched once, by the single
-    // XCopyArea at the very end. XClearWindow only works on a real
-    // window, not a pixmap, so the equivalent here is an explicit
-    // fill - see this function's own header comment on why this
-    // (rather than clearing/drawing the window directly, this bar's
-    // original approach) is what actually eliminates the flicker.
-    XSetForeground(display, m_gc, m_backgroundPixel);
-    XFillRectangle(
-        display, m_backing, m_gc,
-        0, 0,
-        static_cast<unsigned int>(m_geometry.width > 0 ? m_geometry.width : 1),
-        static_cast<unsigned int>(m_height));
-
-    int baseline = m_height / 2 + 5;
-
-    // Each label sits at BarLayout::WorkspaceLabelX(i) - the same
-    // arithmetic WorkspaceAt() uses to map a click back to a workspace.
-    for (int i = 1; i <= m_workspaceCount; ++i)
+    UiPaintFrame frame(display, m_backing, DefaultVisual(display, m_connection.Screen()), width, m_height);
+    const int baseline = (m_height - m_font.Height()) / 2 + m_font.Ascent();
+    auto fill = [&](Rect r, unsigned color, int radius = 0) { UiRound(display, m_backing, m_gc, r, color, radius); };
+    auto copy = [&](Rect r) {
+        if (!layout && r.width > 0)
+            XCopyArea(display, m_backing, m_window, m_gc, r.x, 0, r.width, m_height, r.x, 0);
+    };
+    auto label = [&](Rect r, const std::string& value, unsigned color) {
+        if (r.width <= 0) return;
+        XRectangle clip{short(r.x), 0, static_cast<unsigned short>(r.width), static_cast<unsigned short>(m_height)};
+        XftDrawSetClipRectangles(m_xftDraw, 0, 0, &clip, 1);
+        DrawText(r.x + (r.width - m_font.TextWidth(value)) / 2, baseline, value, color);
+        XftDrawSetClip(m_xftDraw, nullptr);
+    };
+    auto symbol = [&](Rect r, std::string_view name, unsigned color) {
+        UiSymbol(display, m_backing, m_gc, r, name, color);
+    };
+    if (layout) fill({0, 0, width, m_height}, m_theme.background);
+    if (left)
     {
-        std::string label = std::to_string(i);
-        unsigned long color = (i == m_currentWorkspace) ? m_activePixel : m_foregroundPixel;
-
-        DrawText(BarLayout::WorkspaceLabelX(i), baseline, label, color);
+        fill({0, 0, leftWidth, m_height}, m_theme.background);
+        for (int i = 0; i < m_visibleWorkspaces; ++i)
+        {
+            const int ws = m_firstWorkspace + i;
+            const auto bit = std::uint64_t(1) << (ws - 1);
+            const Rect cell{6 + i * m_step, 0, m_step, m_height};
+            const bool active = ws == m_currentWorkspace, urgent = m_urgent & bit;
+            const bool occupied = m_occupied & bit;
+            if (active || urgent)
+                fill(cell.Shrunk(2), urgent ? m_theme.danger : m_theme.surfaceActive, 6);
+            label(cell, std::to_string(ws), urgent ? m_theme.background : active ? m_theme.accent :
+                  occupied ? m_theme.foreground : m_theme.muted);
+            if (occupied && !active && !urgent && m_height >= 22)
+                fill({cell.CenterX() - 1, m_height - 3, 3, 2}, m_theme.accent, 2);
+        }
+        int x = 8 + m_visibleWorkspaces * m_step;
+        for (const auto& [on, glyph] : {std::pair{m_scratchpadActive, "panels-top-left"},
+                                       std::pair{m_notepadActive, "sticky-note"}})
+        {
+            if (!on || x + icon + 6 > leftWidth) continue;
+            symbol({x + 2, 0, icon, m_height}, glyph, m_theme.accent);
+            x += icon + 6;
+        }
+        if (!m_notificationText.empty() && x < leftWidth)
+        {
+            auto notice = m_notificationText;
+            while (!notice.empty() && m_font.TextWidth(notice) > leftWidth - x - 3)
+                notice.resize(Utils::Utf8PrevBoundary(notice, notice.size()));
+            DrawText(x, baseline, notice, m_theme.accent);
+        }
+        copy({0, 0, leftWidth, m_height});
     }
-
-    int x = BarLayout::WorkspaceLabelX(m_workspaceCount + 1);
-
-    if (m_scratchpadActive)
+    for (std::size_t i = 0; i < m_center.size(); ++i)
     {
-        DrawText(x, baseline, "[S]", m_activePixel);
-        x += 34;
+        auto cell = m_center[i];
+        if (!cell.width || (!layout && centerText[i] == m_centerText[i])) continue;
+        fill(cell, m_theme.background);
+        if (i == 1)
+        {
+            fill(cell.Shrunk(2), m_theme.surface, 7);
+            label(cell, centerText[i], m_theme.foreground);
+        }
+        else
+        {
+            symbol({cell.x + 6, 0, icon, m_height}, i ? "thermometer" : "cpu", m_theme.muted);
+            label({cell.x + icon + 8, 0, cell.width - icon - 8, m_height}, centerText[i], m_theme.foreground);
+        }
+        copy(cell);
     }
-
-    if (m_notepadActive)
+    if (right)
     {
-        DrawText(x, baseline, "[N]", m_activePixel);
-        x += 34;
+        fill(m_right[0], m_theme.background);
+        fill(m_right[1], m_theme.background);
+        label(m_right[0], m_keyboard, m_theme.foreground);
+        symbol({m_right[1].CenterX() - icon / 2, 0, icon, m_height}, "power", m_theme.foreground);
+        copy(m_right[0]);
+        copy(m_right[1]);
     }
-
-    if (!m_notificationText.empty())
-        DrawText(x + 16, baseline, m_notificationText, m_activePixel);
-
-    if (m_tray)
-    {
-        m_tray->Reposition(m_geometry.width, m_height);
-        trayWidth = m_tray->Width();
-
-        if (trayWidth > 0)
-            trayWidth += 12;
-    }
-
-    // The power button - see PowerButtonRect()/WindowManager's own
-    // ButtonPress routing for what opens PowerMenu. Plain bracketed
-    // text rather than a glyph/icon, same reasoning as the "[S]"/"[N]"
-    // indicators above: not every installed font covers a power
-    // symbol, and a missing one would just draw a tofu box.
-    static const std::string kPowerLabel = "[Power]";
-    int powerWidth = m_font.TextWidth(kPowerLabel);
-
-    if (powerWidth == 0)
-        powerWidth = static_cast<int>(kPowerLabel.size()) * 8;
-
-    int powerX = m_geometry.width - clockWidth - 12 - trayWidth - powerWidth - 16;
-
-    DrawText(powerX, baseline, kPowerLabel, m_foregroundPixel);
-
-    m_powerButtonRect = Rect{powerX - 6, 0, powerWidth + 12, m_height};
-
-    DrawText(m_geometry.width - clockWidth - 12 - trayWidth, baseline, clockText, m_foregroundPixel);
-
-    // The one and only touch of the real window this whole function
-    // makes - see this function's own header comment. Composites the
-    // fully-finished frame in a single operation, so there is no
-    // intermediate state (a blank window, or a half-drawn one) for
-    // the X server to ever actually display.
-    XCopyArea(
-        display, m_backing, m_window, m_gc,
-        0, 0,
-        static_cast<unsigned int>(m_geometry.width > 0 ? m_geometry.width : 1),
-        static_cast<unsigned int>(m_height),
-        0, 0);
-
+    if (layout) XCopyArea(display, m_backing, m_window, m_gc, 0, 0, width, m_height, 0, 0);
     XFlush(display);
+    m_invalid = false;
+    m_lastCenter = m_center;
+    m_lastRight = m_right;
+    m_leftWidth = leftWidth;
+    m_centerText = std::move(centerText);
+    m_drawnKeyboard = m_keyboard;
+    m_drawnLeft = leftKey;
+}
 
-    m_hasDrawnOnce = true;
-    m_lastDrawnWorkspaceCount = m_workspaceCount;
-    m_lastDrawnCurrentWorkspace = m_currentWorkspace;
-    m_lastDrawnScratchpadActive = m_scratchpadActive;
-    m_lastDrawnNotepadActive = m_notepadActive;
-    m_lastDrawnNotificationText = m_notificationText;
-    m_lastDrawnTrayWidth = trayWidth;
-    m_lastDrawnClockText = clockText;
-    m_lastDrawnClockWidth = clockWidth;
+void Bar::HideTip()
+{
+    if (m_tip && !m_tipText.empty())
+    {
+        XUnmapWindow(m_connection.GetDisplay(), m_tip);
+        m_tipText.clear();
+    }
+}
+
+void Bar::Hover(Point point)
+{
+    std::string text;
+    Rect cell;
+    if (m_center[0].Contains(point))
+    {
+        cell = m_center[0];
+        text = m_metrics.cpu ? "Total CPU utilization · 2-second sample" : "CPU utilization unavailable";
+    }
+    else if (m_center[2].Contains(point))
+    {
+        cell = m_center[2];
+        text = m_metrics.temperature ? m_metrics.sensor : "CPU temperature sensor unavailable";
+    }
+    else if (m_center[1].Contains(point))
+    {
+        cell = m_center[1];
+        text = FormatTime(m_dateFormat);
+    }
+    else if (m_right[0].Contains(point))
+    {
+        cell = m_right[0];
+        text = m_keyboardDescription;
+    }
+    if (text.empty()) { HideTip(); return; }
+    if (text == m_tipText) return;
+    m_tipText = text;
+    auto display = m_connection.GetDisplay();
+    const int screen = m_connection.Screen();
+    auto visual = DefaultVisual(display, screen);
+    int w = std::clamp(m_font.TextWidth(text) + 18, 1, m_geometry.width);
+    int x = std::clamp(cell.CenterX() - w / 2, 0, m_geometry.width - w);
+    const int h = m_font.Height() + 12;
+    if (!m_tip)
+    {
+        XSetWindowAttributes attrs{};
+        attrs.override_redirect = True;
+        attrs.background_pixel = m_theme.surface;
+        m_tip = XCreateWindow(display, m_connection.Root(), 0, 0, w, h, 0, CopyFromParent,
+                             InputOutput, visual, CWOverrideRedirect | CWBackPixel, &attrs);
+    }
+    XSetWindowBackground(display, m_tip, m_theme.surface);
+    XMoveResizeWindow(display, m_tip, m_geometry.x + x, m_geometry.y + m_height, w, h);
+    XMapRaised(display, m_tip);
+    XClearWindow(display, m_tip);
+    auto map = DefaultColormap(display, screen);
+    auto* draw = XftDrawCreate(display, m_tip, visual, map);
+    TextColor color(display, visual, map, m_theme.foreground);
+    m_font.DrawString(draw, 9, 6 + m_font.Ascent(), text, color.Get());
+    XftDrawDestroy(draw);
+    XFlush(display);
 }
 
 void Bar::DrawText(

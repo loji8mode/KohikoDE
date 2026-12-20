@@ -104,6 +104,7 @@ struct PipeWireClient::Impl
     MeterStream inputMeter;
 
     bool available = false;
+    bool broken = false;
     bool playbackStreams = false;
 
     NodeEntry* FindNode(std::uint32_t id)
@@ -151,6 +152,18 @@ namespace
 
 // --- node event callbacks ---------------------------------------------------
 
+std::string StreamIcon(const spa_dict* props)
+{
+    auto candidate = spa_dict_lookup(props, PW_KEY_APP_ICON_NAME);
+    if (!candidate) candidate = spa_dict_lookup(props, PW_KEY_APP_ID);
+    if (!candidate) return {};
+    const std::string_view name(candidate);
+    if (name.empty() || name.size() > 128 || name.front() == '.' ||
+        name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_") != name.npos)
+        return {};
+    return std::string(name);
+}
+
 void OnNodeInfo(void* data, const pw_node_info* info)
 {
     auto* entry = static_cast<PipeWireClient::Impl::NodeEntry*>(data);
@@ -164,7 +177,11 @@ void OnNodeInfo(void* data, const pw_node_info* info)
             entry->info.description = desc;
 
         if (entry->info.playback)
+        {
             if (auto app = spa_dict_lookup(info->props, PW_KEY_APP_NAME)) entry->info.description = app;
+            auto icon = StreamIcon(info->props);
+            if (!icon.empty()) entry->info.appIcon = std::move(icon);
+        }
         if (entry->info.description.empty())
             entry->info.description = entry->info.name;
     }
@@ -300,7 +317,10 @@ void OnRegistryGlobal(
         if (const char* desc = spa_dict_lookup(props, PW_KEY_NODE_DESCRIPTION))
             entry->info.description = desc;
         if (playback)
+        {
             if (auto app = spa_dict_lookup(props, PW_KEY_APP_NAME)) entry->info.description = app;
+            entry->info.appIcon = StreamIcon(props);
+        }
         if (entry->info.description.empty())
             entry->info.description = entry->info.name;
 
@@ -481,6 +501,18 @@ bool PipeWireClient::Connect(bool playbackStreams)
         return false;
     }
 
+    m_impl->broken = false;
+    static const auto coreEvents = [] {
+        pw_core_events events{};
+        events.version = PW_VERSION_CORE_EVENTS;
+        events.error = [](void* data, std::uint32_t id, int, int result, const char*) {
+            if (id == PW_ID_CORE && (result == -EPIPE || result == -ECONNRESET || result == -ENOTCONN))
+                static_cast<Impl*>(data)->broken = true;
+        };
+        return events;
+    }();
+    pw_core_add_listener(m_impl->core, &m_impl->coreListener, &coreEvents, m_impl.get());
+
     m_impl->registry = pw_core_get_registry(m_impl->core, PW_VERSION_REGISTRY, 0);
     if (!m_impl->registry)
     {
@@ -533,6 +565,10 @@ void PipeWireClient::Disconnect()
     }
 
     m_impl->available = false;
+    m_impl->registry = nullptr;
+    m_impl->defaultSinkName.clear();
+    m_impl->defaultSourceName.clear();
+    m_impl->snapshot.clear();
 }
 
 bool PipeWireClient::Available() const
@@ -553,7 +589,11 @@ void PipeWireClient::Iterate()
     if (!m_impl->available)
         return;
 
-    pw_loop_iterate(m_impl->loop, 0);
+    if (pw_loop_iterate(m_impl->loop, 0) == -EPIPE || m_impl->broken)
+    {
+        Disconnect();
+        m_impl->NotifyChange();
+    }
 }
 
 const std::vector<AudioNode>& PipeWireClient::Nodes() const

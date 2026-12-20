@@ -1,5 +1,8 @@
 #pragma once
 
+#include "ClockContrast.h"
+#include <array>
+
 #include "Font.h"
 #include "ImageRenderer.h"
 #include "Types.h"
@@ -200,6 +203,10 @@ private:
     // show_username and lockscreen.clock_format/date_format. Hostname
     // is resolved once, in Configure() (it never changes at runtime),
     // rather than on every Redraw().
+    struct ClockSample { Rect region; ClockContrast contrast; };
+    std::vector<std::array<ClockSample, 2>> m_clockSamples;
+    ClockContrast ContrastFor(std::size_t monitor, bool date, const Rect& region);
+
     bool m_showClock = true;
     bool m_showDate = true;
     bool m_showHostname = false;

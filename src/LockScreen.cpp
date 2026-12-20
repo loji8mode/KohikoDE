@@ -1,3 +1,4 @@
+#include <X11/Xutil.h>
 #include "UiTheme.h"
 #include "LockScreen.h"
 
@@ -240,6 +241,7 @@ void LockScreen::RenderBackgroundPixmaps(
             XFreePixmap(display, pixmap);
 
     m_backgroundPixmaps.clear();
+    m_clockSamples.assign(monitors.All().size(), {});
 
     for (const auto& monitor : monitors.All())
     {
@@ -490,6 +492,37 @@ void LockScreen::Tick()
         Redraw();
 }
 
+ClockContrast LockScreen::ContrastFor(std::size_t monitor, bool date, const Rect& region)
+{
+    const auto solid = ClockContrast::Luminance((m_backgroundPixel >> 16 & 255) / 255.0,
+                          (m_backgroundPixel >> 8 & 255) / 255.0, (m_backgroundPixel & 255) / 255.0);
+    const auto fallback = ClockContrast::Choose(std::span(&solid, 1));
+    if (monitor >= m_clockSamples.size() || monitor >= m_backgroundPixmaps.size() ||
+        !m_backgroundPixmaps[monitor] || region.width < 1 || region.height < 1) return fallback;
+    auto& cached = m_clockSamples[monitor][date ? 1 : 0];
+    if (cached.region == region) return cached.contrast;
+    cached = {region, fallback};
+    auto* image = XGetImage(m_connection.GetDisplay(), m_backgroundPixmaps[monitor], region.x, region.y,
+                            region.width, region.height, AllPlanes, ZPixmap);
+    if (!image) return fallback;
+    auto component = [](unsigned long pixel, unsigned long mask) {
+        return mask ? double(pixel & mask) / mask : 0.0;
+    };
+    const auto* visual = DefaultVisual(m_connection.GetDisplay(), m_connection.Screen());
+    std::vector<double> values;
+    int step = std::max(1, region.width / 80);
+    for (int y = 0; y < region.height; y += 2)
+        for (int x = 0; x < region.width; x += step)
+        {
+            const auto rgb = XGetPixel(image, x, y);
+            values.push_back(ClockContrast::Luminance(component(rgb, visual->red_mask),
+                component(rgb, visual->green_mask), component(rgb, visual->blue_mask)));
+        }
+    XDestroyImage(image);
+    cached.contrast = ClockContrast::Choose(values);
+    return cached.contrast;
+}
+
 void LockScreen::Redraw()
 {
     if (!m_locked || m_window == 0 || !m_xftDraw)
@@ -536,19 +569,25 @@ void LockScreen::Redraw()
         int clockY = centerY - 200;
         int dateY = clockY + m_font.Height() + 6;
 
-        if (m_showClock)
-        {
-            std::string clockText = FormatNow(m_clockFormat);
-            int clockWidth = m_font.TextWidth(clockText);
-            m_font.DrawString(m_xftDraw, centerX - clockWidth / 2, clockY, clockText, foreground.Get());
-        }
-
-        if (m_showDate)
-        {
-            std::string dateText = FormatNow(m_dateFormat);
-            int dateWidth = m_font.TextWidth(dateText);
-            m_font.DrawString(m_xftDraw, centerX - dateWidth / 2, dateY, dateText, foreground.Get());
-        }
+        auto drawTime = [&](const std::string& text, int baseline, bool date) {
+            const int width = m_font.TextWidth(text);
+            if (width <= 0) return;
+            // Rounding the sample width keeps it stable as digits change.
+            int sampleWidth = std::min(geo.width, std::min(768, ((width + 31) / 32) * 32));
+            const int top = std::clamp(baseline - geo.y - m_font.Ascent(), 0, geo.height);
+            const int bottom = std::clamp(baseline - geo.y + m_font.Height() - m_font.Ascent(), top, geo.height);
+            auto colors = ContrastFor(i, date, {(geo.width - sampleWidth) / 2, top, sampleWidth, bottom - top});
+            const int x = centerX - width / 2;
+            if (colors.shadow)
+            {
+                TextColor shadow(display, visual, colormap, colors.ink ^ 0xffffffu);
+                m_font.DrawString(m_xftDraw, x + 1, baseline + 1, text, shadow.Get());
+            }
+            TextColor ink(display, visual, colormap, colors.ink);
+            m_font.DrawString(m_xftDraw, x, baseline, text, ink.Get());
+        };
+        if (m_showClock) drawTime(FormatNow(m_clockFormat), clockY, false);
+        if (m_showDate) drawTime(FormatNow(m_dateFormat), dateY, true);
 
         if (m_logoPixmap)
         {

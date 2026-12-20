@@ -248,8 +248,20 @@ void UiWindow::ClearFocus()
 
 void UiWindow::WatchFd(int fd, FdCallback callback)
 {
-    if (fd >= 0)
-        m_fdWatches.push_back({ fd, std::move(callback) });
+    if (fd < 0) return;
+    for (auto& watch : m_fdWatches)
+        if (watch.fd == fd || watch.fd < 0)
+        {
+            watch = {fd, std::move(callback)};
+            return;
+        }
+    m_fdWatches.push_back({fd, std::move(callback)});
+}
+
+void UiWindow::UnwatchFd(int fd)
+{
+    for (auto& watch : m_fdWatches)
+        if (watch.fd == fd) watch.fd = -1;
 }
 
 UiWindow::TimerId UiWindow::SetInterval(int intervalMs, TimerCallback callback)
@@ -843,10 +855,17 @@ void UiWindow::Run()
 
         drainXEvents();
 
-        for (std::size_t i = 0; i < m_fdWatches.size() && m_running; ++i)
+        for (std::size_t i = 0; i + 1 < pfds.size() && m_running; ++i)
         {
-            if (pfds[i + 1].revents & POLLIN)
-                m_fdWatches[i].callback();
+            const auto ready = pfds[i + 1];
+            if (m_fdWatches[i].fd < 0) continue;
+            if (ready.revents & (POLLIN | POLLERR | POLLHUP))
+            {
+                auto callback = m_fdWatches[i].callback;
+                callback();
+            }
+            if ((ready.revents & (POLLNVAL | POLLHUP)) && m_fdWatches[i].fd == ready.fd)
+                UnwatchFd(ready.fd);
         }
 
         // Index-based: a callback may register or cancel timers, which

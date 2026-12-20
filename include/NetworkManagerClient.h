@@ -53,6 +53,7 @@ struct NetworkDevice
     std::string interfaceName;
     NetworkDeviceKind kind = NetworkDeviceKind::Other;
     bool connected = false;
+    bool connecting = false;
     std::string activeConnectionName;
     std::string macAddress;
     IpAddressInfo ipv4;

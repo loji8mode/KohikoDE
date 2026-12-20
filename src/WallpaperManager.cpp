@@ -118,6 +118,7 @@ void WallpaperManager::Configure(
     const Config& config)
 {
     m_defaultPath = config.GetString("wallpaper.default", "");
+    m_lockPath = config.GetString("lockscreen.background_image");
     m_defaultMode = ImageRenderer::ParseMode(config.GetString("wallpaper.mode", "fill"), ImageScaleMode::Fill);
     m_backgroundColor = std::strtoul(
         config.GetString("wallpaper.background_color", "0x000000").c_str(), nullptr, 0);
@@ -305,6 +306,7 @@ void WallpaperManager::ApplyToRoot(
     // this - see its own comment for why calling it unconditionally on
     // every ApplyToRoot() (including a call the skip-check above just
     // turned into a no-op, or one Poll() itself triggered) is safe.
+    if (!m_lockPath.empty()) resolvedPaths.push_back(m_lockPath);
     RefreshWatches(resolvedPaths);
 }
 

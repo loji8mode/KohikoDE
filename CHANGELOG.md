@@ -1,5 +1,14 @@
 # KohikoDE Unified changelog
 
+## Version 0.23.6
+
+Release date: 2026-12-20
+
+- Center the panel clock on each output and add configurable CPU, temperature and keyboard indicators.
+- Render workspace, system tray and power controls with Cairo and Lucide.
+- Keep Audio, Bluetooth and Network tray popups live and preserve per-stream Audio controls.
+- Select lock-clock and date colors from the rendered wallpaper behind them.
+
 ## Version 0.23.5.2
 
 Release date: 2026-12-20

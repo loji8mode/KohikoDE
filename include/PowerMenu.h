@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Font.h"
+#include "UiTheme.h"
 #include "Types.h"
 
 #include <X11/Xlib.h>
@@ -104,14 +105,14 @@ private:
     Rect m_geometry;
     bool m_open = false;
 
-    unsigned long m_backgroundPixel = 0;
-    unsigned long m_foregroundPixel = 0;
-    unsigned long m_borderPixel = 0;
+    UiTheme m_theme;
+    Pixmap m_frame = None;
 
     struct Row
     {
         std::string label;
         std::string command;
+        std::string icon;
     };
 
     std::vector<Row> m_rows;

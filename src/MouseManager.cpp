@@ -190,7 +190,8 @@ bool WindowManager::HandleBarOrPowerMenuButtonPress(
         if (bar->WindowId() != event.window)
             continue;
 
-        if (bar->PowerButtonRect().Contains(Point{event.x, event.y}))
+        if (m_lockScreen.IsLocked()) return true;
+        if (event.button == Button1 && bar->PowerButtonRect().Contains(Point{event.x, event.y}))
         {
             if (m_powerMenu.IsOpen())
             {
@@ -201,7 +202,7 @@ bool WindowManager::HandleBarOrPowerMenuButtonPress(
                 Rect button = bar->PowerButtonRect();
 
                 Point anchor{
-                    bar->Geometry().x + button.x,
+                    bar->Geometry().x + button.Right(),
                     bar->Geometry().y + button.Bottom()
                 };
 
@@ -230,7 +231,8 @@ bool WindowManager::HandleBarOrPowerMenuButtonPress(
             // notice, the bar's highlight is refreshed by the same
             // path). Only the left button; a click that lands between or
             // beside the numbers does nothing.
-            if (int workspace = bar->WorkspaceAt(event.x, event.y))
+            if (bar->KeyboardRect().Contains({event.x, event.y})) m_panelKeyboard.Cycle();
+            else if (int workspace = bar->WorkspaceAt(event.x, event.y))
                 SwitchWorkspaceOnMonitor(*monitor, workspace);
         }
 

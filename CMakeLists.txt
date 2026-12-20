@@ -324,6 +324,12 @@ endif()
 
 enable_testing()
 
+add_executable(test_panel_system tests/test_panel_system.cpp src/PanelMetrics.cpp)
+target_include_directories(test_panel_system PRIVATE include)
+add_test(NAME PanelSystem COMMAND test_panel_system)
+add_test(NAME PanelLive COMMAND sh
+    ${CMAKE_SOURCE_DIR}/tests/test_panel_live.sh $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl>)
+
 add_executable(test_uidrawing tests/test_uidrawing.cpp)
 target_include_directories(test_uidrawing PRIVATE include)
 target_link_libraries(test_uidrawing PRIVATE PkgConfig::Rsvg ${X11_LIBRARIES})
@@ -495,7 +501,7 @@ add_executable(test_bar
     src/Logger.cpp
 )
 target_include_directories(test_bar PRIVATE ${CMAKE_SOURCE_DIR}/include ${X11_INCLUDE_DIR})
-target_link_libraries(test_bar PRIVATE ${X11_LIBRARIES} PkgConfig::Xft PkgConfig::Imlib2)
+target_link_libraries(test_bar PRIVATE ${X11_LIBRARIES} PkgConfig::Xft PkgConfig::Imlib2 PkgConfig::Rsvg)
 add_test(NAME Bar COMMAND test_bar)
 
 # Pure data-structure logic (no D-Bus connection involved - see the
@@ -813,6 +819,9 @@ if(KOHIKO_DESKTOP_APPS_AVAILABLE)
     # gracefully skipped by the script itself if any of that optional
     # runtime infrastructure isn't available.
     add_test(NAME NativeStartupLive COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_native_startup_live.sh $<TARGET_FILE_DIR:kohiko>)
+    add_test(NAME PanelDevicesLive COMMAND sh
+        ${CMAKE_SOURCE_DIR}/tests/test_panel_devices_live.sh
+        $<TARGET_FILE:kohiko> $<TARGET_FILE:kohiko-network-tray> $<TARGET_FILE:kohiko-bluetooth-tray>)
     add_test(
         NAME AudioNotificationLive
         COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_audio_notification_live.sh
