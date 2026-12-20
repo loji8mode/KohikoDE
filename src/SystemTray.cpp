@@ -156,7 +156,7 @@ void SystemTray::AttachTo(::Window bar)
 }
 
 void SystemTray::Reposition(
-    int barWidth,
+    int rightEdge,
     int barHeight,
     int maxWidth)
 {
@@ -171,7 +171,7 @@ void SystemTray::Reposition(
     }
 
     int width = std::min(Width(), std::max(0, maxWidth));
-    int x = std::max(0, barWidth - std::max(1, width) - m_margin);
+    int x = std::max(0, rightEdge - std::max(1, width));
     int y = std::max(0, (barHeight - m_iconSize) / 2);
     int clampedWidth = std::max(width, 1);
 

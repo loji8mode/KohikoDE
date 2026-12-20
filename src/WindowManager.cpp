@@ -1,5 +1,7 @@
 #include "WindowManager.h"
 #include "Applications.h"
+#include "CaptureState.h"
+#include <X11/Xatom.h>
 #include <X11/XKBlib.h>
 
 #include "Command.h"
@@ -116,6 +118,8 @@ void WindowManager::Initialize()
     // _NET_ACTIVE_WINDOW, which Manage()/Unmanage()/Focus() below keep
     // current from here on.
     m_ewmhCheckWindow = m_connection.InitializeEwmhSupport(m_atoms, "kohiko");
+    m_captureStateAtom = XInternAtom(m_connection.GetDisplay(), CaptureStateProperty, False);
+    m_captureWorkspaceAtom = XInternAtom(m_connection.GetDisplay(), CaptureWorkspaceProperty, False);
 
     if (Bar* primaryBar = BarFor(m_monitors.Primary()))
         m_tray.Initialize(m_connection, primaryBar->WindowId());
@@ -157,7 +161,10 @@ void WindowManager::Initialize()
             if (locked)
                 LockRecovery::NoteLocked();
             else
+            {
                 LockRecovery::NoteUnlocked();
+                PublishCaptureState(true);
+            }
         });
 
     // The other direction: `loginctl lock-session`/an equivalent
@@ -168,7 +175,7 @@ void WindowManager::Initialize()
     m_sessionLockBridge.SetLockRequestedCallback(
         [this]()
         {
-            m_lockScreen.Lock(m_monitors, m_wallpaperManager);
+            LockSession();
         });
 
     // Suspend integration without needing a DBus/logind sleep-signal
@@ -186,7 +193,7 @@ void WindowManager::Initialize()
         [this]()
         {
             if (LockScreenAutoOnSuspend())
-                m_lockScreen.Lock(m_monitors, m_wallpaperManager);
+                LockSession();
         });
 
     // LockRecovery::WasLockedAtLastExit() covers a case config alone
@@ -201,7 +208,7 @@ void WindowManager::Initialize()
     if (LockRecovery::WasLockedAtLastExit())
     {
         Logger::Info("the screen was locked when the previous session ended unexpectedly - locking again");
-        m_lockScreen.Lock(m_monitors, m_wallpaperManager);
+        LockSession();
     }
 
     // lockscreen.after=always additionally locks once right here, at
@@ -210,7 +217,7 @@ void WindowManager::Initialize()
     // for an account with no password configured, same as every other
     // call to Lock() - see its own comment.
     if (LockScreenAutoOnStartup())
-        m_lockScreen.Lock(m_monitors, m_wallpaperManager);
+        LockSession();
 
     m_windowRules = LoadWindowRules(m_config);
 
@@ -274,6 +281,8 @@ void WindowManager::Initialize()
     // focused before Kohiko last exited either, since nothing records
     // that. See SyncFocusToPointer()'s own comment.
     SyncFocusToPointer();
+    m_captureReady = true;
+    PublishCaptureState(true);
 }
 
 const SessionWindowState* WindowManager::ConsumeSessionRecord(WindowID id)
@@ -505,6 +514,54 @@ void WindowManager::CheckPendingXEmbedWindows()
     }
 }
 
+void WindowManager::PublishCaptureState(bool readable)
+{
+    // Cooperating readers compare this generation on both sides of a
+    // readback. Queue the closed state ahead of any protected drawing.
+    if (!m_ewmhCheckWindow || !m_captureStateAtom)
+        return;
+    std::vector<unsigned long> state{CaptureProtocolVersion, ++m_captureSerial,
+        readable && m_captureReady && !m_lockScreen.IsLocked(),
+        static_cast<unsigned long>(m_workspaces.Count())};
+    for (const auto& monitor : m_monitors.All())
+    {
+        const auto& rect = monitor->Geometry();
+        const auto* workspace = monitor->ActiveWorkspace();
+        if (workspace && rect.x >= 0 && rect.y >= 0 && rect.width > 0 && rect.height > 0)
+        {
+            const auto* panel = BarFor(*monitor);
+            state.insert(state.end(), {static_cast<unsigned long>(rect.x),
+                static_cast<unsigned long>(rect.y), static_cast<unsigned long>(rect.width),
+                static_cast<unsigned long>(rect.height), static_cast<unsigned long>(workspace->Id()),
+                panel ? panel->WindowId() : None});
+        }
+    }
+    XChangeProperty(m_connection.GetDisplay(), m_ewmhCheckWindow, m_captureStateAtom, XA_CARDINAL,
+                    32, PropModeReplace, reinterpret_cast<const unsigned char*>(state.data()),
+                    static_cast<int>(state.size()));
+    m_connection.Flush();
+}
+
+void WindowManager::AssignWindowWorkspace(ManagedWindow* window, int id)
+{
+    window->SetWorkspace(id);
+    const auto workspace = static_cast<unsigned long>(id);
+    XChangeProperty(m_connection.GetDisplay(), window->Id(), m_captureWorkspaceAtom, XA_CARDINAL,
+                    32, PropModeReplace, reinterpret_cast<const unsigned char*>(&workspace), 1);
+}
+
+void WindowManager::LockSession()
+{
+    if (m_lockScreen.IsLocked())
+        return;
+    PublishCaptureState(false);
+    for (const auto& [monitor, bar] : m_bars)
+        bar->Hover({-1, -1});
+    m_lockScreen.Lock(m_monitors, m_wallpaperManager);
+    if (!m_lockScreen.IsLocked())
+        PublishCaptureState(true);
+}
+
 void WindowManager::CheckIdleTimeoutLock()
 {
     // Same full opt-out lockscreen.after=never already gives the
@@ -522,7 +579,7 @@ void WindowManager::CheckIdleTimeoutLock()
         return;
 
     if (m_idleWatcher.IdleTime(m_connection.GetDisplay()) >= std::chrono::minutes(minutes))
-        m_lockScreen.Lock(m_monitors, m_wallpaperManager);
+        LockSession();
 }
 
 bool WindowManager::IsAnyVisibleWindowFullscreen() const
@@ -1071,6 +1128,7 @@ void WindowManager::HandleMonitorEvent(const XEvent& event)
     // rotation change on an already-known output still needs work
     // areas recomputed and everything re-Arrange()d against the new
     // geometry, even though no monitor was actually added or removed.
+    PublishCaptureState(false);
     m_monitors.HandleXEvent(event);
 
     Logger::Info(
@@ -1079,6 +1137,7 @@ void WindowManager::HandleMonitorEvent(const XEvent& event)
         " connected) - re-arranging");
 
     HandleMonitorTopologyChanged();
+    PublishCaptureState(true);
 }
 
 bool WindowManager::HandleModalKeyPress(const XKeyEvent& event)
@@ -1200,7 +1259,7 @@ void WindowManager::Execute(const Command& command)
         case CommandType::Lock:
 
             if (LockScreenManualAllowed())
-                m_lockScreen.Lock(m_monitors, m_wallpaperManager);
+                LockSession();
 
             break;
 
@@ -1438,7 +1497,7 @@ void WindowManager::UpdateFloatingDrag(ManagedWindow* window, const Point& curso
     int newWorkspaceId = under->ActiveWorkspace()->Id();
 
     if (window->Workspace() != newWorkspaceId)
-        window->SetWorkspace(newWorkspaceId);
+        AssignWindowWorkspace(window, newWorkspaceId);
 
     window->SetMonitor(under->Id());
 
@@ -1485,7 +1544,7 @@ void WindowManager::EndFloatingDrag(ManagedWindow* window, const Point& cursor)
     window->SetMonitor(finalMonitor.Id());
 
     if (finalMonitor.ActiveWorkspace())
-        window->SetWorkspace(finalMonitor.ActiveWorkspace()->Id());
+        AssignWindowWorkspace(window, finalMonitor.ActiveWorkspace()->Id());
 
     m_activeDragWindow = nullptr;
 
@@ -1834,7 +1893,7 @@ void WindowManager::Manage(WindowID id, bool skipXEmbedCheck, bool adopted)
     // this; a plain top-level window keeps it as-is, landing on
     // whichever monitor/workspace the user was actually looking at
     // when they opened it.
-    window->SetWorkspace(FocusedWorkspaceId());
+    AssignWindowWorkspace(window, FocusedWorkspaceId());
     window->SetMonitor(FocusedMonitor().Id());
     window->SetBorderWidth(m_config.GetInt("general.border_size", 2));
 
@@ -1910,12 +1969,12 @@ void WindowManager::Manage(WindowID id, bool skipXEmbedCheck, bool adopted)
         window->Role().empty() && !isTransient && !isFloatingType
     };
     if (int target = m_placement.Active().Workspace(request))
-        window->SetWorkspace(target);
+        AssignWindowWorkspace(window, target);
     else if (request.opportunity && m_monitors.All().size() > 1)
     {
         auto preferred = m_placement.Prediction(request.key, "monitor");
         if (auto* output = m_monitors.FindByName(preferred); output && output->ActiveWorkspace())
-            window->SetWorkspace(output->ActiveWorkspace()->Id());
+            AssignWindowWorkspace(window, output->ActiveWorkspace()->Id());
     }
 
     // Window Placement: a transient/dialog always follows its parent's
@@ -2064,7 +2123,7 @@ void WindowManager::Manage(WindowID id, bool skipXEmbedCheck, bool adopted)
 
                 if (target != 0 && target != currentWorkspace)
                 {
-                    window->SetWorkspace(target);
+                    AssignWindowWorkspace(window, target);
                     placed = TryTile(window, target, targetMonitor);
 
                     if (placed)
@@ -2078,7 +2137,7 @@ void WindowManager::Manage(WindowID id, bool skipXEmbedCheck, bool adopted)
                     }
                     else
                     {
-                        window->SetWorkspace(currentWorkspace);
+                        AssignWindowWorkspace(window, currentWorkspace);
                     }
                 }
             }
@@ -2582,6 +2641,7 @@ void WindowManager::SwitchWorkspaceOnMonitor(Monitor& monitor, int id)
         return;
     }
 
+    PublishCaptureState(false);
     monitor.SetWorkspace(&m_workspaces.Get(id));
 
     // The wallpaper for this monitor may now be different (see
@@ -2618,6 +2678,7 @@ void WindowManager::SwitchWorkspaceOnMonitor(Monitor& monitor, int id)
     // shortcut, taskbar click, `kohikoctl dispatch workspace N` - ends
     // here, so this is the one place that needs to know.
     ReconcileModalsAfterWorkspaceChange();
+    PublishCaptureState(true);
 }
 
 void WindowManager::ShowNotificationOnMonitor(Monitor& monitor, const std::string& text)
@@ -2759,7 +2820,7 @@ void WindowManager::MoveFocusedToWorkspace(int id)
         m_workspaces.Get(oldWorkspaceId).Tree().Remove(window, oldTilingArea, innerGap);
     }
 
-    window->SetWorkspace(id);
+    AssignWindowWorkspace(window, id);
 
     if (wasTiled && !TryTile(window, id, referenceMonitor))
     {
@@ -2907,7 +2968,7 @@ void WindowManager::MoveWindowToMonitor(ManagedWindow* window, Monitor& target)
         m_workspaces.Get(oldWorkspaceId).Tree().Remove(window, oldTilingArea, innerGap);
     }
 
-    window->SetWorkspace(targetWorkspaceId);
+    AssignWindowWorkspace(window, targetWorkspaceId);
     window->SetMonitor(target.Id());
 
     if (wasTiled || wasFullscreenTile)
@@ -2992,7 +3053,7 @@ void WindowManager::ToggleFloating()
         // floating window on the focused monitor's current workspace.
         m_scratchpad.Forget(window->Id());
         window->SetFloatingGeometry(window->Geometry());
-        window->SetWorkspace(FocusedWorkspaceId());
+        AssignWindowWorkspace(window, FocusedWorkspaceId());
         window->SetMonitor(FocusedMonitor().Id());
         window->SetState(WindowState::Floating);
     }
@@ -3935,7 +3996,7 @@ bool WindowManager::TryTile(ManagedWindow* window, int workspaceId, Monitor& ref
     if (!m_workspaces.Get(workspaceId).Tree().Insert(window, tilingArea, innerGap, floorWidth, floorHeight))
         return false;
 
-    window->SetWorkspace(workspaceId);
+    AssignWindowWorkspace(window, workspaceId);
     window->SetState(WindowState::Tiled);
 
     // A freshly-tiled window starts this tile's "is it fighting its
@@ -4039,7 +4100,7 @@ void WindowManager::ApplyTilingMisbehaviorFallback(ManagedWindow* window)
             targetWorkspace = candidate;
     }
 
-    window->SetWorkspace(targetWorkspace);
+    AssignWindowWorkspace(window, targetWorkspace);
     window->SetState(WindowState::Floating);
 
     Monitor* shownOn = MonitorShowing(targetWorkspace);
@@ -4511,10 +4572,10 @@ void WindowManager::ConfigurePanel(const Config& config)
 void WindowManager::UpdatePanelStatus()
 {
     const auto sample = m_panelMetrics.Values();
-    const auto key = m_panelKeyboard.Label(), description = m_panelKeyboard.Description();
+    const auto key = m_panelKeyboard.Label();
     for (auto& [monitor, bar] : m_bars)
     {
-        bar->SetPanelState(sample, key, description);
+        bar->SetPanelState(sample, key);
         bar->Redraw();
     }
 }

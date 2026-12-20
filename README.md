@@ -1,6 +1,6 @@
 # KohikoDE Unified
 
-**Current version: 0.23.6.1**
+**Current version: 0.23.7**
 
 KohikoDE is an X11 desktop for Arch Linux with a single BSP window manager and two placement modes. It includes a panel, XEmbed tray, launcher, notepad, lock screen, clipboard keeper and native Settings, Audio, Network and Bluetooth apps.
 
@@ -112,9 +112,15 @@ See the [Stage 5.1 report](docs/STAGE-5.1.md) for comparisons, benchmark results
 
 ## Panel and system controls
 
-The clock sits at each output's horizontal center. **Kohiko Settings → Bar** has independent controls for CPU utilization, CPU temperature and the active keyboard layout. Hover over the clock for the date, and over a CPU indicator for sample or sensor details. A dash means a reading is unavailable. Click the keyboard label to cycle through the groups already configured on the X server.
+The clock sits at each output's horizontal center. **Kohiko Settings → Bar** has independent controls for CPU utilization, CPU temperature and the active keyboard layout. Hover over the clock to open the compact date popup. A dash means a reading is unavailable. Click the keyboard label to cycle through the groups already configured on the X server.
 
-Right-click the Audio tray icon for the default output's volume and mute controls. Open Sound Settings for output and input selection and independent application playback controls. Audio, Bluetooth, and Network panels follow state changes while open. The lock screen chooses black or white clock and date text from the rendered area behind each. See the [Stage 6 report](docs/STAGE-6.md).
+Right-click the Audio tray icon for the default output's volume and mute controls. Open Sound Settings for output and input selection and independent application playback controls. Audio, Bluetooth, and Network panels follow state changes while open. The lock screen centers its bold clock, date and password field as one group and chooses black or white text from the wallpaper behind each line. See the [Stage 6 report](docs/STAGE-6.md).
+
+## Screen sharing on X11
+
+Open **Kohiko Share** to choose a monitor, an individual window, or a workspace. Window previews show the selected window's own pixels. A monitor preview includes the displayed desktop and popups. A workspace preview pauses when the workspace is hidden or the output boundary is ambiguous. Keep monitor and workspace previews on another output to avoid capturing the preview recursively.
+
+Kohiko Share pauses when the session locks. A separate X11 application's direct screen capture is outside this protection. The preview can be offered as an application window to a conferencing client that accepts it. Discord source enumeration and remote reception are pending physical verification. See the [Stage 7 compatibility report](docs/STAGE-7.md).
 
 ## Interactive Settings
 
@@ -140,7 +146,7 @@ make DESTDIR="$stage" install
 find "$stage" -type f | sort
 ```
 
-A complete build includes 12 binaries plus the session script and private opener bridge. Check the staged bin directory because missing optional packages can omit native apps. CMake is also supported with `cmake -S . -B build-cmake -G Ninja` and `cmake --build build-cmake -j3`. Use separate Make and CMake build directories. See [testing](TESTING.md) before trying a session.
+A complete build includes 13 binaries plus the session script and private opener bridge. Kohiko Share requires the optional XRandR, XComposite, XDamage, XFixes and Xext development libraries. Check the staged bin directory because missing optional packages can omit native apps. CMake is also supported with `cmake -S . -B build-cmake -G Ninja` and `cmake --build build-cmake -j3`. Use separate Make and CMake build directories. See [testing](TESTING.md) before trying a session.
 
 ## Install and start
 

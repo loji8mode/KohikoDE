@@ -74,6 +74,8 @@ bool Config::ValidInteger(const std::string& key, int value)
     if (key == "general.inner_gap" || key == "general.outer_gap") return value >= 0 && value <= 4096;
     if (key == "general.min_tile_width" || key == "general.min_tile_height")
         return value >= 1 && value <= 65535;
+    if (key == "lockscreen.clock_size") return value >= 24 && value <= 96;
+    if (key == "lockscreen.date_size") return value >= 10 && value <= 36;
     if (key == "lockscreen.idle_timeout_minutes") return value >= 0 && value <= 35791;
     if (key == "general.tiling_misbehavior_threshold") return value >= 1;
     return true;

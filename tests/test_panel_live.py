@@ -9,7 +9,7 @@ import tempfile
 import time
 
 from PIL import Image, ImageDraw
-from Xlib import X, display, error
+from Xlib import X, XK, display, error, protocol
 from Xlib.ext import xtest
 
 WM, CTL = sys.argv[1:3]
@@ -53,6 +53,7 @@ def main(profile):
             f'workspace.count={64 if narrow else 10}\n'
             'lockscreen.clock_format=12:34\nlockscreen.date_format=Test date\n'
             'lockscreen.font=monospace:pixelsize=22\nlockscreen.show_username=false\n'
+            'lockscreen.field_color=0x313244\n'
             f'power.shutdown_command={mock_power}\npower.restart_command={mock_power}\n'
             f'power.suspend_command={mock_power}\n')
     path = profile / 'background.png'
@@ -97,6 +98,20 @@ def main(profile):
         dc.xtest_fake_input(X.ButtonRelease, 1)
         dc.sync()
 
+    def move(x, y):
+        dc.xtest_fake_input(X.MotionNotify, x=x, y=y)
+        dc.sync()
+
+    def key(name):
+        code = dc.keysym_to_keycode(XK.string_to_keysym(name))
+        dc.xtest_fake_input(X.KeyPress, code)
+        dc.xtest_fake_input(X.KeyRelease, code)
+        dc.sync()
+
+    def date_popup():
+        return next((w for w in root.query_tree().children if w.get_wm_name() == 'Kohiko date'
+                     and w.get_attributes().map_state == X.IsViewable), None)
+
     lib = CDLL('libX11.so.6')
     lib.XOpenDisplay.argtypes = [c_char_p]
     lib.XOpenDisplay.restype = c_void_p
@@ -120,6 +135,51 @@ def main(profile):
         assert len(set(clock)) > 10
         shot('panel-narrow' if narrow else 'panel-both-metrics', bar)
         original = config.read_text()
+        move(mid, 12)
+        date = wait(date_popup, 'clock hover did not map the date popup')
+        popup = date.get_geometry()
+        assert abs(popup.x + popup.width / 2 - mid) <= 1 and popup.y >= 26
+        assert popup.width < 230 and 30 <= popup.height <= 44
+        wait(lambda: len(set(grab(date).get_flattened_data())) > 25, 'date Cairo and Xft pixels')
+        if not narrow:
+            shot('date-popup', root)
+        for x in (mid - 55, mid + 68, width - 44):
+            move(x, 13)
+            wait(lambda: not date_popup(), 'obsolete hover tooltip')
+            time.sleep(.075)
+            assert not date_popup()
+        move(mid, 12)
+        wait(date_popup, 'date hover re-entry')
+        move(mid, 80)
+        wait(lambda: not date_popup(), 'date popup did not dismiss outside')
+        if not narrow:
+            atom = dc.intern_atom
+            owner = dc.get_selection_owner(atom('_NET_SYSTEM_TRAY_S0'))
+            icons = []
+            for _ in range(3):
+                icon = root.create_window(0, 0, 16, 16, 0, X.CopyFromParent, X.InputOutput,
+                                          background_pixel=0x275a75)
+                owner.send_event(protocol.event.ClientMessage(window=owner, client_type=atom('_NET_SYSTEM_TRAY_OPCODE'),
+                                 data=(32, [0, 0, icon.id, 0, 0])))
+                icons.append(icon)
+            dc.sync()
+            wait(lambda: all(icon.query_tree().parent != root for icon in icons), 'tray icons were not embedded')
+            tray = icons[0].query_tree().parent
+            bounds = tray.get_geometry()
+            assert bounds.x + bounds.width == width - 30, bounds
+            for a, b in zip(icons, icons[1:]):
+                left, right = a.get_geometry(), b.get_geometry()
+                assert 2 <= right.x - left.x - left.width <= 4, (left, right)
+            for i, icon in enumerate(icons):
+                ink = icon.create_gc(foreground=(0xffa774, 0x75d6af, 0xa18ff7)[i])
+                icon.fill_rectangle(ink, 4, 4, 12, 12)
+                ink.free()
+            dc.sync()
+            shot('panel-tray-spacing', bar)
+            for icon in icons:
+                icon.destroy()
+            dc.sync()
+            wait(lambda: not tray.query_tree().children, 'tray icons remained embedded')
         for option, name, offset in [('bar.show_cpu', 'panel-no-cpu', -98),
                                      ('bar.show_cpu_temperature', 'panel-no-temperature', 43)]:
             span = (mid + offset, 2, 52, 21)
@@ -195,7 +255,7 @@ def main(profile):
         # the clock area. This also exercises the fill crop of an overwide image.
         frame = Image.new('RGB', (width + 160, height), (9,12,20) if state != 'dark' else (240,240,240))
         draw = ImageDraw.Draw(frame)
-        cy, cx = height // 2 - 200, (width + 160) // 2
+        cy, cx = height // 2 - 81, (width + 160) // 2
         draw.rectangle((cx - 175, cy - 30, cx + 175, cy + 69), fill=background)
         if state == 'mixed':
             for x in range(cx - 61, cx + 71, 21):
@@ -208,12 +268,40 @@ def main(profile):
             wait(lambda: bool(ipc('mode')), 'WM IPC ready after restart')
             started = time.monotonic()
             assert ipc('dispatch','lock') == 'ok'
-            box = (width // 2 - 70, cy - 23, 140, 62)
+            box = (width // 2 - 95, cy - 23, 190, 68)
             pixels = wait(lambda: grab(root,*box) if Counter(grab(root,*box).get_flattened_data())[ink] > 12 else None,
                           f'{state} lock clock failed relative contrast')
             assert Counter(pixels.get_flattened_data())[ink] > 12
             print(f'Lock {state} request-to-contrast pixels {1000 * (time.monotonic() - started):.2f} ms')
+            rows = [y for y in range(pixels.height) if any(pixels.getpixel((x, y)) == ink for x in range(pixels.width))]
+            assert rows[-1] - rows[0] >= 35, 'clock did not render at the larger font size'
             shot(f'lock-{state}', root)
+            if state == 'bright':
+                field_color = (49, 50, 68)
+                center = width // 2
+                field_strip = grab(root, center + 130, height // 2, 1, 115)
+                filled = [y for y, color in enumerate(field_strip.get_flattened_data()) if color == field_color]
+                assert len(filled) == 46, filled
+                field_y = height // 2 + filled[0] - 2
+                field = (center - 154, field_y, 308, 50)
+                empty = grab(root, *field)
+                assert empty.getpixel((0, 0)) != field_color
+                assert empty.getpixel((42, 25)) == field_color
+                middle = empty.crop((80, 8, 228, 42))
+                text = [(i % middle.width, i // middle.width)
+                        for i, color in enumerate(middle.get_flattened_data()) if color != field_color]
+                assert text and abs((min(x for x, _ in text) + max(x for x, _ in text)) / 2 - 74) < 4
+                for name in 'abc':
+                    key(name)
+                def masked_field():
+                    typed = grab(root, *field)
+                    return (set(typed.crop((80, 8, 228, 42)).get_flattened_data()) == {field_color} and
+                            len(set(typed.crop((12, 8, 69, 41)).get_flattened_data())) > 3)
+                wait(masked_field, 'masked password did not replace the empty placeholder')
+                shot('lock-masked-dummy', root)
+                for _ in 'abc':
+                    key('BackSpace')
+                wait(lambda: grab(root, *field).tobytes() == empty.tobytes(), 'empty placeholder did not return')
         finally:
             stop(proc)
     print('PASS: exact clock reservation, indicator visibility, live XKB groups, power dismissal and rendered wallpaper contrast')

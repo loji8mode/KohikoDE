@@ -1,5 +1,14 @@
 # KohikoDE Unified changelog
 
+## Version 0.23.7
+
+Release date: 2026-12-20
+
+- Added opt-in X11 monitor, window and visible-workspace previews with the active cursor theme and cooperative lock-screen exclusion.
+- Redesigned the clock’s date popup, removed CPU and keyboard hover details, and adjusted right-hand panel spacing.
+- Redesigned the lock screen’s typography and rounded password field, with contrast measured behind the larger clock and date.
+- Added dual-output X11 capture tests. Discord preview and receiver verification remain pending.
+
 ## Version 0.23.6.1
 
 Release date: 2026-12-20

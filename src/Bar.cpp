@@ -73,6 +73,7 @@ void Bar::Configure(
     const auto previous = m_geometry;
     m_height = config.GetInt("general.bar_height", 26);
 
+    m_outputHeight = monitorGeometry.height;
     m_geometry = monitorGeometry;
     m_geometry.height = m_height;
 
@@ -185,11 +186,10 @@ void Bar::SetWorkspaceState(std::uint64_t occupied, std::uint64_t urgent)
     m_urgent = urgent;
 }
 
-void Bar::SetPanelState(const PanelValues& metrics, const std::string& layout, const std::string& description)
+void Bar::SetPanelState(const PanelValues& metrics, const std::string& layout)
 {
     m_metrics = metrics;
     m_keyboard = layout;
-    m_keyboardDescription = description;
 }
 void Bar::ShowNotification(
     const std::string& text,
@@ -263,19 +263,22 @@ void Bar::Redraw(bool forceFullRepaint)
     const int clockWidth = std::clamp(m_clockWidth, 1, std::max(1, width - 68));
     const int middle = (width - clockWidth) / 2;
     const int icon = std::max(5, std::min(18, m_height - 6));
-    const int power = std::min(width, std::max(25, icon + 10));
-    const int kbd = 42;
+    constexpr int gap = 4;
+    const int power = std::min(width, std::max(22, icon + 8));
+    const int kbd = std::max(30, m_font.TextWidth(m_keyboard) + 12);
     const int badge = std::max(62, m_font.TextWidth("100 °C") + 25);
-    const int freeRight = std::max(0, width - power - (middle + clockWidth));
+    const int trayEnd = std::max(0, width - power - gap);
+    const int freeRight = std::max(0, trayEnd - (middle + clockWidth) - gap);
     const int requestedTray = m_tray ? m_tray->Width() : 0;
-    const int showKbd = m_showKeyboard && !m_keyboard.empty() && freeRight >= kbd + 8 &&
-                        requestedTray <= freeRight - kbd - 8 ? kbd : 0;
-    const int trayWidth = std::min(requestedTray, std::max(0, freeRight - showKbd - 8));
-    const int trayStart = width - power - trayWidth - 6;
-    m_right[0] = showKbd ? Rect{trayStart - showKbd, 0, showKbd, m_height} : Rect{};
+    const int trayGap = requestedTray ? gap : 0;
+    const int showKbd = m_showKeyboard && !m_keyboard.empty() &&
+                        requestedTray + trayGap + kbd <= freeRight ? kbd : 0;
+    const int trayWidth = std::min(requestedTray, std::max(0, freeRight - (showKbd ? showKbd + trayGap : 0)));
+    const int trayStart = trayEnd - trayWidth;
+    m_right[0] = showKbd ? Rect{trayStart - trayGap - showKbd, 0, showKbd, m_height} : Rect{};
     m_right[1] = {width - power, 0, power, m_height};
     m_center[1] = {middle, 0, clockWidth, m_height};
-    int tempEnd = showKbd ? m_right[0].x : trayStart;
+    const int tempEnd = showKbd ? m_right[0].x : trayStart;
     m_center[2] = m_showTemp && middle + clockWidth + badge + 5 <= tempEnd
         ? Rect{middle + clockWidth + 2, 0, badge, m_height} : Rect{};
     m_center[0] = m_showCpu && middle >= badge + 82
@@ -298,7 +301,7 @@ void Bar::Redraw(bool forceFullRepaint)
     const bool layout = m_invalid || m_lastCenter != m_center || m_lastRight != m_right || m_leftWidth != leftWidth;
     const bool left = layout || leftKey != m_drawnLeft;
     const bool right = layout || m_drawnKeyboard != m_keyboard;
-    if (m_tray) m_tray->Reposition(width - power, m_height, trayWidth);
+    if (m_tray) m_tray->Reposition(trayEnd, m_height, trayWidth);
     if (forceFullRepaint && !layout)
         XCopyArea(display, m_backing, m_window, m_gc, 0, 0, width, m_height, 0, 0);
     if (!left && !right && centerText == m_centerText)
@@ -407,54 +410,58 @@ void Bar::HideTip()
 
 void Bar::Hover(Point point)
 {
-    std::string text;
-    Rect cell;
-    if (m_center[0].Contains(point))
-    {
-        cell = m_center[0];
-        text = m_metrics.cpu ? "Total CPU utilization · 2-second sample" : "CPU utilization unavailable";
-    }
-    else if (m_center[2].Contains(point))
-    {
-        cell = m_center[2];
-        text = m_metrics.temperature ? m_metrics.sensor : "CPU temperature sensor unavailable";
-    }
-    else if (m_center[1].Contains(point))
-    {
-        cell = m_center[1];
-        text = FormatTime(m_dateFormat);
-    }
-    else if (m_right[0].Contains(point))
-    {
-        cell = m_right[0];
-        text = m_keyboardDescription;
-    }
-    if (text.empty()) { HideTip(); return; }
+    const auto& clock = m_center[1];
+    if (!clock.Contains(point)) { HideTip(); return; }
+    auto text = FormatTime(m_dateFormat);
+    if (text.empty() || m_geometry.width < 48 || m_height >= m_outputHeight) { HideTip(); return; }
     if (text == m_tipText) return;
     m_tipText = text;
-    auto display = m_connection.GetDisplay();
+
+    auto* display = m_connection.GetDisplay();
     const int screen = m_connection.Screen();
-    auto visual = DefaultVisual(display, screen);
-    int w = std::clamp(m_font.TextWidth(text) + 18, 1, m_geometry.width);
-    int x = std::clamp(cell.CenterX() - w / 2, 0, m_geometry.width - w);
-    const int h = m_font.Height() + 12;
+    auto* visual = DefaultVisual(display, screen);
+    const int height = std::max(32, m_font.Height() + 14);
+    const int width = std::min(m_geometry.width, m_font.TextWidth(text) + 52);
+    const int left = std::clamp(clock.CenterX() - width / 2, 0, m_geometry.width - width);
+    const int top = std::min(m_height + 3, std::max(m_height, m_outputHeight - height));
     if (!m_tip)
     {
         XSetWindowAttributes attrs{};
         attrs.override_redirect = True;
-        attrs.background_pixel = m_theme.surface;
-        m_tip = XCreateWindow(display, m_connection.Root(), 0, 0, w, h, 0, CopyFromParent,
-                             InputOutput, visual, CWOverrideRedirect | CWBackPixel, &attrs);
+        m_tip = XCreateWindow(display, m_connection.Root(), 0, 0, width, height, 0, CopyFromParent,
+                             InputOutput, visual, CWOverrideRedirect, &attrs);
+        XStoreName(display, m_tip, "Kohiko date");
     }
-    XSetWindowBackground(display, m_tip, m_theme.surface);
-    XMoveResizeWindow(display, m_tip, m_geometry.x + x, m_geometry.y + m_height, w, h);
+
+    const auto backing = XCreatePixmap(display, m_tip, width, height, DefaultDepth(display, screen));
+    {
+        UiPaintFrame paint(display, backing, visual, width, height);
+        UiRound(display, backing, m_gc, {0, 0, width, height}, m_theme.background, 0);
+        UiRound(display, backing, m_gc, {0, 0, width, height}, m_theme.border, 10);
+        UiRound(display, backing, m_gc, {1, 1, width - 2, height - 2}, m_theme.surface, 9);
+        UiRound(display, backing, m_gc, {8, (height - 24) / 2, 24, 24}, m_theme.surfaceActive, 6);
+        UiSymbol(display, backing, m_gc, {11, (height - 18) / 2, 18, 18}, "calendar-days", m_theme.accent);
+        auto map = DefaultColormap(display, screen);
+        auto* draw = XftDrawCreate(display, backing, visual, map);
+        TextColor ink(display, visual, map, m_theme.foreground);
+        auto label = text;
+        const int available = std::max(0, width - 49);
+        if (m_font.TextWidth(label) > available)
+        {
+            while (!label.empty() && m_font.TextWidth(label + "…") > available)
+                label.resize(Utils::Utf8PrevBoundary(label, label.size()));
+            if (!label.empty()) label += "…";
+        }
+        const int baseline = (height - m_font.Height()) / 2 + m_font.Ascent();
+        m_font.DrawString(draw, 39, baseline, label, ink.Get());
+        XftDrawDestroy(draw);
+    }
+    XMoveResizeWindow(display, m_tip, m_geometry.x + left, m_geometry.y + top, width, height);
+    UiShapeWindow(display, m_tip, width, height, 10);
+    XSetWindowBackgroundPixmap(display, m_tip, backing);
+    XFreePixmap(display, backing);
     XMapRaised(display, m_tip);
     XClearWindow(display, m_tip);
-    auto map = DefaultColormap(display, screen);
-    auto* draw = XftDrawCreate(display, m_tip, visual, map);
-    TextColor color(display, visual, map, m_theme.foreground);
-    m_font.DrawString(draw, 9, 6 + m_font.Ascent(), text, color.Get());
-    XftDrawDestroy(draw);
     XFlush(display);
 }
 

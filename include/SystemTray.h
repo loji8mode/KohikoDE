@@ -43,11 +43,10 @@ public:
     void AttachTo(::Window bar);
 
     // Called by Bar::Redraw() every time it redraws: repositions the
-    // container flush against the right edge of a `barWidth` x
-    // `barHeight` bar, and resizes docked icons if the bar's height
+    // container at the given trailing edge, and resizes docked icons if the bar's height
     // changed (e.g. after a config reload).
     void Reposition(
-        int barWidth,
+        int rightEdge,
         int barHeight,
         int maxWidth = 32767
     );
@@ -127,7 +126,6 @@ private:
 
     int m_iconSize = 20;
     int m_iconSpacing = 4;
-    int m_margin = 6;
     int m_barHeight = 26;
 
     // What the container was last actually positioned/sized to (see

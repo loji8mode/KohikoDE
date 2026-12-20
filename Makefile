@@ -55,7 +55,7 @@ DESKTOP_APP_ONLY_SRC := src/PipeWireClient.cpp src/NetworkManagerClient.cpp src/
 # ChooseWindowModel.cpp has no X11 in it but is part of that tool only.
 CHOOSER_SRC := src/ChooseWindowDialog.cpp src/ChooseWindowModel.cpp
 
-GUI_ONLY_SRC := src/OpenWithDialog.cpp src/ColorPicker.cpp src/FolderPicker.cpp src/SettingsWindow.cpp src/SettingsDialogs.cpp src/SettingsFormat.cpp src/SettingsInteractive.cpp src/SettingsKeyboard.cpp src/SettingsBindings.cpp src/SettingsAutostart.cpp src/SettingsWallpaper.cpp src/WallpaperPicker.cpp src/WallpaperPreview.cpp src/ShortcutEditor.cpp src/WindowRuleDraft.cpp $(CHOOSER_SRC) $(DESKTOP_SHARED_SRC) $(DESKTOP_APP_ONLY_SRC)
+GUI_ONLY_SRC := src/ScreenCapture.cpp src/OpenWithDialog.cpp src/ColorPicker.cpp src/FolderPicker.cpp src/SettingsWindow.cpp src/SettingsDialogs.cpp src/SettingsFormat.cpp src/SettingsInteractive.cpp src/SettingsKeyboard.cpp src/SettingsBindings.cpp src/SettingsAutostart.cpp src/SettingsWallpaper.cpp src/WallpaperPicker.cpp src/WallpaperPreview.cpp src/ShortcutEditor.cpp src/WindowRuleDraft.cpp $(CHOOSER_SRC) $(DESKTOP_SHARED_SRC) $(DESKTOP_APP_ONLY_SRC)
 
 SRC := $(filter-out $(GUI_ONLY_SRC),$(wildcard src/*.cpp))
 OBJ := $(patsubst src/%.cpp,build/%.o,$(SRC))
@@ -136,6 +136,16 @@ INDEX_OBJ := build/AppIndex.o build/DesktopEntry.o build/IniFile.o build/IconRes
 APP_OBJ := $(INDEX_OBJ) build/Applications.o
 all: kohiko kohiko-open kohikoctl kohiko-settings kohiko-choose-window kohiko-clipboard
 
+# The optional X11 preview uses installed development libraries only.
+CAPTURE_EXTENSIONS := xrandr xcomposite xdamage xfixes xext
+ifeq ($(shell pkg-config --exists $(CAPTURE_EXTENSIONS) && echo yes),yes)
+CAPTURE_LIBS := $(shell pkg-config --libs $(CAPTURE_EXTENSIONS))
+CAPTURE_TARGET := kohiko-share
+all: $(CAPTURE_TARGET)
+
+endif
+
+
 ifeq ($(KOHIKO_HAVE_PIPEWIRE)-$(KOHIKO_HAVE_DBUS_PKG)-$(KOHIKO_HAVE_LIBRSVG),yes-yes-yes)
 all: kohiko-audio kohiko-network kohiko-bluetooth kohiko-audio-tray kohiko-network-tray kohiko-bluetooth-tray
 else
@@ -166,6 +176,14 @@ kohikoctl: tools/kohikoctl.cpp src/IpcPath.cpp src/AutologinConfigurator.cpp src
 # The command-line opener and Settings share one GIO integration layer.
 UI_OBJ := build/UiWidget.o build/UiWindow.o build/UiIconCache.o build/SvgRenderer.o build/Config.o build/Font.o build/TextEdit.o build/OperationWorker.o
 UI_LIBS := -lX11 -lImlib2 $(GIO_LIBS) $(RSVG_LIBS) $(shell pkg-config --libs xft fontconfig)
+ifneq ($(CAPTURE_TARGET),)
+kohiko-share: $(APP_OBJ) $(UI_OBJ) build/SettingsDialogs.o build/SettingsFormat.o build/ScreenCapture.o build/kohiko-share-main.o
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(UI_LIBS) $(CAPTURE_LIBS)
+
+build/kohiko-share-main.o: tools/kohiko-share.cpp | build
+	$(CXX) $(CXXFLAGS) $(DEPFLAGS) $(INCLUDES) -c $< -o $@
+endif
+
 kohiko-open: $(APP_OBJ) $(UI_OBJ) build/OpenWithDialog.o build/kohiko-open-main.o
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(UI_LIBS)
 
@@ -299,6 +317,9 @@ test: all build/test_settings_models build/test_panel_system build/test_uidrawin
 	./build/test_panel_system
 	./build/test_settings_models
 	sh tests/test_panel_live.sh
+ifneq ($(CAPTURE_TARGET),)
+	sh tests/test_capture_live.sh
+endif
 	sh tests/test_interactive_settings.sh
 	sh tests/test_managed_startup_live.sh
 	./build/test_notificationlayout
@@ -699,7 +720,7 @@ build/test_notificationcenter: tests/test_notificationcenter.cpp $(DESKTOP_COMMO
 # other XDG-compliant one) through completely ordinary desktop-file
 # indexing - nothing is hardcoded into Launcher.cpp/AppIndex.cpp
 # to make that happen.
-install: kohiko kohiko-open kohikoctl kohiko-settings kohiko-choose-window kohiko-clipboard
+install: kohiko kohiko-open kohikoctl kohiko-settings kohiko-choose-window kohiko-clipboard $(CAPTURE_TARGET)
 	install -Dm755 kohiko $(DESTDIR)/usr/local/bin/kohiko
 	install -Dm755 kohiko-open $(DESTDIR)/usr/local/bin/kohiko-open
 	install -Dm755 scripts/xdg-open $(DESTDIR)/usr/local/libexec/kohiko/xdg-open
@@ -708,6 +729,10 @@ install: kohiko kohiko-open kohikoctl kohiko-settings kohiko-choose-window kohik
 	install -Dm755 kohiko-clipboard $(DESTDIR)/usr/local/bin/kohiko-clipboard
 	install -Dm644 desktop/kohiko-clipboard.desktop $(DESTDIR)/etc/xdg/autostart/kohiko-clipboard.desktop
 	install -Dm755 kohiko-settings $(DESTDIR)/usr/local/bin/kohiko-settings
+ifeq ($(CAPTURE_TARGET),kohiko-share)
+	install -Dm755 kohiko-share $(DESTDIR)/usr/local/bin/kohiko-share
+	install -Dm644 desktop/kohiko-share.desktop $(DESTDIR)/usr/local/share/applications/kohiko-share.desktop
+endif
 	install -Dm755 kohiko-choose-window $(DESTDIR)/usr/local/bin/kohiko-choose-window
 	install -Dm644 config/default.conf $(DESTDIR)/usr/local/share/kohiko/default.conf
 	install -Dm644 third_party/lucide/LICENSE $(DESTDIR)/usr/local/share/kohiko/LICENSE-Lucide
@@ -796,6 +821,7 @@ uninstall: uninstall-desktop-apps
 	rm -f $(DESTDIR)/usr/local/bin/kohiko-clipboard
 	rm -f $(DESTDIR)/etc/xdg/autostart/kohiko-clipboard.desktop
 	rm -f $(DESTDIR)/usr/local/bin/kohiko-settings
+	rm -f $(DESTDIR)/usr/local/bin/kohiko-share $(DESTDIR)/usr/local/share/applications/kohiko-share.desktop
 	rm -f $(DESTDIR)/usr/local/bin/kohiko-choose-window
 	rm -f $(DESTDIR)/usr/local/share/kohiko/default.conf
 	rm -f $(DESTDIR)/usr/local/share/kohiko/LICENSE-Lucide
@@ -832,7 +858,7 @@ uninstall-desktop-apps:
 endif
 
 clean:
-	rm -rf build kohiko kohiko-open kohikoctl kohiko-settings kohiko-choose-window kohiko-clipboard \
+	rm -rf build kohiko kohiko-share kohiko-open kohikoctl kohiko-settings kohiko-choose-window kohiko-clipboard \
 		kohiko-audio kohiko-network kohiko-bluetooth \
 		kohiko-audio-tray kohiko-network-tray kohiko-bluetooth-tray
 

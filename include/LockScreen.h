@@ -152,7 +152,7 @@ private:
 
     ::Window m_window = 0;
     GC m_gc = nullptr;
-    Font m_font;
+    Font m_font, m_clockFont, m_dateFont, m_smallClockFont, m_smallDateFont;
     XftDraw* m_xftDraw = nullptr;
 
     XIM m_xim = nullptr;
@@ -196,6 +196,7 @@ private:
 
     unsigned long m_backgroundPixel = 0;
     unsigned long m_foregroundPixel = 0;
+    unsigned long m_accentPixel = 0x89b4fa;
     unsigned long m_fieldPixel = 0;
     unsigned long m_errorPixel = 0;
 

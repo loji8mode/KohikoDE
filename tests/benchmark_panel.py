@@ -44,7 +44,8 @@ with tempfile.TemporaryDirectory(prefix='kohiko-bench-panel-') as td:
                       DBUS_SYSTEM_BUS_ADDRESS=f'unix:path={td}/none',DBUS_SESSION_BUS_ADDRESS=f'unix:path={td}/none')
     wallpaper=profile/'lock.png'
     img=Image.new('RGB',(width,height),(22,28,38))
-    ImageDraw.Draw(img).rectangle((width//2-125,height//2-230,width//2+125,height//2-130),fill=(232,230,225))
+    clock_y = height // 2 - (200 if label == 'before' else 80)
+    ImageDraw.Draw(img).rectangle((width//2-140,clock_y-40,width//2+140,clock_y+66),fill=(232,230,225))
     img.save(wallpaper)
     clk_tck=os.sysconf('SC_CLK_TCK')
     for enabled in (True,False):
@@ -84,7 +85,7 @@ with tempfile.TemporaryDirectory(prefix='kohiko-bench-panel-') as td:
                 if trial < 3 and enabled:
                     t=stamp()
                     assert ipc('dispatch','lock')=='ok'
-                    area=(width//2-64,height//2-222,128,60)
+                    area=(width//2-95,clock_y-23,190,64)
                     # The painted frame contains actual Xft coverage over the flat fixture.
                     wait(lambda: len(Counter(pix(root,*area)[::4]))>12)
                     lock=(stamp()-t)*1000

@@ -466,6 +466,16 @@ const std::vector<ConfigOption>& ConfigSchema::All()
             {}
         },
         {
+            "Lock Screen", "Clock", "lockscreen.clock_size", ConfigValueType::Int, "52",
+            "Clock size in pixels. Small outputs use a smaller size.",
+            {}
+        },
+        {
+            "Lock Screen", "Clock", "lockscreen.date_size", ConfigValueType::Int, "17",
+            "Date size in pixels. Small outputs use a smaller size.",
+            {}
+        },
+        {
             "Lock Screen", "Appearance", "lockscreen.background_image", ConfigValueType::String, "",
             "Optional path to an image of its own for the lock screen - "
             "independent of the desktop wallpaper above unless left empty "

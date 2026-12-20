@@ -339,6 +339,9 @@ private:
     // fully disabled (lockscreen.after=never), or the timeout itself
     // is 0 (disabled, the default).
     void CheckIdleTimeoutLock();
+    void LockSession();
+    void PublishCaptureState(bool readable);
+    void AssignWindowWorkspace(ManagedWindow*, int);
 
     // Display-sleep inhibition (see include/ScreenSaverInhibitor.h) -
     // called once per Tick(). Keeps the display from powering off via
@@ -963,6 +966,10 @@ private:
     // Kohiko never touches it again after startup, but keeps it around
     // for the lifetime of the connection rather than letting it dangle.
     ::Window m_ewmhCheckWindow = 0;
+    Atom m_captureStateAtom = None;
+    Atom m_captureWorkspaceAtom = None;
+    std::uint32_t m_captureSerial = 0;
+    bool m_captureReady = false;
 
     WindowRepository m_repository;
     WorkspaceManager m_workspaces;

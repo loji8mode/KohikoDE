@@ -44,9 +44,9 @@ The redesigned panel centers the clock on each output, adds optional CPU and XKB
 
 Clock and date presets, XKB layout management, shortcut editing, startup application selection and wallpaper browsing are covered by the [Stage 6.1 report](docs/STAGE-6.1.md). Physical verification remains a release review step.
 
-## Stage 7 · Screen sharing investigation and implementation
+## Stage 7 · Screen sharing and UI polish · 0.23.7
 
-Separate individual X11 windows, physical outputs, the root display and logical workspace content in the source model. Test capture behavior for hidden, occluded and unmapped windows before offering workspace capture. Investigate XComposite, XDG Desktop Portal backends and PipeWire transport, consent, revocation and cleanup. Verify the actual source choices available to Discord and other clients. Do not assume a workspace is a monitor or a client accepts arbitrary sources. No nested server or additional WM.
+Kohiko Share provides an optional X11 preview for monitors, windows and visible workspaces. The panel and lock screen refinements ship with this release. The [Stage 7 report](docs/STAGE-7.md) covers the isolated verification, X11 capture boundaries and pending Discord receiver checks.
 
 ## Stage 8 · Performance and release validation
 

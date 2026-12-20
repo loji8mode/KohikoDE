@@ -29,7 +29,7 @@ public:
     ::Window WindowId() const;
     void SetWorkspaces(int count, int current);
     void SetWorkspaceState(std::uint64_t occupied, std::uint64_t urgent);
-    void SetPanelState(const PanelValues&, const std::string& layout, const std::string& description);
+    void SetPanelState(const PanelValues&, const std::string& layout);
     void ShowNotification(const std::string& text, int durationMs = 2500);
     void SetScratchpadActive(bool active);
     void SetNotepadActive(bool active);
@@ -54,7 +54,7 @@ private:
     XftDraw* m_xftDraw = nullptr;
     Pixmap m_backing = 0;
     Rect m_geometry;
-    int m_height = 26;
+    int m_height = 26, m_outputHeight = 0;
     bool m_visible = false, m_invalid = true;
     int m_workspaceCount = 10, m_currentWorkspace = 1;
     int m_firstWorkspace = 1, m_visibleWorkspaces = 0, m_step = 22;
@@ -62,7 +62,7 @@ private:
     bool m_scratchpadActive = false, m_notepadActive = false;
     bool m_showCpu = true, m_showTemp = true, m_showKeyboard = true;
     PanelValues m_metrics;
-    std::string m_keyboard, m_keyboardDescription;
+    std::string m_keyboard;
     std::string m_notificationText, m_tipText;
     std::chrono::steady_clock::time_point m_notificationExpiry;
     std::string m_clockFormat, m_dateFormat, m_fontPattern;
