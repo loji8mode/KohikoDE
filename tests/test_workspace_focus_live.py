@@ -131,7 +131,12 @@ with tempfile.TemporaryDirectory(prefix='kohiko-focus-') as tmp:
             switch(3)
             wait(lambda: focused() == (occupied.id, occupied.id), f"rapid destination focus: {focused()}")
             switch(1)
-            correctness(focused() == (right.id, right.id), 'rapid workspace switch lost focus history')
+            if not audit:
+                # The IPC reply and observer queries use independent
+                # connections. Wait for the final X11 requests to land.
+                wait(lambda: focused() == (right.id, right.id), 'rapid workspace switch lost focus history')
+            else:
+                correctness(focused() == (right.id, right.id), 'rapid workspace switch lost focus history')
         if dual:
             select(right)
             bar = next(w for w in root.query_tree().children
