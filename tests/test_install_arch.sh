@@ -171,3 +171,36 @@ make -C "$root" -Bn DESTDIR="$sandbox/stage" install > "$sandbox/plan"
 grep -Fq "$sandbox/stage/usr/local/bin/kohiko-open" "$sandbox/plan" || fail "missing staged opener"
 grep -Fq "$sandbox/stage/usr/local/libexec/kohiko/xdg-open" "$sandbox/plan" || fail "missing private bridge"
 echo "PASS installer build separation"
+
+# The previous release copied two files into the selected prefix, with
+# no package database ownership. Exercise only the scoped migration.
+retire="$root/scripts/retire-legacy-share.sh"
+legacy_stage="$sandbox/legacy-stage"
+legacy_prefix="$legacy_stage/usr/local"
+mkdir -p "$legacy_prefix/bin" "$legacy_prefix/share/applications"
+printf '_KOHIKO_SHARE_PREVIEW\n' > "$legacy_prefix/bin/kohiko-share"
+printf '[Desktop Entry]\nComment=Choose and preview an X11 screen-sharing source\n' \
+    > "$legacy_prefix/share/applications/kohiko-share.desktop"
+printf 'keep me\n' > "$legacy_prefix/bin/kohikoctl"
+sh "$retire" "$legacy_stage" /usr/local > "$out"
+[[ ! -e $legacy_prefix/bin/kohiko-share && ! -e $legacy_prefix/share/applications/kohiko-share.desktop ]] ||
+    fail "obsolete release files survived migration"
+[[ $(cat "$legacy_prefix/bin/kohikoctl") == 'keep me' ]] || fail "migration changed a current binary"
+sh "$retire" "$legacy_stage" /usr/local > "$out" || fail "migration is not repeatable"
+echo "PASS installer legacy capture retirement"
+
+printf 'unrelated executable\n' > "$legacy_prefix/bin/kohiko-share"
+outside="$sandbox/not-in-stage"
+mkdir -p "$outside" "$legacy_stage/opt"
+printf 'Comment=Choose and preview an X11 screen-sharing source\n' > "$outside/kohiko-share.desktop"
+ln -s "$outside/kohiko-share.desktop" "$legacy_prefix/share/applications/kohiko-share.desktop"
+printf '_KOHIKO_SHARE_PREVIEW\n' > "$outside/kohiko-share"
+mkdir -p "$legacy_stage/opt/escaped"
+ln -s "$outside" "$legacy_stage/opt/escaped/bin"
+sh "$retire" "$legacy_stage" /usr/local > "$out" 2>&1
+sh "$retire" "$legacy_stage" /opt/escaped >> "$out" 2>&1
+[[ -L $legacy_prefix/share/applications/kohiko-share.desktop && -f $outside/kohiko-share.desktop ]] ||
+    fail "migration followed an unrecognized symlink"
+[[ -f $outside/kohiko-share && $(cat "$legacy_prefix/bin/kohiko-share") == 'unrelated executable' ]] ||
+    fail "migration modified an external or unrelated file"
+echo "PASS installer legacy capture path isolation"

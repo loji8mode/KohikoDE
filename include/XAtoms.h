@@ -42,6 +42,7 @@ public:
 
     Atom NET_WM_STATE_FULLSCREEN;
     Atom NET_CURRENT_DESKTOP;
+    Atom NET_NUMBER_OF_DESKTOPS;
     Atom NET_WM_DESKTOP;
     Atom NET_WM_NAME;
     Atom NET_WM_PID;

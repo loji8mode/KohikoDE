@@ -80,7 +80,6 @@ list(REMOVE_ITEM KOHIKO_SOURCES
     ${CMAKE_SOURCE_DIR}/src/FolderPicker.cpp
     ${CMAKE_SOURCE_DIR}/src/SettingsWindow.cpp
     ${CMAKE_SOURCE_DIR}/src/SettingsDialogs.cpp
-    ${CMAKE_SOURCE_DIR}/src/ScreenCapture.cpp
     ${CMAKE_SOURCE_DIR}/src/SettingsFormat.cpp
     ${CMAKE_SOURCE_DIR}/src/SettingsInteractive.cpp
     ${CMAKE_SOURCE_DIR}/src/SettingsKeyboard.cpp
@@ -171,17 +170,6 @@ add_library(kohiko-dialogs STATIC src/UiWindow.cpp src/UiWidget.cpp src/UiIconCa
 target_link_libraries(kohiko-dialogs PUBLIC kohiko-applications PkgConfig::Rsvg PkgConfig::Imlib2 ${X11_LIBRARIES} PkgConfig::Xft)
 add_executable(kohiko-open tools/kohiko-open.cpp src/OpenWithDialog.cpp)
 target_link_libraries(kohiko-open PRIVATE kohiko-dialogs)
-
-pkg_check_modules(CaptureX11 IMPORTED_TARGET xrandr xcomposite xdamage xfixes xext)
-if(CaptureX11_FOUND)
-    add_executable(kohiko-share tools/kohiko-share.cpp src/ScreenCapture.cpp
-        src/SettingsDialogs.cpp src/SettingsFormat.cpp)
-    target_link_libraries(kohiko-share PRIVATE kohiko-dialogs PkgConfig::CaptureX11)
-    target_compile_options(kohiko-share PRIVATE -Wall -Wextra)
-    install(TARGETS kohiko-share RUNTIME DESTINATION bin)
-    install(FILES desktop/kohiko-share.desktop DESTINATION share/applications)
-endif()
-
 
 add_executable(kohiko-settings
     tools/kohiko-settings.cpp
@@ -375,10 +363,8 @@ target_include_directories(test_panel_system PRIVATE include)
 add_test(NAME PanelSystem COMMAND test_panel_system)
 add_test(NAME PanelLive COMMAND sh
     ${CMAKE_SOURCE_DIR}/tests/test_panel_live.sh $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl>)
-if(TARGET kohiko-share)
-    add_test(NAME CaptureLive COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_capture_live.sh
-        $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl> $<TARGET_FILE:kohiko-share>)
-endif()
+add_test(NAME NativeCaptureLive COMMAND sh
+    ${CMAKE_SOURCE_DIR}/tests/test_native_capture_live.sh $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl>)
 add_test(NAME InteractiveSettings COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_interactive_settings.sh
     $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl> $<TARGET_FILE:kohiko-settings>)
 add_test(NAME ManagedStartupLive COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_managed_startup_live.sh
@@ -1057,3 +1043,6 @@ if(XVFB_RUN_EXECUTABLE)
             ${XVFB_RUN_EXECUTABLE} -a sh ${CMAKE_SOURCE_DIR}/tests/test_clipboard_keeper_xvfb.sh)
     set_tests_properties(ClipboardKeeperLive PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 endif()
+
+# Reuse Make’s narrow 0.23.7 cleanup after the new install.
+install(SCRIPT scripts/retire-legacy-share.cmake)

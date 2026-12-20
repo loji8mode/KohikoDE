@@ -1,6 +1,5 @@
 #include "WindowManager.h"
 #include "Applications.h"
-#include "CaptureState.h"
 #include <X11/Xatom.h>
 #include <X11/XKBlib.h>
 
@@ -117,9 +116,9 @@ void WindowManager::Initialize()
     // screenshot overlay among them) trust _NET_CLIENT_LIST and
     // _NET_ACTIVE_WINDOW, which Manage()/Unmanage()/Focus() below keep
     // current from here on.
-    m_ewmhCheckWindow = m_connection.InitializeEwmhSupport(m_atoms, "kohiko");
-    m_captureStateAtom = XInternAtom(m_connection.GetDisplay(), CaptureStateProperty, False);
-    m_captureWorkspaceAtom = XInternAtom(m_connection.GetDisplay(), CaptureWorkspaceProperty, False);
+    m_connection.InitializeEwmhSupport(m_atoms, "kohiko");
+    m_connection.SetCardinal(m_connection.Root(), m_atoms.NET_NUMBER_OF_DESKTOPS, m_workspaces.Count());
+    PublishCurrentDesktop();
 
     if (Bar* primaryBar = BarFor(m_monitors.Primary()))
         m_tray.Initialize(m_connection, primaryBar->WindowId());
@@ -161,10 +160,7 @@ void WindowManager::Initialize()
             if (locked)
                 LockRecovery::NoteLocked();
             else
-            {
                 LockRecovery::NoteUnlocked();
-                PublishCaptureState(true);
-            }
         });
 
     // The other direction: `loginctl lock-session`/an equivalent
@@ -281,8 +277,6 @@ void WindowManager::Initialize()
     // focused before Kohiko last exited either, since nothing records
     // that. See SyncFocusToPointer()'s own comment.
     SyncFocusToPointer();
-    m_captureReady = true;
-    PublishCaptureState(true);
 }
 
 const SessionWindowState* WindowManager::ConsumeSessionRecord(WindowID id)
@@ -514,52 +508,28 @@ void WindowManager::CheckPendingXEmbedWindows()
     }
 }
 
-void WindowManager::PublishCaptureState(bool readable)
+void WindowManager::PublishCurrentDesktop()
 {
-    // Cooperating readers compare this generation on both sides of a
-    // readback. Queue the closed state ahead of any protected drawing.
-    if (!m_ewmhCheckWindow || !m_captureStateAtom)
+    const int desktop = FocusedWorkspaceId() - 1;
+    if (desktop == m_publishedDesktop)
         return;
-    std::vector<unsigned long> state{CaptureProtocolVersion, ++m_captureSerial,
-        readable && m_captureReady && !m_lockScreen.IsLocked(),
-        static_cast<unsigned long>(m_workspaces.Count())};
-    for (const auto& monitor : m_monitors.All())
-    {
-        const auto& rect = monitor->Geometry();
-        const auto* workspace = monitor->ActiveWorkspace();
-        if (workspace && rect.x >= 0 && rect.y >= 0 && rect.width > 0 && rect.height > 0)
-        {
-            const auto* panel = BarFor(*monitor);
-            state.insert(state.end(), {static_cast<unsigned long>(rect.x),
-                static_cast<unsigned long>(rect.y), static_cast<unsigned long>(rect.width),
-                static_cast<unsigned long>(rect.height), static_cast<unsigned long>(workspace->Id()),
-                panel ? panel->WindowId() : None});
-        }
-    }
-    XChangeProperty(m_connection.GetDisplay(), m_ewmhCheckWindow, m_captureStateAtom, XA_CARDINAL,
-                    32, PropModeReplace, reinterpret_cast<const unsigned char*>(state.data()),
-                    static_cast<int>(state.size()));
-    m_connection.Flush();
+    m_publishedDesktop = desktop;
+    m_connection.SetCardinal(m_connection.Root(), m_atoms.NET_CURRENT_DESKTOP, desktop);
 }
 
 void WindowManager::AssignWindowWorkspace(ManagedWindow* window, int id)
 {
     window->SetWorkspace(id);
-    const auto workspace = static_cast<unsigned long>(id);
-    XChangeProperty(m_connection.GetDisplay(), window->Id(), m_captureWorkspaceAtom, XA_CARDINAL,
-                    32, PropModeReplace, reinterpret_cast<const unsigned char*>(&workspace), 1);
+    m_connection.SetCardinal(window->Id(), m_atoms.NET_WM_DESKTOP, id - 1);
 }
 
 void WindowManager::LockSession()
 {
     if (m_lockScreen.IsLocked())
         return;
-    PublishCaptureState(false);
     for (const auto& [monitor, bar] : m_bars)
         bar->Hover({-1, -1});
     m_lockScreen.Lock(m_monitors, m_wallpaperManager);
-    if (!m_lockScreen.IsLocked())
-        PublishCaptureState(true);
 }
 
 void WindowManager::CheckIdleTimeoutLock()
@@ -776,9 +746,10 @@ void WindowManager::HandleUnmapNotify(const XUnmapEvent& event)
     if (!window)
         return;
 
-    if (window->ConsumeIgnoredUnmap())
+    if (!event.send_event && window->ConsumeIgnoredUnmap())
         return;
 
+    m_connection.ClearClientDesktopProperties(m_atoms, event.window);
     Unmanage(event.window);
 }
 
@@ -1084,7 +1055,10 @@ void WindowManager::HandleClientMessage(const XClientMessageEvent& event)
         // is safe: there's nothing in Unmanage() that assumes the
         // window is still where it was.
         if (m_repository.Contains(dockedIcon))
+        {
+            m_connection.ClearClientDesktopProperties(m_atoms, dockedIcon);
             Unmanage(dockedIcon);
+        }
 
         // No longer a candidate for the timeout fallback either, if it
         // was one - redundant with CheckPendingXEmbedWindows()'s own
@@ -1128,7 +1102,6 @@ void WindowManager::HandleMonitorEvent(const XEvent& event)
     // rotation change on an already-known output still needs work
     // areas recomputed and everything re-Arrange()d against the new
     // geometry, even though no monitor was actually added or removed.
-    PublishCaptureState(false);
     m_monitors.HandleXEvent(event);
 
     Logger::Info(
@@ -1137,7 +1110,7 @@ void WindowManager::HandleMonitorEvent(const XEvent& event)
         " connected) - re-arranging");
 
     HandleMonitorTopologyChanged();
-    PublishCaptureState(true);
+    PublishCurrentDesktop();
 }
 
 bool WindowManager::HandleModalKeyPress(const XKeyEvent& event)
@@ -2373,7 +2346,10 @@ void WindowManager::Focus(WindowID id, bool record)
         return;
     if (!window->IsScratchpad())
         if (auto* monitor = MonitorShowing(window->Workspace()))
+        {
             m_monitors.SetFocused(monitor);
+            PublishCurrentDesktop();
+        }
     if (record && window->Id() == id)
     {
         window->SetRaiseSerial(++m_raiseCounter);
@@ -2647,7 +2623,6 @@ void WindowManager::SwitchWorkspaceOnMonitor(Monitor& monitor, int id)
         return;
     }
 
-    PublishCaptureState(false);
     auto* previous = m_repository.Focused();
     const bool restoreFocus = &monitor == &FocusedMonitor() && (!previous || !previous->IsScratchpad());
     if (restoreFocus && previous)
@@ -2685,7 +2660,7 @@ void WindowManager::SwitchWorkspaceOnMonitor(Monitor& monitor, int id)
         FocusNextAvailableOn(monitor, true);
         ReconcileModalsAfterWorkspaceChange();
     }
-    PublishCaptureState(true);
+    PublishCurrentDesktop();
 }
 
 void WindowManager::ShowNotificationOnMonitor(Monitor& monitor, const std::string& text)
@@ -2730,6 +2705,7 @@ bool WindowManager::IsWorkspaceVisible(int workspaceId) const
 void WindowManager::FocusMonitor(Monitor& monitor)
 {
     m_monitors.SetFocused(&monitor);
+    PublishCurrentDesktop();
     FocusNextAvailableOn(monitor);
 }
 
@@ -3139,6 +3115,7 @@ void WindowManager::ToggleScratchpadForFocused()
 
         window->SetPreviousState(window->State());
         window->SetState(WindowState::Scratchpad);
+        m_connection.SetCardinal(window->Id(), m_atoms.NET_WM_DESKTOP, 0xffffffffUL);
 
         m_scratchpad.Assign(window->Id());
 

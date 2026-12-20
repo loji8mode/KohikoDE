@@ -340,7 +340,7 @@ private:
     // is 0 (disabled, the default).
     void CheckIdleTimeoutLock();
     void LockSession();
-    void PublishCaptureState(bool readable);
+    void PublishCurrentDesktop();
     void AssignWindowWorkspace(ManagedWindow*, int);
 
     // Display-sleep inhibition (see include/ScreenSaverInhibitor.h) -
@@ -966,11 +966,7 @@ private:
     // see that method's comment for why tools like flameshot check it.
     // Kohiko never touches it again after startup, but keeps it around
     // for the lifetime of the connection rather than letting it dangle.
-    ::Window m_ewmhCheckWindow = 0;
-    Atom m_captureStateAtom = None;
-    Atom m_captureWorkspaceAtom = None;
-    std::uint32_t m_captureSerial = 0;
-    bool m_captureReady = false;
+    int m_publishedDesktop = -1;
 
     WindowRepository m_repository;
     WorkspaceManager m_workspaces;

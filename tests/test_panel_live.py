@@ -291,17 +291,68 @@ def main(profile):
                 text = [(i % middle.width, i // middle.width)
                         for i, color in enumerate(middle.get_flattened_data()) if color != field_color]
                 assert text and abs((min(x for x, _ in text) + max(x for x, _ in text)) / 2 - 74) < 4
-                for name in 'abc':
-                    key(name)
-                def masked_field():
-                    typed = grab(root, *field)
-                    return (set(typed.crop((80, 8, 228, 42)).get_flattened_data()) == {field_color} and
-                            len(set(typed.crop((12, 8, 69, 41)).get_flattened_data())) > 3)
-                wait(masked_field, 'masked password did not replace the empty placeholder')
-                shot('lock-masked-dummy', root)
-                for _ in 'abc':
-                    key('BackSpace')
-                wait(lambda: grab(root, *field).tobytes() == empty.tobytes(), 'empty placeholder did not return')
+                reference = os.getenv('KOHIKO_LOCK_ALIGNMENT_BASELINE') == '1'
+                if reference:
+                    for name in 'abc':
+                        key(name)
+                    wait(lambda: grab(root, *field).crop((80, 8, 228, 42)).tobytes() != middle.tobytes() and
+                         len(set(grab(root, *field).crop((12, 8, 69, 41)).get_flattened_data())) > 3,
+                         'baseline masked password')
+                    shot('lock-masked-dummy', root)
+                else:
+                    def ink_bounds(img):
+                        points = [(x, y) for y in range(5, 45) for x in range(12, 296)
+                                  if img.getpixel((x, y)) != field_color]
+                        if not points:
+                            return None
+                        return (min(x for x, _ in points), min(y for _, y in points),
+                                max(x for x, _ in points), max(y for _, y in points))
+
+                    def centered(bounds):
+                        return (bounds and abs((bounds[0] + bounds[2]) / 2 - 153.5) <= 2 and
+                                abs((bounds[1] + bounds[3]) / 2 - 24.5) <= 2)
+
+                    assert centered(ink_bounds(empty)), 'placeholder ink does not share the field center'
+                    key('a')
+
+                    def single_mask():
+                        img = grab(root, *field)
+                        bounds = ink_bounds(img)
+                        return img if centered(bounds) and 4 < bounds[2] - bounds[0] < 24 else None
+
+                    single = wait(single_mask, 'one masking glyph is not centered')
+                    shot('lock-masked-single', root)
+                    for name in 'bc':
+                        key(name)
+
+                    def short_mask():
+                        img = grab(root, *field)
+                        bounds = ink_bounds(img)
+                        return img if centered(bounds) and 28 < bounds[2] - bounds[0] < 57 else None
+
+                    wait(short_mask, 'three masking glyphs are not centered')
+                    shot('lock-masked-dummy', root)
+                    for _ in range(2):
+                        key('BackSpace')
+                    wait(lambda: grab(root, *field).tobytes() == single.tobytes(),
+                         'deleting characters did not recenter the remaining glyph')
+                    for _ in range(34):
+                        key('x')
+
+                    def clipped_mask():
+                        img = grab(root, *field)
+                        bounds = ink_bounds(img)
+                        if not centered(bounds) or bounds[2] - bounds[0] < 245:
+                            return None
+                        for crop in ((4, 8, 12, 42), (296, 8, 304, 42)):
+                            assert img.crop(crop).tobytes() == empty.crop(crop).tobytes(), 'mask overflowed the field clip'
+                        return img
+
+                    wait(clipped_mask, 'long mask did not stay centered and clipped')
+                    shot('lock-masked-long', root)
+                    for _ in range(35):
+                        key('BackSpace')
+                    wait(lambda: grab(root, *field).tobytes() == empty.tobytes(), 'empty placeholder did not return')
         finally:
             stop(proc)
     print('PASS: exact clock reservation, indicator visibility, live XKB groups, power dismissal and rendered wallpaper contrast')

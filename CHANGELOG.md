@@ -1,5 +1,14 @@
 # KohikoDE Unified changelog
 
+## Version 0.23.7.1
+
+Release date: 2026-12-21
+
+- Centered the lock password mask and placeholder by their rendered glyph bounds.
+- Removed the 0.23.7 capture relay and added cleanup for its two known install files.
+- Publish current EWMH desktop membership and clear stale ICCCM/EWMH properties when a client withdraws.
+- Documented the observed Telegram metadata, X11 capture lifecycle and remaining Discord verification gaps.
+
 ## Version 0.23.7
 
 Release date: 2026-12-20

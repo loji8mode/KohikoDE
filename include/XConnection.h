@@ -158,6 +158,8 @@ public:
     // when nothing is focused (e.g. the last client on a workspace
     // just closed).
     void SetActiveWindow(const XAtoms& atoms, ::Window window);
+    void SetCardinal(::Window window, Atom property, unsigned long value);
+    void ClearClientDesktopProperties(const XAtoms& atoms, ::Window window);
 
     std::vector<Atom> ReadStates(const XAtoms& atoms, ::Window window);
     void WriteStates(const XAtoms& atoms, ::Window window, const std::vector<Atom>& states);

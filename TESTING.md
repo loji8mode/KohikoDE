@@ -29,7 +29,11 @@ The Make recipe starts individual Xvfb instances for live tests. CTest also uses
 
 ## Stage 7 · 0.23.7
 
-`sh tests/test_panel_live.sh` checks centered panel geometry, XEmbed spacing, the date popup, removed hover labels, lock typography on three wallpaper patterns, and placeholder restoration with dummy input. `sh tests/test_capture_live.sh` needs Xvfb with `-crtcs`, XRandR, XComposite, XDamage, XFixes, XTEST, Python Xlib and Pillow. It exercises real native windows and two configured outputs, including lock pause and selected-window isolation. `sh tests/test_workspace_focus_live.sh` traces actual X11 focus events, EWMH state and keyboard delivery in Rules and Adaptive. `sh tests/test_notifications_live.sh` measures compact cards and exercises the D-Bus provider, image hints and actions. The [Stage 7 report](docs/STAGE-7.md) includes the separate physical Discord checklist.
+`sh tests/test_panel_live.sh` checks centered panel geometry, XEmbed spacing, the date popup, removed hover labels, lock typography on three wallpaper patterns, and placeholder restoration with dummy input. `sh tests/test_workspace_focus_live.sh` traces actual X11 focus events, EWMH state and keyboard delivery in Rules and Adaptive. `sh tests/test_notifications_live.sh` measures compact cards and exercises the D-Bus provider, image hints and actions. The [Stage 7 report](docs/STAGE-7.md) includes the separate physical Discord checklist.
+
+## Stage 7.1 · 0.23.7.1
+
+`sh tests/test_native_capture_live.sh` uses a separate XComposite observer to check occlusion, input focus independence, source liveness, withdrawal metadata and the loss of live pixels on workspace unmapping. The panel fixture measures password mask and placeholder alignment and clipping with dummy input. The mocked installer covers the two obsolete install files and preserves foreign or external paths. See the [Stage 7.1 report](docs/STAGE-7.1.md) for the native Discord verification gap.
 
 ## Stage 6.1 · 0.23.6.1
 

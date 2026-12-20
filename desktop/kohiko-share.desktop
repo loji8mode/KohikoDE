@@ -1,8 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Kohiko Share
-Comment=Choose and preview an X11 screen-sharing source
-Exec=kohiko-share
-Icon=video-display
-Terminal=false
-Categories=Utility;

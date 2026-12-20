@@ -412,6 +412,7 @@ void XConnection::SetRootMarker(const char* name, unsigned long value)
         atoms.NET_WM_STATE_HIDDEN,
 
         atoms.NET_CURRENT_DESKTOP,
+        atoms.NET_NUMBER_OF_DESKTOPS,
         atoms.NET_WM_DESKTOP,
         atoms.NET_WM_WINDOW_TYPE,
         atoms.NET_WM_WINDOW_TYPE_NORMAL,
@@ -460,6 +461,23 @@ void XConnection::SetActiveWindow(const XAtoms& atoms, ::Window window)
         m_display, m_root, atoms.NET_ACTIVE_WINDOW, XA_WINDOW, 32,
         PropModeReplace,
         reinterpret_cast<unsigned char*>(&window), 1);
+}
+
+void XConnection::SetCardinal(::Window window, Atom property, unsigned long value)
+{
+    XChangeProperty(m_display, window, property, XA_CARDINAL, 32, PropModeReplace,
+                    reinterpret_cast<const unsigned char*>(&value), 1);
+}
+
+void XConnection::ClearClientDesktopProperties(const XAtoms& atoms, ::Window window)
+{
+    // A client can destroy the XID before its UnmapNotify is dispatched.
+    XWindowAttributes attributes{};
+    if (!GetWindowAttributes(window, attributes))
+        return;
+    XDeleteProperty(m_display, window, atoms.WM_STATE);
+    XDeleteProperty(m_display, window, atoms.NET_WM_DESKTOP);
+    XDeleteProperty(m_display, window, atoms.NET_WM_STATE);
 }
 
 std::vector<Atom> XConnection::ReadStates(const XAtoms& atoms, ::Window window)

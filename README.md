@@ -1,6 +1,6 @@
 # KohikoDE Unified
 
-**Current version: 0.23.7**
+**Current version: 0.23.7.1**
 
 KohikoDE is an X11 desktop for Arch Linux with a single BSP window manager and two placement modes. It includes a panel, XEmbed tray, launcher, notepad, lock screen, clipboard keeper and native Settings, Audio, Network and Bluetooth apps.
 
@@ -118,9 +118,7 @@ Right-click the Audio tray icon for the default output's volume and mute control
 
 ## Screen sharing on X11
 
-Open **Kohiko Share** to choose a monitor, an individual window, or a workspace. Window previews show the selected window's own pixels. A monitor preview includes the displayed desktop and popups. A workspace preview pauses when the workspace is hidden or the output boundary is ambiguous. Keep monitor and workspace previews on another output to avoid capturing the preview recursively.
-
-Kohiko Share pauses when the session locks. A separate X11 application's direct screen capture is outside this protection. The preview can be offered as an application window to a conferencing client that accepts it. Discord source enumeration and remote reception are pending physical verification. See the [Stage 7 compatibility report](docs/STAGE-7.md).
+Use the conferencing application's own picker for a monitor or a visible application window. In a direct X11 capture path the application controls selection, cursor and delivery. Kohiko's inactive workspaces unmap their windows. Continued live capture of those unmapped windows and workspace sources is unavailable in the current architecture. Direct X11 capture of a monitor can include the lock screen. See the [Stage 7.1 report](docs/STAGE-7.1.md) for the compatibility findings and real-client checks.
 
 ## Interactive Settings
 
@@ -146,7 +144,7 @@ make DESTDIR="$stage" install
 find "$stage" -type f | sort
 ```
 
-A complete build includes 13 binaries plus the session script and private opener bridge. Kohiko Share requires the optional XRandR, XComposite, XDamage, XFixes and Xext development libraries. Check the staged bin directory because missing optional packages can omit native apps. CMake is also supported with `cmake -S . -B build-cmake -G Ninja` and `cmake --build build-cmake -j3`. Use separate Make and CMake build directories. See [testing](TESTING.md) before trying a session.
+A complete build includes 12 binaries plus the session script and private opener bridge. Check the staged bin directory because missing optional packages can omit native apps. CMake is also supported with `cmake -S . -B build-cmake -G Ninja` and `cmake --build build-cmake -j3`. Use separate Make and CMake build directories. See [testing](TESTING.md) before trying a session.
 
 ## Install and start
 

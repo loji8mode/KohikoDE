@@ -46,7 +46,11 @@ Clock and date presets, XKB layout management, shortcut editing, startup applica
 
 ## Stage 7 · Screen sharing and UI polish · 0.23.7
 
-Kohiko Share provides an optional X11 preview for monitors, windows and visible workspaces. The panel and lock screen refinements ship with this release. The [Stage 7 report](docs/STAGE-7.md) covers the isolated verification, X11 capture boundaries and pending Discord receiver checks.
+The [Stage 7 report](docs/STAGE-7.md) covers panel and lock-screen refinements, compact notifications and workspace focus.
+
+## Stage 7.1 · Native capture compatibility and lock polish
+
+The 0.23.7 relay was retired. Stage 7.1 fixes X11 source metadata, centers lock input text and records the native capture investigation. See the [Stage 7.1 report](docs/STAGE-7.1.md).
 
 ## Stage 8 · Performance and release validation
 

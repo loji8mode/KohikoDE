@@ -34,6 +34,7 @@ void XAtoms::Initialize()
     WM_STATE = XInternAtom(display, "WM_STATE", False);
     NET_WM_STATE_FULLSCREEN  = XInternAtom(display, "_NET_WM_STATE_FULLSCREEN", False);
     NET_CURRENT_DESKTOP      = XInternAtom(display, "_NET_CURRENT_DESKTOP", False);
+    NET_NUMBER_OF_DESKTOPS   = XInternAtom(display, "_NET_NUMBER_OF_DESKTOPS", False);
     NET_WM_DESKTOP           = XInternAtom(display, "_NET_WM_DESKTOP", False);
     NET_WM_NAME              = XInternAtom(display, "_NET_WM_NAME", False);
     NET_WM_PID               = XInternAtom(display, "_NET_WM_PID", False);

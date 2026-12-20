@@ -653,18 +653,19 @@ void LockScreen::Redraw()
         const auto characters =
             std::count_if(m_typed.begin(), m_typed.end(), [](unsigned char c) { return (c & 0xc0) != 0x80; });
         const std::string dots(std::min<size_t>(characters, 24), '*');
-        const int fieldBaseline = field.y + (field.height - m_font.Height()) / 2 + m_font.Ascent();
+        const std::string label = dots.empty() ? "Password" : dots;
+        const Rect ink = m_font.InkBounds(label);
+        const int fieldX = field.CenterX() - ink.CenterX();
+        const int fieldBaseline = field.CenterY() - ink.CenterY();
         XRectangle fieldClip{short(field.x + 12), short(field.y + 2), static_cast<unsigned short>(std::max(0, field.width - 24)),
                              static_cast<unsigned short>(std::max(0, field.height - 4))};
         XftDrawSetClipRectangles(m_xftDraw, 0, 0, &fieldClip, 1);
         if (dots.empty())
         {
-            const std::string placeholder = "Password";
             TextColor muted(display, visual, colormap, UiTheme::Mix(m_foregroundPixel, m_fieldPixel, 27));
-            m_font.DrawString(m_xftDraw, field.CenterX() - m_font.TextWidth(placeholder) / 2,
-                              fieldBaseline, placeholder, muted.Get());
+            m_font.DrawString(m_xftDraw, fieldX, fieldBaseline, label, muted.Get());
         }
-        else m_font.DrawString(m_xftDraw, field.x + 14, fieldBaseline, dots, foreground.Get());
+        else m_font.DrawString(m_xftDraw, fieldX, fieldBaseline, label, foreground.Get());
         XftDrawSetClipRectangles(m_xftDraw, 0, 0, &clip, 1);
 
         std::string caption;
