@@ -4,6 +4,7 @@
 #include <iostream>
 
 #include <cstdlib>
+#include <clocale>
 #include <string>
 
 int main(int argc, char** argv)
@@ -13,6 +14,7 @@ int main(int argc, char** argv)
         std::cout << "KohikoDE " << Kohiko::VERSION << '\n';
         return 0;
     }
+    std::setlocale(LC_TIME, "");
     std::string configPath;
 
     if (argc > 1)

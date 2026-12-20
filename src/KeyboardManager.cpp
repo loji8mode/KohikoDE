@@ -42,7 +42,7 @@ void KeyboardManager::Configure(
         if (!combo.valid)
             continue;
 
-        KeySym keysym = ResolveKeysym(combo.token);
+        KeySym keysym = ResolveBindingKeysym(combo.token);
 
         if (keysym == NoSymbol)
             continue;
@@ -94,26 +94,5 @@ void KeyboardManager::HandleKeyPress(
         m_windowManager.Execute(binding->command);
 }
 
-KeySym KeyboardManager::ResolveKeysym(
-    const std::string& token) const
-{
-    KeySym sym = XStringToKeysym(token.c_str());
-
-    if (sym != NoSymbol)
-        return sym;
-
-    std::string lower = Utils::Lower(token);
-    sym = XStringToKeysym(lower.c_str());
-
-    if (sym != NoSymbol)
-        return sym;
-
-    std::string title = lower;
-
-    if (!title.empty())
-        title[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(title[0])));
-
-    return XStringToKeysym(title.c_str());
-}
 
 }

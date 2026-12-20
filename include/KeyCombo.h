@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <X11/Xlib.h>
 
 namespace Kohiko
 {
@@ -20,5 +21,8 @@ struct ParsedCombo
 ParsedCombo ParseCombo(
     const std::string& text
 );
+
+KeySym ResolveBindingKeysym(const std::string& token);
+unsigned int ResolveBindingButton(const std::string& token);
 
 }

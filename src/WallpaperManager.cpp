@@ -1,4 +1,5 @@
 #include "WallpaperManager.h"
+#include "WallpaperRuleConfig.h"
 
 #include "Config.h"
 #include "ImageRenderer.h"
@@ -21,76 +22,6 @@
 
 namespace Kohiko
 {
-
-namespace
-{
-
-
-bool ParseWallpaperRule(
-    const std::string& text,
-    ImageScaleMode defaultMode,
-    std::string& outId,
-    std::string& outPath,
-    ImageScaleMode& outMode)
-{
-    std::size_t firstComma = text.find(',');
-
-    if (firstComma == std::string::npos)
-        return false;
-
-    std::string id = Utils::Trim(text.substr(0, firstComma));
-
-    if (id.empty())
-        return false;
-
-    std::string path;
-    ImageScaleMode mode = defaultMode;
-    bool gotPath = false;
-
-    std::string rest = text.substr(firstComma + 1);
-    std::size_t pos = 0;
-
-    while (pos <= rest.size())
-    {
-        std::size_t comma = rest.find(',', pos);
-        std::string token = Utils::Trim(
-            (comma == std::string::npos) ? rest.substr(pos) : rest.substr(pos, comma - pos));
-
-        std::size_t eq = token.find('=');
-
-        if (eq != std::string::npos)
-        {
-            std::string key = Utils::Trim(token.substr(0, eq));
-            std::string value = Utils::Trim(token.substr(eq + 1));
-
-            if (key == "path" && !value.empty())
-            {
-                path = value;
-                gotPath = true;
-            }
-            else if (key == "mode")
-            {
-                mode = ImageRenderer::ParseMode(value, mode);
-            }
-        }
-
-        if (comma == std::string::npos)
-            break;
-
-        pos = comma + 1;
-    }
-
-    if (!gotPath)
-        return false;
-
-    outId = id;
-    outPath = path;
-    outMode = mode;
-
-    return true;
-}
-
-}
 
 WallpaperManager::WallpaperManager() = default;
 
@@ -128,33 +59,24 @@ void WallpaperManager::Configure(
 
     for (const std::string& line : config.GetAll("wallpaper.monitor"))
     {
-        std::string outputName, path;
-        ImageScaleMode mode;
-
-        if (ParseWallpaperRule(line, m_defaultMode, outputName, path, mode))
-            m_monitorRules[outputName] = { path, mode }; // a later line for the same output wins
+        if (auto rule = ParseWallpaperOverride(line))
+            m_monitorRules[rule->target] = {rule->path, ImageRenderer::ParseMode(rule->mode, m_defaultMode)};
     }
 
     for (const std::string& line : config.GetAll("wallpaper.workspace"))
     {
-        std::string idText, path;
-        ImageScaleMode mode;
-
-        if (!ParseWallpaperRule(line, m_defaultMode, idText, path, mode))
-            continue;
-
-        try
+        if (auto rule = ParseWallpaperOverride(line))
         {
-            int id = std::stoi(idText);
-
-            if (id >= 1)
-                m_workspaceRules[id] = { path, mode }; // a later line for the same workspace wins
-        }
-        catch (const std::exception&)
-        {
-            // Not a valid integer - skip this one line rather than
-            // the whole config, same future-proofing philosophy as
-            // everywhere else this parses.
+            try
+            {
+                const int id = std::stoi(rule->target);
+                if (id >= 1)
+                    m_workspaceRules[id] = {rule->path, ImageRenderer::ParseMode(rule->mode, m_defaultMode)};
+            }
+            catch (const std::exception&)
+            {
+                // A malformed numbered override leaves other rules intact.
+            }
         }
     }
 }
@@ -282,6 +204,13 @@ void WallpaperManager::ApplyToRoot(
                     geometry.x, geometry.y);
 
                 XFreePixmap(display, rendered);
+            }
+            else if (m_currentRootPixmap && geometry.x >= 0 && geometry.y >= 0 &&
+                     geometry.Right() <= m_lastCompositedWidth && geometry.Bottom() <= m_lastCompositedHeight)
+            {
+                XCopyArea(display, m_currentRootPixmap, composite, gc, geometry.x, geometry.y,
+                    static_cast<unsigned int>(geometry.width), static_cast<unsigned int>(geometry.height),
+                    geometry.x, geometry.y);
             }
         }
 

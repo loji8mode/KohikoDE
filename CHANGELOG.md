@@ -1,5 +1,14 @@
 # KohikoDE Unified changelog
 
+## Version 0.23.6.1
+
+Release date: 2026-12-20
+
+- Added live clock and date format selectors and a custom format editor.
+- Added XKB layout and variant selection, structured keyboard and mouse bindings, shortcut recording and conflict checks.
+- Added startup application and workspace selection, with verified tray launch support and process-tracked minimization.
+- Added wallpaper previews, a local image browser and graphical monitor and workspace overrides.
+
 ## Version 0.23.6
 
 Release date: 2026-12-20

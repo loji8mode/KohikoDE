@@ -55,7 +55,7 @@ DESKTOP_APP_ONLY_SRC := src/PipeWireClient.cpp src/NetworkManagerClient.cpp src/
 # ChooseWindowModel.cpp has no X11 in it but is part of that tool only.
 CHOOSER_SRC := src/ChooseWindowDialog.cpp src/ChooseWindowModel.cpp
 
-GUI_ONLY_SRC := src/OpenWithDialog.cpp src/ColorPicker.cpp src/FolderPicker.cpp src/Applications.cpp src/SettingsWindow.cpp src/WindowRuleDraft.cpp $(CHOOSER_SRC) $(DESKTOP_SHARED_SRC) $(DESKTOP_APP_ONLY_SRC)
+GUI_ONLY_SRC := src/OpenWithDialog.cpp src/ColorPicker.cpp src/FolderPicker.cpp src/SettingsWindow.cpp src/SettingsDialogs.cpp src/SettingsFormat.cpp src/SettingsInteractive.cpp src/SettingsKeyboard.cpp src/SettingsBindings.cpp src/SettingsAutostart.cpp src/SettingsWallpaper.cpp src/WallpaperPicker.cpp src/WallpaperPreview.cpp src/ShortcutEditor.cpp src/WindowRuleDraft.cpp $(CHOOSER_SRC) $(DESKTOP_SHARED_SRC) $(DESKTOP_APP_ONLY_SRC)
 
 SRC := $(filter-out $(GUI_ONLY_SRC),$(wildcard src/*.cpp))
 OBJ := $(patsubst src/%.cpp,build/%.o,$(SRC))
@@ -66,12 +66,13 @@ OBJ := $(patsubst src/%.cpp,build/%.o,$(SRC))
 # helpers) - deliberately NOT the whole $(SRC) list above, which is
 # full of WM-only code (BSP layout, EWMH, XRandr monitor handling,
 # ...) kohiko-settings has no use for.
-SETTINGS_SRC := src/NotificationPreferences.cpp src/TextEdit.cpp src/SearchPaths.cpp src/SettingsWindow.cpp src/WindowRuleDraft.cpp src/ConfigWriter.cpp src/ConfigSchema.cpp src/Config.cpp src/Utils.cpp src/Font.cpp src/WindowRule.cpp src/Logger.cpp
+SETTINGS_SRC := src/WallpaperRuleConfig.cpp src/AutostartPlan.cpp src/KeyboardLayoutConfig.cpp src/KeyCombo.cpp src/Command.cpp src/NotificationPreferences.cpp src/TextEdit.cpp src/SearchPaths.cpp src/SettingsWindow.cpp src/SettingsDialogs.cpp src/SettingsFormat.cpp src/SettingsInteractive.cpp src/SettingsKeyboard.cpp src/SettingsBindings.cpp src/SettingsAutostart.cpp src/SettingsWallpaper.cpp src/WallpaperPicker.cpp src/WallpaperPreview.cpp src/ShortcutEditor.cpp src/WindowRuleDraft.cpp src/ConfigWriter.cpp src/ConfigSchema.cpp src/Config.cpp src/Utils.cpp src/Font.cpp src/WindowRule.cpp src/Logger.cpp
 SETTINGS_OBJ := $(patsubst src/%.cpp,build/%.o,$(SETTINGS_SRC))
 
 ifeq ($(shell pkg-config --exists xrandr && echo yes),yes)
     CXXFLAGS += -DKOHIKO_HAVE_XRANDR
-    LIBS     += $(shell pkg-config --libs xrandr)
+    RANDR_LIBS := $(shell pkg-config --libs xrandr)
+    LIBS     += $(RANDR_LIBS)
 endif
 
 # XScreenSaver extension - idle-timeout locking and display-sleep
@@ -172,7 +173,7 @@ build/kohiko-open-main.o: tools/kohiko-open.cpp | build
 	$(CXX) $(CXXFLAGS) $(DEPFLAGS) $(INCLUDES) -c $< -o $@
 
 kohiko-settings: $(UI_OBJ) build/ColorPicker.o build/FolderPicker.o $(SETTINGS_OBJ) $(APP_OBJ) build/kohiko-settings-main.o
-	$(CXX) $(CXXFLAGS) $^ -o $@ $(UI_LIBS)
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(UI_LIBS) $(RANDR_LIBS)
 
 build/kohiko-settings-main.o: tools/kohiko-settings.cpp | build
 	$(CXX) $(CXXFLAGS) $(DEPFLAGS) $(INCLUDES) -c $< -o $@
@@ -269,7 +270,7 @@ build/test_fileindex: tests/test_fileindex.cpp build/FileIndex.o build/SearchPat
 build/test_textedit: tests/test_textedit.cpp build/TextEdit.o build/Utils.o build/Font.o | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(UI_LIBS)
 
-test: all build/test_panel_system build/test_uidrawing build/test_textedit build/test_fileindex build/test_appindex build/test_placementhabits build/test_clipboard_live build/x11_test_client build/test_bsptree build/test_launcherscoring build/test_windowrule build/test_windowruledraft build/test_windowrulestore build/test_autostartplan build/test_choosewindowmodel build/test_dbusvalue build/test_sessionstore build/test_configmigration build/test_recoverymode build/test_lockrecovery build/test_appdirwatcher build/test_autologinconfigurator build/test_consoleautologinconfigurator build/test_wallpapermanager build/test_desktopentry build/test_iconresolver build/test_eventloop build/test_windowplacementnotice build/test_rect_clamping build/test_notificationlayout build/test_devicenotificationdiff build/test_barlayout build/test_operationworker build/x11_input build/x11_probe build/lock_probe_app build/launch_or_raise_probe $(TEST_NETWORKMANAGERCLIENT) $(TEST_SCROLLHITTEST) $(TEST_NETWORKWINDOW) $(TEST_NETWORKMANAGER_LIVE_HARNESS) $(TEST_BLUETOOTHWINDOW) $(TEST_AUDIO_LIVE_DEPS) $(TEST_TRAY_REDRAW)
+test: all build/test_settings_models build/test_panel_system build/test_uidrawing build/test_textedit build/test_fileindex build/test_appindex build/test_placementhabits build/test_clipboard_live build/x11_test_client build/test_bsptree build/test_launcherscoring build/test_windowrule build/test_windowruledraft build/test_windowrulestore build/test_autostartplan build/test_choosewindowmodel build/test_dbusvalue build/test_sessionstore build/test_configmigration build/test_recoverymode build/test_lockrecovery build/test_appdirwatcher build/test_autologinconfigurator build/test_consoleautologinconfigurator build/test_wallpapermanager build/test_desktopentry build/test_iconresolver build/test_eventloop build/test_windowplacementnotice build/test_rect_clamping build/test_notificationlayout build/test_devicenotificationdiff build/test_barlayout build/test_operationworker build/x11_input build/x11_probe build/lock_probe_app build/launch_or_raise_probe $(TEST_NETWORKMANAGERCLIENT) $(TEST_SCROLLHITTEST) $(TEST_NETWORKWINDOW) $(TEST_NETWORKMANAGER_LIVE_HARNESS) $(TEST_BLUETOOTHWINDOW) $(TEST_AUDIO_LIVE_DEPS) $(TEST_TRAY_REDRAW)
 	./build/test_bsptree
 	./build/test_launcherscoring
 	./build/test_windowrule
@@ -296,7 +297,10 @@ test: all build/test_panel_system build/test_uidrawing build/test_textedit build
 	./build/test_rect_clamping
 	xvfb-run -a -s "-screen 0 1280x800x24" ./build/test_uidrawing
 	./build/test_panel_system
+	./build/test_settings_models
 	sh tests/test_panel_live.sh
+	sh tests/test_interactive_settings.sh
+	sh tests/test_managed_startup_live.sh
 	./build/test_notificationlayout
 ifeq ($(KOHIKO_HAVE_DBUS_PKG),yes)
 	sh tests/test_notifications_live.sh
@@ -490,7 +494,7 @@ build/test_consoleautologinconfigurator: tests/test_consoleautologinconfigurator
 # references ImageRenderer::Render() regardless of whether this test
 # calls the code path that uses it. Same MonitorManager.cpp/XRandr
 # situation as test_sessionstore just above - see its comment.
-build/test_wallpapermanager: tests/test_wallpapermanager.cpp src/WallpaperManager.cpp src/ImageRenderer.cpp src/Config.cpp src/ConfigParser.cpp src/IniFile.cpp src/Monitor.cpp src/MonitorManager.cpp src/MonitorRule.cpp src/Workspace.cpp src/WorkspaceManager.cpp src/BSPTree.cpp src/BSPLeaf.cpp src/BSPSplit.cpp src/ManagedWindow.cpp src/LayoutEngine.cpp src/XConnection.cpp src/XAtoms.cpp src/Utils.cpp | build
+build/test_wallpapermanager: tests/test_wallpapermanager.cpp src/WallpaperManager.cpp src/WallpaperRuleConfig.cpp src/ImageRenderer.cpp src/Config.cpp src/ConfigParser.cpp src/IniFile.cpp src/Monitor.cpp src/MonitorManager.cpp src/MonitorRule.cpp src/Workspace.cpp src/WorkspaceManager.cpp src/BSPTree.cpp src/BSPLeaf.cpp src/BSPSplit.cpp src/ManagedWindow.cpp src/LayoutEngine.cpp src/XConnection.cpp src/XAtoms.cpp src/Utils.cpp | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ -lX11 -lImlib2 $(shell pkg-config --exists xrandr && pkg-config --libs xrandr)
 
 # Pure logic + plain file I/O, no X11 needed - covers ShouldAutostart()
@@ -841,3 +845,6 @@ clean:
 # the first build, when build/ (and so every .d file) doesn't exist
 # yet.
 -include $(wildcard build/*.d)
+
+build/test_settings_models: tests/test_settings_models.cpp src/SettingsFormat.cpp src/KeyboardLayoutConfig.cpp src/KeyCombo.cpp src/AutostartPlan.cpp src/WallpaperRuleConfig.cpp src/Utils.cpp | build
+	$(CXX) $(CXXFLAGS) -Iinclude $^ -o $@ -lX11

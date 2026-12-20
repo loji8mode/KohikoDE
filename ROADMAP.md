@@ -40,6 +40,10 @@ Native controls use Cairo paths and cached Lucide icons. Kohiko serves desktop n
 
 The redesigned panel centers the clock on each output, adds optional CPU and XKB status, and presents live tray controls. The lock screen adapts clock and date contrast to the wallpaper. See the [Stage 6 report](docs/STAGE-6.md) for evidence and physical checks.
 
+## Stage 6.1 · Interactive Settings
+
+Clock and date presets, XKB layout management, shortcut editing, startup application selection and wallpaper browsing are covered by the [Stage 6.1 report](docs/STAGE-6.1.md). Physical verification remains a release review step.
+
 ## Stage 7 · Screen sharing investigation and implementation
 
 Separate individual X11 windows, physical outputs, the root display and logical workspace content in the source model. Test capture behavior for hidden, occluded and unmapped windows before offering workspace capture. Investigate XComposite, XDG Desktop Portal backends and PipeWire transport, consent, revocation and cleanup. Verify the actual source choices available to Discord and other clients. Do not assume a workspace is a monitor or a client accepts arbitrary sources. No nested server or additional WM.

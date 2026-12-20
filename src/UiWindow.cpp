@@ -399,6 +399,11 @@ void UiWindow::SetClip(const Rect& rect)
     ApplyClip();
 }
 
+cairo_t* UiWindow::PaintContext() const
+{
+    return UiPaintFrame::Context(m_backing);
+}
+
 void UiWindow::ApplyClip()
 {
     UiPaintFrame::Clip(m_backing, m_clips.empty() ? nullptr : &m_clips.back());

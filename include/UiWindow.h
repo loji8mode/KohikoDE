@@ -8,6 +8,7 @@
 
 #include <X11/Xlib.h>
 #include <X11/Xft/Xft.h>
+#include <cairo/cairo.h>
 
 #include <chrono>
 #include <cstdint>
@@ -163,6 +164,7 @@ public:
     void DrawTextClipped(const Rect& rect, const std::string& utf8Text, std::uint32_t colorHex, Label::Align align);
     void DrawIcon(const Rect& rect, const std::string& iconName, bool application = false);
     void CopyImage(Pixmap source, const Rect& rect);
+    cairo_t* PaintContext() const;
     void SetClip(const Rect& rect);
     void ClearClip();
 

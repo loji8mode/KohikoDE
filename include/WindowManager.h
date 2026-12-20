@@ -4,6 +4,7 @@
 #include "AppDirWatcher.h"
 #include "Bar.h"
 #include "PanelKeyboard.h"
+#include "KeyboardLayoutConfig.h"
 #include "CursorManager.h"
 #include "EventDispatcher.h"
 #include "IPCServer.h"
@@ -609,7 +610,7 @@ private:
     std::vector<std::pair<std::string, std::string>> CollectXdgAutostartEntries();
 
     // Distinguish an untargeted startup launch from a manual opening.
-    std::optional<int> StartupWorkspace(long pid) const;
+    std::optional<int> StartupWorkspace(long pid, bool& minimized) const;
 
     // The area actually available for tiling on `monitor` - its own
     // WorkArea() (Geometry() minus the bar, for whichever monitor is
@@ -950,8 +951,10 @@ private:
         long pid = -1;
         int workspace = 0;
         std::chrono::steady_clock::time_point expiry;
+        bool minimized = false;
     };
 
+    std::unordered_set<WindowID> m_startupMinimized;
     std::vector<PendingWorkspaceAutostart> m_pendingWorkspaceAutostarts;
 
     // The invisible window WindowManager::Initialize() creates via
@@ -988,6 +991,14 @@ private:
     std::optional<Config> m_panelConfig;
     PanelMetrics m_panelMetrics;
     PanelKeyboard m_panelKeyboard;
+    Atom m_keyboardRulesAtom = None;
+    struct KeyboardGroupRestore
+    {
+        std::vector<KeyboardLayout> layouts;
+        unsigned group;
+        std::chrono::steady_clock::time_point expires;
+    };
+    std::optional<KeyboardGroupRestore> m_keyboardGroupRestore;
     SystemTray m_tray;
     Launcher m_launcher;
     Notepad m_notepad;

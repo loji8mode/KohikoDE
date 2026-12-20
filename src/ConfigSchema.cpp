@@ -294,6 +294,11 @@ const std::vector<ConfigOption>& ConfigSchema::All()
             {}
         },
         {
+            "Input", "Keyboard", "keyboard.variants", ConfigValueType::String, "",
+            "XKB variants in layout order. An empty position uses the standard layout.",
+            {}
+        },
+        {
             "Input", "Keyboard", "keyboard.layout_toggle", ConfigValueType::String, "grp:alt_shift_toggle",
             "How to switch between the layouts listed above, once more than "
             "one is listed - any setxkbmap \"grp:\" option works. Ignored "

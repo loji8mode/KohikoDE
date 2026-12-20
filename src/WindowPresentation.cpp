@@ -38,6 +38,7 @@ void WindowManager::ApplyState(ManagedWindow* window, const std::vector<Atom>& s
             window->SetState(window->PreviousState());
     }
     window->SetHints(hints);
+    if (!hints.minimized) m_startupMinimized.erase(window->Id());
     if (initial || old.minimized != hints.minimized)
         m_connection.SetIconic(m_atoms, window->Id(), hints.minimized);
     if (initial || activate)

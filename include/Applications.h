@@ -26,6 +26,16 @@ struct Choice
     std::string current;
 };
 
+struct StartupSupport
+{
+    std::string executable;
+    std::string trayExecutable;
+    bool canTrackProcess = false;
+};
+
+StartupSupport InspectStartup(const std::string& id);
+std::vector<long> LaunchStartupProcess(const std::string& id, const std::string& display);
+
 // The catalog is shared with the launcher. GIO handles platform MIME
 // precedence, content detection, associations and desktop activation.
 std::vector<Handler> Compatible(const std::vector<IndexedApp>& catalog, const std::string& type);

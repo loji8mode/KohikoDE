@@ -1,11 +1,24 @@
 #pragma once
 
 #include <string>
+#include <optional>
 #include <utility>
 #include <vector>
 
 namespace Kohiko
 {
+enum class StartupMode { Normal, Tray, Minimized };
+struct StartupEntry
+{
+    bool enabled = true;
+    int workspace = 0;
+    StartupMode mode = StartupMode::Normal;
+    bool desktop = false;
+    std::string target;
+};
+
+std::optional<StartupEntry> ParseStartupEntry(const std::string& line);
+std::string SerializeStartupEntry(const StartupEntry& entry);
 
 // Decides exactly which programs Kohiko launches at startup, given
 // everything that can ask it to launch something. Pure (no X11, no
@@ -51,7 +64,8 @@ struct AutostartItem
     {
         WorkspaceLine,   // workspace<N>=
         ProgramList,     // auto_start_programs
-        Xdg              // an XDG autostart .desktop entry
+        Xdg,             // an XDG autostart .desktop entry
+        Managed
     };
 
     Source source = Source::ProgramList;
@@ -65,6 +79,14 @@ struct AutostartItem
     // Only for Source::Xdg: the desktop file's id (its basename), for
     // log messages.
     std::string desktopId;
+    StartupMode mode = StartupMode::Normal;
+};
+
+struct ResolvedStartupEntry
+{
+    StartupEntry settings;
+    // Exec metadata for deduplication only. Desktop launches use the ID.
+    std::string executable;
 };
 
 struct AutostartInputs
@@ -79,6 +101,7 @@ struct AutostartInputs
     // passed ShouldAutostart() (Hidden/OnlyShowIn/TryExec/... all
     // applied) - this does not re-judge them.
     std::vector<std::pair<std::string, std::string>> xdgEntries;
+    std::vector<ResolvedStartupEntry> managed;
 };
 
 struct AutostartSkipped

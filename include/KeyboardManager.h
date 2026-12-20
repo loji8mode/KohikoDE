@@ -62,9 +62,6 @@ private:
         const XKeyEvent& event
     ) const;
 
-    KeySym ResolveKeysym(
-        const std::string& token
-    ) const;
 
 private:
 

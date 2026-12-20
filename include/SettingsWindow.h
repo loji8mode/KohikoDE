@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Applications.h"
+#include "AutostartPlan.h"
 #include "TextEdit.h"
 #include "ConfigSchema.h"
 #include "ConfigWriter.h"
@@ -11,11 +12,16 @@
 
 #include <X11/Xlib.h>
 
+#include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace Kohiko
 {
+class OperationWorker;
+class UiIconCache;
+struct WallpaperThumbnail;
 class Config;
 
 // Kohiko Settings: the GUI half of "Configuration GUI" from the spec.
@@ -228,6 +234,51 @@ private:
     void LoadNotificationSettings();
     bool SaveNotificationSettings(const std::string& appId);
     void ChooseColor(Field& field);
+    bool IsInteractiveField(const Field& field) const;
+    std::string InteractiveSummary(const Field& field) const;
+    void EditInteractiveField(Field& field);
+    Field& Setting(const std::string& key);
+    void StageSetting(const std::string& key, std::string value);
+    void InteractiveButton(Rect rect, const std::string& label, std::function<void()> action, bool enabled = true);
+    void DrawKeyboardLayouts(int x, int& y, int width);
+    void EditKeyboardSwitch(Field& field);
+    std::string KeyboardSwitchSummary(const Field& field) const;
+    void ChangeKeyboardLayout(int index, int operation);
+    int SettingsWorkspaceCount();
+    void DrawKeybindings(int x, int& y, int width);
+    void ManageKeybindings();
+    void RestoreKeybindings();
+    std::string KeybindingConflict(const RawBlockPanel& panel);
+    void EditMouseBinding(Field& field);
+    bool m_advancedKeybindings = false;
+    void DrawAutostart(int x, int& y, int width);
+    void LoadStartupApps();
+    struct StartupRow
+    {
+        StartupEntry entry;
+        int index = -1;
+        std::string legacyKey;
+        bool editable = true;
+    };
+    std::vector<StartupRow> StartupRows();
+    void EditStartup(std::optional<StartupRow> row, bool custom = false);
+    void SetStartup(const StartupRow& row, std::optional<StartupEntry> entry);
+    bool m_advancedStartup = false, m_loadingStartupApps = false, m_startupAppsLoaded = false;
+    std::vector<IndexedApp> m_startupApps;
+    std::unique_ptr<OperationWorker> m_settingsWorker;
+    std::unique_ptr<UiIconCache> m_settingsIcons;
+    void DrawWallpaper(int x, int& y, int width);
+    void DrawWallpaperOverrides(int x, int& y, int width, bool workspace);
+    void EditWallpaperOverride(bool workspace, const std::string& target, bool editMode);
+    void ClearWallpaperOverride(bool workspace, const std::string& target);
+    std::string m_wallpaperMonitor, m_wallpaperWorkspace, m_wallpaperPreviewPath;
+    std::vector<std::string> m_wallpaperOutputs;
+    std::shared_ptr<WallpaperThumbnail> m_wallpaperPreview;
+    bool m_wallpaperOutputsLoaded = false;
+    bool m_advancedWallpaper = false;
+    struct InteractiveAction { Rect rect; std::function<void()> use; };
+    std::vector<InteractiveAction> m_interactiveActions;
+    std::string m_xkbRules;
     TextEdit m_edit;
     EditClipboard m_clip;
     Pixmap m_frame = 0;

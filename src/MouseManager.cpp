@@ -24,7 +24,7 @@ void MouseManager::Configure(
 {
     m_connection.UngrabAllButtonsOnRoot();
 
-    auto parse = [this](const std::string& text)
+    auto parse = [](const std::string& text)
     {
         Binding binding;
         ParsedCombo combo = ParseCombo(text);
@@ -32,7 +32,7 @@ void MouseManager::Configure(
         if (combo.valid)
         {
             binding.modifiers = combo.modifiers;
-            binding.button = ParseButton(combo.token);
+            binding.button = ResolveBindingButton(combo.token);
         }
 
         return binding;
@@ -265,30 +265,5 @@ bool MouseManager::Matches(
     return (state & kRelevantMask) == binding.modifiers;
 }
 
-unsigned int MouseManager::ParseButton(
-    const std::string& token) const
-{
-    std::string lower = Utils::Lower(token);
-
-    if (lower.rfind("btn", 0) != 0 || lower.size() <= 3)
-        return 0;
-
-    try
-    {
-        switch (std::stoi(lower.substr(3)))
-        {
-            case 1: return Button1;
-            case 2: return Button2;
-            case 3: return Button3;
-            case 4: return Button4;
-            case 5: return Button5;
-            default: return 0;
-        }
-    }
-    catch (...)
-    {
-        return 0;
-    }
-}
 
 }

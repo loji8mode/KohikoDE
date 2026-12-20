@@ -99,9 +99,6 @@ private:
         unsigned int button
     ) const;
 
-    unsigned int ParseButton(
-        const std::string& token
-    ) const;
 
 private:
 

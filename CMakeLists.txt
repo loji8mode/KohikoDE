@@ -75,11 +75,20 @@ file(GLOB KOHIKO_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/*.cpp)
 # infrastructure, built as their own targets further down) still get
 # the GUI-only exclusion, for the same "lightweight WM binary" reason.
 list(REMOVE_ITEM KOHIKO_SOURCES
-    ${CMAKE_SOURCE_DIR}/src/Applications.cpp
     ${CMAKE_SOURCE_DIR}/src/OpenWithDialog.cpp
     ${CMAKE_SOURCE_DIR}/src/ColorPicker.cpp
     ${CMAKE_SOURCE_DIR}/src/FolderPicker.cpp
     ${CMAKE_SOURCE_DIR}/src/SettingsWindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/SettingsDialogs.cpp
+    ${CMAKE_SOURCE_DIR}/src/SettingsFormat.cpp
+    ${CMAKE_SOURCE_DIR}/src/SettingsInteractive.cpp
+    ${CMAKE_SOURCE_DIR}/src/SettingsKeyboard.cpp
+    ${CMAKE_SOURCE_DIR}/src/SettingsBindings.cpp
+    ${CMAKE_SOURCE_DIR}/src/SettingsAutostart.cpp
+    ${CMAKE_SOURCE_DIR}/src/SettingsWallpaper.cpp
+    ${CMAKE_SOURCE_DIR}/src/WallpaperPicker.cpp
+    ${CMAKE_SOURCE_DIR}/src/WallpaperPreview.cpp
+    ${CMAKE_SOURCE_DIR}/src/ShortcutEditor.cpp
     ${CMAKE_SOURCE_DIR}/src/WindowRuleDraft.cpp
     ${CMAKE_SOURCE_DIR}/src/ChooseWindowDialog.cpp
     ${CMAKE_SOURCE_DIR}/src/ChooseWindowModel.cpp
@@ -165,6 +174,21 @@ target_link_libraries(kohiko-open PRIVATE kohiko-dialogs)
 add_executable(kohiko-settings
     tools/kohiko-settings.cpp
     src/SettingsWindow.cpp
+    src/SettingsDialogs.cpp
+    src/SettingsFormat.cpp
+    src/SettingsInteractive.cpp
+    src/SettingsKeyboard.cpp
+    src/SettingsBindings.cpp
+    src/SettingsAutostart.cpp
+    src/SettingsWallpaper.cpp
+    src/WallpaperPicker.cpp
+    src/WallpaperPreview.cpp
+    src/WallpaperRuleConfig.cpp
+    src/AutostartPlan.cpp
+    src/ShortcutEditor.cpp
+    src/KeyCombo.cpp
+    src/Command.cpp
+    src/KeyboardLayoutConfig.cpp
     src/NotificationPreferences.cpp
     src/ColorPicker.cpp
     src/FolderPicker.cpp
@@ -181,6 +205,10 @@ add_executable(kohiko-settings
 target_include_directories(kohiko-settings PRIVATE ${CMAKE_SOURCE_DIR}/include ${X11_INCLUDE_DIR})
 target_link_libraries(kohiko-settings PRIVATE kohiko-dialogs PkgConfig::Imlib2 ${X11_LIBRARIES} PkgConfig::Xft)
 target_compile_options(kohiko-settings PRIVATE -Wall -Wextra)
+if(X11_Xrandr_FOUND)
+    target_compile_definitions(kohiko-settings PRIVATE KOHIKO_HAVE_XRANDR)
+    target_link_libraries(kohiko-settings PRIVATE ${X11_Xrandr_LIB})
+endif()
 
 # --- kohiko-choose-window: the explicit per-application window rule chooser ------
 #
@@ -324,11 +352,21 @@ endif()
 
 enable_testing()
 
+add_executable(test_settings_models tests/test_settings_models.cpp src/SettingsFormat.cpp
+    src/KeyboardLayoutConfig.cpp src/KeyCombo.cpp src/AutostartPlan.cpp src/WallpaperRuleConfig.cpp src/Utils.cpp)
+target_include_directories(test_settings_models PRIVATE ${CMAKE_SOURCE_DIR}/include ${X11_INCLUDE_DIR})
+target_link_libraries(test_settings_models PRIVATE ${X11_LIBRARIES})
+add_test(NAME SettingsModels COMMAND test_settings_models)
+
 add_executable(test_panel_system tests/test_panel_system.cpp src/PanelMetrics.cpp)
 target_include_directories(test_panel_system PRIVATE include)
 add_test(NAME PanelSystem COMMAND test_panel_system)
 add_test(NAME PanelLive COMMAND sh
     ${CMAKE_SOURCE_DIR}/tests/test_panel_live.sh $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl>)
+add_test(NAME InteractiveSettings COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_interactive_settings.sh
+    $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl> $<TARGET_FILE:kohiko-settings>)
+add_test(NAME ManagedStartupLive COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_managed_startup_live.sh
+    $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl> $<TARGET_FILE:kohiko-settings> $<TARGET_FILE:x11_test_client>)
 
 add_executable(test_uidrawing tests/test_uidrawing.cpp)
 target_include_directories(test_uidrawing PRIVATE include)
@@ -623,6 +661,7 @@ add_test(NAME ConsoleAutologinConfigurator COMMAND test_consoleautologinconfigur
 add_executable(test_wallpapermanager
     tests/test_wallpapermanager.cpp
     src/WallpaperManager.cpp
+    src/WallpaperRuleConfig.cpp
     src/ImageRenderer.cpp
     src/Config.cpp
     src/ConfigParser.cpp

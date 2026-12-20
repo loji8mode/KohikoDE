@@ -1,4 +1,4 @@
-# Validation record · 0.23.6 · 2026-12-20
+# Validation record · 0.23.6.1 · 2026-12-20
 
 ## Reproduce
 
@@ -26,6 +26,10 @@ cmake --build build-cmake -j3
 ```
 
 The Make recipe starts individual Xvfb instances for live tests. CTest also uses an outer Xvfb for standalone X clients. For a focused run after Make has built the helpers, use `sh tests/test_mode_switch_live.sh`, `sh tests/test_adaptive_live.sh`, `sh tests/test_window_rules_live.sh`, `sh tests/test_native_startup_live.sh` or `make clipboard-test` in the same isolated environment. Inspect logs for skips even on success. Never point a live test at an existing graphical login.
+
+## Stage 6.1 · 0.23.6.1
+
+Run `sh tests/test_interactive_settings.sh` in a disposable profile to exercise the native controls with XTEST. Run `sh tests/test_managed_startup_live.sh` for the WM startup, placement and iconification checks. Both also run in Make and CTest. Set `KOHIKO_SETTINGS_LARGE_DIRECTORY=1` to include a generated directory with 4,200 entries. On Xvfb versions that accept `-crtcs`, match each RandR output to its framebuffer dimensions when the defaults differ.
 
 ## Stage 6 · 0.23.6
 

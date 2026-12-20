@@ -3,5 +3,5 @@
 namespace Kohiko
 {
 
-inline constexpr const char* VERSION = "0.23.6";
+inline constexpr const char* VERSION = "0.23.6.1";
 }

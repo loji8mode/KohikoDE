@@ -348,6 +348,43 @@ void SetDefault(const std::string& id, const std::vector<std::string>& types)
     for (auto& [path, group] : edits) WriteDefaults(path, id, group);
 }
 
+StartupSupport InspectStartup(const std::string& id)
+{
+    if (!ValidId(id)) return {};
+    auto app = Resolve(id, false);
+    if (!app || g_desktop_app_info_get_is_hidden(app.get())) return {};
+    StartupSupport result;
+    if (auto exec = g_app_info_get_executable(G_APP_INFO(app.get())))
+        result.executable = Utils::Lower(fs::path(exec).filename().string());
+    result.canTrackProcess = !result.executable.empty() &&
+        !g_desktop_app_info_get_boolean(app.get(), "DBusActivatable") &&
+        !g_desktop_app_info_get_boolean(app.get(), "Terminal");
+    if (Utils::Lower(id) == "hikoplayer.desktop" && result.executable == "hikoplayer")
+        result.trayExecutable = Take(g_find_program_in_path("hikoplayer-mini"));
+    return result;
+}
+
+std::vector<long> LaunchStartupProcess(const std::string& id, const std::string& display)
+{
+    auto app = Resolve(id, false);
+    if (!app || g_desktop_app_info_get_is_hidden(app.get()) ||
+        !g_desktop_app_info_get_show_in(app.get(), nullptr))
+        throw Error("Application is unavailable: " + id);
+    if (auto exec = g_app_info_get_commandline(G_APP_INFO(app.get())); !exec || !ValidDesktopExec(exec))
+        throw Error("Application does not provide a valid startup command");
+    auto context = Own(g_app_launch_context_new());
+    g_app_launch_context_setenv(context.get(), "DISPLAY", display.c_str());
+    std::vector<long> pids;
+    GError* error = nullptr;
+    if (!g_desktop_app_info_launch_uris_as_manager(app.get(), nullptr, context.get(), G_SPAWN_SEARCH_PATH,
+            nullptr, nullptr, +[](GDesktopAppInfo*, GPid pid, gpointer target)
+            {
+                static_cast<std::vector<long>*>(target)->push_back(pid);
+            }, &pids, &error))
+        throw Failure(error, "Could not launch " + id);
+    return pids;
+}
+
 void Launch(const std::string& id, const std::vector<Target>& targets, const std::string& action, bool autostart)
 {
     auto info = Resolve(id, autostart);

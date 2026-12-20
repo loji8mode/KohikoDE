@@ -1,4 +1,6 @@
 #include "WindowManager.h"
+#include "Applications.h"
+#include <X11/XKBlib.h>
 
 #include "Command.h"
 #include "Config.h"
@@ -1645,6 +1647,21 @@ std::string WindowManager::HandleIpcCommand(const std::string& request)
         return "ok";
     }
 
+    if (verb == "restorestartup")
+    {
+        if (m_lockScreen.IsLocked()) return "error: the session is locked";
+        auto windows = std::move(m_startupMinimized);
+        m_startupMinimized.clear();
+        int restored = 0;
+        for (auto id : windows)
+            if (auto* window = m_repository.Get(id); window && window->Hints().minimized)
+            {
+                ChangeState(window, 0, m_atoms.NET_WM_STATE_HIDDEN);
+                ++restored;
+            }
+        return restored ? "Restored " + std::to_string(restored) + " startup windows." : "No minimized startup windows.";
+    }
+
     if (verb == "reloadpanel")
     {
         Config next;
@@ -1870,7 +1887,9 @@ void WindowManager::Manage(WindowID id, bool skipXEmbedCheck, bool adopted)
     // place - resolved here, before it's needed below, since (like
     // the windowrule above) which workspace this window even competes
     // for tiling room on depends on it.
-    const auto startup = StartupWorkspace(window->Pid());
+    bool startupMinimized = false;
+    const auto startup = StartupWorkspace(window->Pid(), startupMinimized);
+    startupMinimized = startupMinimized && !adopted && !isTransient && !isFloatingType;
 
     // Session Restore: a record here means this window already existed
     // when Kohiko started - and had its state saved - the last time
@@ -2116,6 +2135,9 @@ void WindowManager::Manage(WindowID id, bool skipXEmbedCheck, bool adopted)
     // denyFullscreen does.
     auto states = m_connection.ReadStates(m_atoms, id);
     const auto original = states;
+    if (startupMinimized && std::find(states.begin(), states.end(), m_atoms.NET_WM_STATE_HIDDEN) == states.end())
+        states.push_back(m_atoms.NET_WM_STATE_HIDDEN);
+    if (startupMinimized) m_startupMinimized.insert(id);
     if (rules.denyFullscreen)
         std::erase(states, m_atoms.NET_WM_STATE_FULLSCREEN);
     else if ((rules.forceFullscreen || (session && session->fullscreen)) &&
@@ -2155,7 +2177,8 @@ void WindowManager::Manage(WindowID id, bool skipXEmbedCheck, bool adopted)
     // here regardless of visibility would show a window nobody asked
     // to see right now and steal focus from whatever *is* currently on
     // screen.
-    if (IsWorkspaceVisible(window->Workspace()))
+    if (startupMinimized) Arrange();
+    else if (IsWorkspaceVisible(window->Workspace()))
     {
         // Resize into its real tile slot *before* mapping, not after.
         // A client (Java/Swing apps like TLauncher are the reliable
@@ -2237,6 +2260,7 @@ void WindowManager::Manage(WindowID id, bool skipXEmbedCheck, bool adopted)
 
 void WindowManager::Unmanage(WindowID id)
 {
+    m_startupMinimized.erase(id);
     ManagedWindow* window = m_repository.Get(id);
 
     if (!window)
@@ -3202,6 +3226,7 @@ void WindowManager::ReloadConfig()
     }
     const bool modeOnly = m_config.OnlyModeChanged(next);
     const bool keyboardChanged = next.GetString("keyboard.layouts") != m_config.GetString("keyboard.layouts") ||
+        next.GetString("keyboard.variants") != m_config.GetString("keyboard.variants") ||
         next.GetString("keyboard.layout_toggle") != m_config.GetString("keyboard.layout_toggle");
     m_config = std::move(next);
     m_placement.Select(ReadMode(m_config));
@@ -3222,6 +3247,7 @@ void WindowManager::ReloadConfig()
 
     m_wallpaperManager.Configure(m_config);
     m_wallpaperManager.ApplyToRoot(m_connection, m_monitors);
+    if (m_lockScreen.IsLocked()) m_lockScreen.Reposition(m_monitors, m_wallpaperManager);
 
     InitializeNotificationCenter();
 
@@ -3240,59 +3266,40 @@ void WindowManager::ReloadConfig()
 
 void WindowManager::ApplyKeyboardLayouts()
 {
-    std::vector<std::string> layouts =
-        Utils::SplitWhitespace(
-            m_config.GetString("keyboard.layouts", "us"));
-
-    if (layouts.empty())
-        return;
-
-    std::string joined;
-
-    for (std::size_t i = 0; i < layouts.size(); ++i)
+    m_keyboardGroupRestore.reset();
+    auto groups = ParseKeyboardLayouts(m_config.GetString("keyboard.layouts", "us"),
+                                       m_config.GetString("keyboard.variants"));
+    if (groups.empty()) return;
+    if (groups.size() > XkbNumKbdGroups || std::any_of(groups.begin(), groups.end(), [](const auto& group)
+        {
+            return !ValidKeyboardToken(group.layout) || (!group.variant.empty() && !ValidKeyboardToken(group.variant));
+        }))
     {
-        // `keyboard.layouts=` is meant to be comma-separated
-        // (matching setxkbmap's own -layout syntax), but a stray
-        // space after a comma shouldn't silently break the whole
-        // list, so tokenize on whitespace first and then strip any
-        // trailing/leading commas off each piece before rejoining.
-        std::string token = layouts[i];
-
-        while (!token.empty() && token.front() == ',')
-            token.erase(token.begin());
-
-        while (!token.empty() && token.back() == ',')
-            token.pop_back();
-
-        if (token.empty())
-            continue;
-
-        if (!joined.empty())
-            joined += ",";
-
-        joined += token;
+        Logger::Warning("Keyboard layouts were kept because the requested layout list is invalid");
+        return;
     }
 
-    if (joined.empty())
-        return;
-
-    std::string command = "setxkbmap -layout " + joined;
-
-    // Only meaningful (and only valid setxkbmap syntax) once there's
-    // more than one layout to switch between - with a single layout
-    // there's nothing to toggle.
-    if (joined.find(',') != std::string::npos)
+    auto* display = m_connection.GetDisplay();
+    auto current = ReadKeyboardRules(display);
+    XkbStateRec state{};
+    if (XkbGetState(display, XkbUseCoreKbd, &state) == Success && state.group < current.layouts.size())
     {
-        std::string toggle =
-            m_config.GetString(
-                "keyboard.layout_toggle",
-                "grp:alt_shift_toggle");
-
-        if (!toggle.empty())
-            command += " -option " + toggle;
+        auto match = std::find(groups.begin(), groups.end(), current.layouts[state.group]);
+        if (match != groups.end())
+        {
+            m_keyboardRulesAtom = XInternAtom(display, "_XKB_RULES_NAMES", False);
+            m_keyboardGroupRestore = KeyboardGroupRestore{
+                groups, static_cast<unsigned>(match - groups.begin()),
+                std::chrono::steady_clock::now() + std::chrono::seconds(3)};
+        }
     }
-
-    Process::Spawn(command, m_connection.DisplayName());
+    const auto args = KeyboardMapArguments(current, groups,
+        m_config.GetString("keyboard.layout_toggle", "grp:alt_shift_toggle"));
+    if (Process::SpawnArgs(args, m_connection.DisplayName()) < 0)
+    {
+        m_keyboardGroupRestore.reset();
+        Logger::Warning("Could not start setxkbmap. Keyboard layouts were kept");
+    }
 }
 
 void WindowManager::RunAutostart()
@@ -3348,6 +3355,17 @@ void WindowManager::RunAutostart()
 
     inputs.programs = Utils::SplitWhitespace(m_config.GetString("auto_start_programs"));
     inputs.xdgEntries = CollectXdgAutostartEntries();
+    for (const auto& line : m_config.GetAll("autostart.entry"))
+    {
+        auto entry = ParseStartupEntry(line);
+        if (!entry || entry->workspace > m_workspaces.Count())
+        {
+            Logger::Warning("Skipped an invalid startup entry or unavailable workspace");
+            continue;
+        }
+        auto executable = entry->desktop ? Applications::InspectStartup(entry->target).executable : std::string{};
+        inputs.managed.push_back({std::move(*entry), std::move(executable)});
+    }
 
     // `workspace<N>=` is autostart with a target workspace attached -
     // e.g.
@@ -3393,19 +3411,37 @@ void WindowManager::RunAutostart()
 
     for (const AutostartItem& item : plan.launch)
     {
-        pid_t pid = item.source == AutostartItem::Source::Xdg
-            ? Process::SpawnArgs({"kohiko-open", "--autostart", item.desktopId + ".desktop"}, m_connection.DisplayName())
-            : Process::Spawn(item.command, m_connection.DisplayName());
-
-        if (pid <= 0)
-            continue;
-
-        PendingWorkspaceAutostart pending;
-        pending.pid = static_cast<long>(pid);
-        pending.workspace = item.workspace;
-        pending.expiry = expiry;
-
-        m_pendingWorkspaceAutostarts.push_back(pending);
+        const auto& display = m_connection.DisplayName();
+        std::vector<long> pids;
+        bool minimized = item.mode == StartupMode::Minimized;
+        if (item.source == AutostartItem::Source::Xdg)
+            pids.push_back(Process::SpawnArgs({"kohiko-open", "--autostart", item.desktopId + ".desktop"}, display));
+        else if (item.desktopId.empty())
+            pids.push_back(Process::Spawn(item.command, display));
+        else
+        {
+            const auto support = Applications::InspectStartup(item.desktopId);
+            if (item.mode == StartupMode::Tray)
+            {
+                if (support.trayExecutable.empty())
+                    Logger::Warning("No supported tray startup for " + item.desktopId);
+                else
+                    pids.push_back(Process::SpawnArgs({support.trayExecutable}, display));
+            }
+            else if (support.canTrackProcess && (item.workspace || minimized))
+            {
+                try { pids = Applications::LaunchStartupProcess(item.desktopId, display); }
+                catch (const std::exception& error) { Logger::Warning(error.what()); }
+            }
+            else
+            {
+                if (minimized) Logger::Warning("Process tracking unavailable for " + item.desktopId + ". Starting normally");
+                minimized = false;
+                pids.push_back(Process::SpawnArgs({"kohiko-open", "--launch", item.desktopId}, display));
+            }
+        }
+        for (auto pid : pids)
+            if (pid > 0) m_pendingWorkspaceAutostarts.push_back({pid, item.workspace, expiry, minimized});
     }
 }
 
@@ -3456,7 +3492,7 @@ std::vector<std::pair<std::string, std::string>> WindowManager::CollectXdgAutost
     return entries;
 }
 
-std::optional<int> WindowManager::StartupWorkspace(long pid) const
+std::optional<int> WindowManager::StartupWorkspace(long pid, bool& minimized) const
 {
     if (pid <= 0)
         return std::nullopt;
@@ -3465,7 +3501,10 @@ std::optional<int> WindowManager::StartupWorkspace(long pid) const
     {
         if (now < pending.expiry &&
             (pending.pid == pid || Process::IsDescendantOf(pid, static_cast<pid_t>(pending.pid))))
+        {
+            minimized = pending.minimized;
             return pending.workspace;
+        }
     }
     return std::nullopt;
 }
@@ -4435,6 +4474,16 @@ Bar* WindowManager::BarWindowMatching(::Window id) const
 
 bool WindowManager::HandlePanelEvent(const XEvent& event)
 {
+    if (m_keyboardGroupRestore && event.type == PropertyNotify &&
+        event.xproperty.window == m_connection.Root() && event.xproperty.atom == m_keyboardRulesAtom)
+    {
+        auto restore = std::move(*m_keyboardGroupRestore);
+        m_keyboardGroupRestore.reset();
+        auto* display = m_connection.GetDisplay();
+        if (std::chrono::steady_clock::now() < restore.expires &&
+            ReadKeyboardRules(display).layouts == restore.layouts)
+            XkbLockGroup(display, XkbUseCoreKbd, restore.group);
+    }
     if (m_panelKeyboard.Handle(event))
     {
         UpdatePanelStatus();

@@ -1,9 +1,13 @@
+#include "OperationWorker.h"
 #include "ConfigPath.h"
 #include "SettingsWindow.h"
 #include "NativeDialogs.h"
+#include "SettingsDialogs.h"
+#include "KeyboardLayoutConfig.h"
 #include "SearchPaths.h"
 #include "UiTheme.h"
 #include "UiDrawing.h"
+#include "UiIconCache.h"
 #include <fstream>
 #include <fcntl.h>
 #include <poll.h>
@@ -121,6 +125,7 @@ bool ContainsCaseInsensitive(
 }
 
 SettingsWindow::SettingsWindow()
+    : m_settingsWorker(std::make_unique<OperationWorker>())
 {
 }
 
@@ -129,6 +134,8 @@ SettingsWindow::~SettingsWindow()
     if (!m_display)
         return;
 
+    m_settingsWorker.reset();
+    m_settingsIcons.reset();
     if (m_xic)
         XDestroyIC(m_xic);
 
@@ -201,10 +208,13 @@ bool SettingsWindow::Initialize()
     BuildFields();
     BuildWorkspaceFields();
     BuildRawBlocks();
+    m_xkbRules = ReadKeyboardRules(m_display).rules;
 
     CreateWindow();
 
     m_gc = XCreateGC(m_display, m_window, 0, nullptr);
+    m_settingsIcons = std::make_unique<UiIconCache>(m_display, DefaultVisual(m_display, m_screen),
+                                                   DefaultColormap(m_display, m_screen), m_window);
 
     ConfigureTheme(config);
 
@@ -306,6 +316,9 @@ std::string SettingsWindow::HumanizeKey(
     if (key == "bar.show_cpu") return "CPU utilization";
     if (key == "bar.show_cpu_temperature") return "CPU temperature";
     if (key == "bar.show_keyboard_layout") return "Keyboard layout indicator";
+    if (key == "keyboard.layout_toggle") return "Layout switching";
+    if (key == "mouse.swap") return "Move or swap window";
+    if (key == "mouse.resize") return "Resize window";
     if (key == "notifications.enabled") return "Desktop notifications";
     if (key == "notifications.timeout_ms") return "Timeout override (ms)";
     // "lockscreen.show_clock" -> "Show clock" - drop the namespace
@@ -503,6 +516,11 @@ void SettingsWindow::BuildRawBlocks()
             RawBlockPanel::Kind::RawText
         },
         {
+            "startup", "Autostart", "Advanced startup entries", "autostart.entry=",
+            "Each entry describes one application or custom command for the next session.",
+            RawBlockPanel::Kind::RawText
+        },
+        {
             "wallpapermonitor", "Wallpaper", "Per-monitor wallpapers", "wallpaper.monitor=",
             "One rule per row: <output name>,path=<file>,mode=<fill|fit|center|"
             "stretch> (mode= is optional - falls back to the Mode setting "
@@ -578,8 +596,9 @@ void SettingsWindow::Run()
         }
         if (!XPending(m_display))
         {
-            pollfd fds[] = {{ConnectionNumber(m_display), POLLIN, 0}, {fd, POLLIN, 0}};
-            if (poll(fds, 2, -1) < 0) continue;
+            pollfd fds[] = {{ConnectionNumber(m_display), POLLIN, 0}, {fd, POLLIN, 0}, {m_settingsWorker->Fd(), POLLIN, 0}};
+            if (poll(fds, 3, -1) < 0) continue;
+            if (fds[2].revents & POLLIN) m_settingsWorker->Dispatch();
             if (fds[1].revents)
             {
                 alignas(inotify_event) char buf[4096];
@@ -684,7 +703,9 @@ void SettingsWindow::HandleEvent(
 
 std::vector<Rect> SettingsWindow::KeyboardActions() const
 {
-    if (!m_searchText.empty()) return {};
+    std::vector<Rect> actions;
+    for (const auto& action : m_interactiveActions) actions.push_back(action.rect);
+    if (!m_searchText.empty()) return actions;
     const auto& category = m_categories[m_selectedCategory].name;
     if (category == "General") return {m_generalAdvancedRect};
     if (category == "Notifications")
@@ -693,8 +714,8 @@ std::vector<Rect> SettingsWindow::KeyboardActions() const
         for (const auto& hit : m_notificationHits) actions.push_back(hit.rect);
         return actions;
     }
-    if (category != "Launcher & Search") return {};
-    std::vector<Rect> actions{m_addFolder};
+    if (category != "Launcher & Search") return actions;
+    actions.push_back(m_addFolder);
     if (FileSearchEnabled()) actions.push_back(m_rebuild);
     for (const auto& location : m_locationActions) actions.push_back(location.rect);
     actions.push_back(m_addExclusion);
@@ -816,6 +837,11 @@ void SettingsWindow::HandleKeyPress(
             m_scrollOffset = 0;
         }
         ClearFocus();
+    }
+    else if (m_focusedField && IsInteractiveField(*m_focusedField))
+    {
+        if (keysym == XK_space || keysym == XK_Return || keysym == XK_KP_Enter)
+            EditInteractiveField(*m_focusedField);
     }
     else if (m_focusedField && (m_focusedField->option->type == ConfigValueType::Boolean ||
                                 m_focusedField->option->type == ConfigValueType::Enum))
@@ -1061,6 +1087,16 @@ void SettingsWindow::HandleButtonPress(
     if (!m_contentRect.Contains(click))
         return;
 
+    for (const auto& action : m_interactiveActions)
+        if (m_contentRect.Contains(click) && action.rect.Contains(click))
+        {
+            auto execute = action.use;
+            ClearFocus();
+            execute();
+            Redraw();
+            return;
+        }
+
     for (Field* field : VisibleFields())
     {
         if (field->infoIconRect.Contains(click))
@@ -1073,6 +1109,13 @@ void SettingsWindow::HandleButtonPress(
         if (field->widgetRect.Contains(click))
         {
             m_searchFocused = false;
+
+            if (IsInteractiveField(*field))
+            {
+                EditInteractiveField(*field);
+                Redraw();
+                return;
+            }
 
             switch (field->option->type)
             {
@@ -1557,6 +1600,9 @@ void SettingsWindow::ValidateField(
 {
     const std::string& value = field.currentValue;
     field.error.clear();
+    if ((field.option->key == "bar.clock_format" || field.option->key == "bar.date_format") &&
+        value != field.loadedValue)
+        field.error = ValidateClockFormat(value);
     if (field.option->key == "launcher.search_directories" ||
         field.option->key == "launcher.excluded_directories" || field.option->key == "launcher.disabled_volumes")
         for (auto& path : Utils::Split(value, ';'))
@@ -2039,6 +2085,27 @@ bool SettingsWindow::Save(Field* immediate)
     }
     int applied = 0;
     int skipped = 0;
+    bool reloadLive = false;
+    std::vector<Field*> savedFields;
+    std::vector<RawBlockPanel*> savedBlocks;
+    if (!immediate)
+    {
+        for (auto& panel : m_rawBlocks)
+        {
+            if (!RawBlockDirty(panel)) continue;
+            if (current.GetRawBlock(panel.prefix) != panel.loadedLines)
+            {
+                ShowStatus(panel.title + " changed on disk. Reopen Settings before editing those entries.");
+                return false;
+            }
+            if (panel.id == "bind")
+                if (auto conflict = KeybindingConflict(panel); !conflict.empty())
+                {
+                    ShowStatus(conflict);
+                    return false;
+                }
+        }
+    }
 
     auto applyField = [&](Field& field)
     {
@@ -2053,6 +2120,8 @@ bool SettingsWindow::Save(Field* immediate)
         }
 
         current.SetScalar(field.option->key, field.currentValue);
+        savedFields.push_back(&field);
+        reloadLive |= field.option->category != "Autostart";
         ++applied;
     };
 
@@ -2083,7 +2152,15 @@ bool SettingsWindow::Save(Field* immediate)
                 nonEmpty.push_back(line);
 
         current.ReplaceRawBlock(panel.prefix, nonEmpty);
+        savedBlocks.push_back(&panel);
+        reloadLive |= panel.category != "Autostart";
         ++applied;
+    }
+
+    if (!applied)
+    {
+        ShowStatus(skipped ? "Correct the marked settings before saving." : "Nothing to save.");
+        return skipped == 0;
     }
 
     std::error_code error;
@@ -2102,14 +2179,13 @@ bool SettingsWindow::Save(Field* immediate)
         immediate->loadedValue = immediate->currentValue;
         return true;
     }
-    for (auto* fields : {&m_fields, &m_workspaceFields})
-        for (auto& field : *fields)
-            if (field.error.empty())
-                field.loadedValue = field.currentValue;
-    for (auto& panel : m_rawBlocks)
-        if (std::all_of(panel.lineErrors.begin(), panel.lineErrors.end(),
-                        [](const auto& e) { return e.empty(); }))
-            panel.loadedLines = panel.lines;
+    for (auto* field : savedFields) field->loadedValue = field->currentValue;
+    for (auto* panel : savedBlocks)
+    {
+        panel->loadedLines = m_writer.GetRawBlock(panel->prefix);
+        panel->lines = panel->loadedLines;
+        panel->lineErrors.assign(panel->lines.size(), "");
+    }
 
     // workspace.count itself may just have been saved - regenerate
     // the per-workspace fields to match before the next redraw.
@@ -2117,7 +2193,7 @@ bool SettingsWindow::Save(Field* immediate)
 
     Config appearance;
     if (appearance.Load(m_configPath)) ConfigureTheme(appearance);
-    ReloadRunningKohiko();
+    const bool reloaded = !reloadLive || ReloadRunningKohiko();
     if (NotificationsVisible()) LoadNotificationSettings();
 
     std::ostringstream message;
@@ -2128,6 +2204,8 @@ bool SettingsWindow::Save(Field* immediate)
     {
         message << "Saved " << applied << " change" << (applied == 1 ? "" : "s") << ".";
 
+        if (!reloaded) message << " Could not reach Kohiko to apply live changes.";
+        if (!reloadLive) message << " Startup changes apply to the next session.";
         if (skipped > 0)
             message << " " << skipped << " field" << (skipped == 1 ? " has" : "s have")
                     << " an error and " << (skipped == 1 ? "was" : "were") << " skipped.";
@@ -2158,13 +2236,18 @@ void SettingsWindow::ResetVisibleToDefault()
         ValidateField(*field);
     }
 
-    for (RawBlockPanel* panel : VisibleRawBlocks())
+    auto blocks = VisibleRawBlocks();
+    if (m_searchText.empty() && m_categories[m_selectedCategory].name == "Autostart" && !m_advancedStartup)
+        for (auto& raw : m_rawBlocks)
+            if (raw.id == "startup") blocks.push_back(&raw);
+    for (auto* raw : blocks)
     {
-        panel->lines.clear();
-        panel->lineErrors.clear();
+        if (raw->id == "bind" || raw->id == "wallpapermonitor" || raw->id == "wallpaperworkspace") continue;
+        raw->lines.clear();
+        raw->lineErrors.clear();
     }
 
-    ShowStatus("Reset to defaults - not yet saved. Click Save to write to disk.");
+    ShowStatus("Defaults staged. Save to apply.");
 }
 
 bool SettingsWindow::ReloadRunningKohiko(const char* action, std::string* result) const
@@ -2332,6 +2415,10 @@ std::vector<SettingsWindow::Field*> SettingsWindow::VisibleFields(bool advanced)
     auto matches = [&](const Field& f) -> bool
     {
         if (f.option->key == "notifications.disabled_apps") return false;
+        if (!advanced && (f.option->key == "keyboard.layouts" || f.option->key == "keyboard.variants")) return false;
+        if (!advanced && !m_advancedStartup && f.option->category == "Autostart") return false;
+        if (!advanced && !m_advancedWallpaper && (f.option->key == "wallpaper.default" || f.option->key == "wallpaper.mode"))
+            return false;
         if (needle.empty())
         {
             if (f.option->category != currentCategory) return false;
@@ -2367,6 +2454,9 @@ std::vector<SettingsWindow::RawBlockPanel*> SettingsWindow::VisibleRawBlocks()
 
     for (RawBlockPanel& panel : m_rawBlocks)
     {
+        if (panel.id == "bind" && !m_advancedKeybindings) continue;
+        if (panel.id == "startup" && !m_advancedStartup) continue;
+        if ((panel.id == "wallpapermonitor" || panel.id == "wallpaperworkspace") && !m_advancedWallpaper) continue;
         bool show = needle.empty()
             ? panel.category == currentCategory
             : (ContainsCaseInsensitive(panel.category, needle) ||
@@ -2415,10 +2505,17 @@ void SettingsWindow::DrawButton(const Rect& rect, const std::string& label, bool
     unsigned long background = !enabled ? m_panelPixel : (primary ? m_accentPixel : m_fieldPixel);
     UiRound(m_display, m_frame, m_gc, rect, background, 7);
     unsigned long textPixel = !enabled ? m_mutedPixel : (primary ? m_accentTextPixel : m_foregroundPixel);
-    int textWidth = m_font.TextWidth(label);
+    auto text = label;
+    if (m_font.TextWidth(text) > rect.width - 8)
+    {
+        while (!text.empty() && m_font.TextWidth(text + "…") > rect.width - 8)
+            text.resize(Utils::Utf8PrevBoundary(text, text.size()));
+        if (!text.empty()) text += "…";
+    }
+    int textWidth = m_font.TextWidth(text);
     int tx = rect.x + (rect.width - textWidth) / 2;
     int ty = rect.y + rect.height / 2 + m_font.Ascent() / 2;
-    DrawText(tx, ty, label, textPixel);
+    DrawText(tx, ty, text, textPixel);
 }
 
 std::vector<std::string> SettingsWindow::WrapText(
@@ -2755,6 +2852,15 @@ void SettingsWindow::LayoutAndDrawContent(
 
     const bool general = m_searchText.empty() && m_categories[m_selectedCategory].name == "General";
     const bool searchPage = m_searchText.empty() && m_categories[m_selectedCategory].name == "Launcher & Search";
+    m_interactiveActions.clear();
+    if (m_searchText.empty() && m_categories[m_selectedCategory].name == "Input")
+        DrawKeyboardLayouts(x, y, width);
+    if (m_searchText.empty() && m_categories[m_selectedCategory].name == "Autostart")
+        DrawAutostart(x, y, width);
+    if (m_searchText.empty() && m_categories[m_selectedCategory].name == "Wallpaper")
+        DrawWallpaper(x, y, width);
+    else
+        m_wallpaperOutputsLoaded = false;
     m_generalAdvancedRect = {};
     if (general)
     {
@@ -2804,6 +2910,7 @@ void SettingsWindow::LayoutAndDrawContent(
     }
 
     if (NotificationsVisible()) DrawNotifications(x, y, width);
+    if (!searching && m_categories[m_selectedCategory].name == "Input") DrawKeybindings(x, y, width);
 
     for (RawBlockPanel* panel : blocks)
     {
@@ -2904,7 +3011,20 @@ void SettingsWindow::LayoutAndDrawField(
 
     bool isFocused = (m_focusedField == &field);
 
-    if (field.option->key == "launcher.file_search" || field.option->key == "notifications.enabled" || field.option->key.starts_with("bar.show_"))
+    if (IsInteractiveField(field))
+    {
+        field.widgetRect = {widgetX, widgetY, widgetW, widgetH};
+        UiRound(m_display, m_frame, m_gc, field.widgetRect, isFocused ? m_accentPixel : m_fieldPixel, 6);
+        if (isFocused) UiRound(m_display, m_frame, m_gc, field.widgetRect.Shrunk(1), m_fieldPixel, 5);
+        auto label = InteractiveSummary(field);
+        if (widgetW < 225 && field.option->key.starts_with("mouse.") && label.ends_with(" button"))
+            label.resize(label.size() - 7);
+        while (!label.empty() && m_font.TextWidth(label) > widgetW - 34)
+            label.resize(Utils::Utf8PrevBoundary(label, label.size()));
+        DrawText(widgetX + 8, widgetY + (widgetH + m_font.Ascent()) / 2, label, m_foregroundPixel);
+        UiSymbol(m_display, m_frame, m_gc, {widgetX + widgetW - 22, widgetY + 5, 16, 16}, "go-next", m_mutedPixel);
+    }
+    else if (field.option->key == "launcher.file_search" || field.option->key == "notifications.enabled" || field.option->key.starts_with("bar.show_"))
     {
         bool on = field.currentValue == "true";
         field.widgetRect = {labelX, y, x + width - labelX, rowH};
@@ -3321,7 +3441,8 @@ void SettingsWindow::LayoutAndDrawBottomBar()
     int barY = m_geometry.height - kBottomBarHeight;
 
     XSetForeground(m_display, m_gc, m_panelPixel);
-    XFillRectangle(m_display, m_frame, m_gc, 0, barY, static_cast<unsigned int>(m_geometry.width),
+    XFillRectangle(m_display, m_frame, m_gc, m_sidebarRect.width, barY,
+                   static_cast<unsigned int>(m_geometry.width - m_sidebarRect.width),
                    static_cast<unsigned int>(kBottomBarHeight));
 
     int buttonW = 100;
@@ -3342,8 +3463,30 @@ void SettingsWindow::LayoutAndDrawBottomBar()
     if (status.empty() && !DefaultsVisible() && AnyDirty())
         status = "Unsaved changes.";
 
-    if (!status.empty())
-        DrawText(m_sidebarRect.width + kRowPaddingX, barY + kBottomBarHeight / 2 + m_font.Ascent() / 2, status, m_mutedPixel);
+    const int start = m_sidebarRect.width + kRowPaddingX;
+    const int available = m_resetButtonRect.x - start - 10;
+    if (!status.empty() && available > 15)
+    {
+        auto lines = WrapText(status, available);
+        if (lines.size() > 2)
+        {
+            lines.resize(2);
+            lines.back() += "…";
+        }
+        const int lineHeight = m_font.Height();
+        int baseline = barY + (kBottomBarHeight - lineHeight * static_cast<int>(lines.size())) / 2 + m_font.Ascent();
+        for (auto line : lines)
+        {
+            if (m_font.TextWidth(line) > available)
+            {
+                while (!line.empty() && m_font.TextWidth(line + "…") > available)
+                    line.resize(Utils::Utf8PrevBoundary(line, line.size()));
+                if (!line.empty()) line += "…";
+            }
+            DrawText(start, baseline, line, m_mutedPixel);
+            baseline += lineHeight;
+        }
+    }
 }
 
 }
