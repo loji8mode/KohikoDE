@@ -30,7 +30,17 @@ bool NotificationCenter::Initialize(
     const bool ready = m_font.Load(display, screen, fontPattern);
     m_heading.Load(display, screen, fontPattern + ":weight=semibold");
     if (ready)
-        for (auto& entry : m_active) entry.popup->SetTheme(theme);
+    {
+        std::vector<Rect> monitors;
+        for (auto& entry : m_active)
+        {
+            entry.popup->SetTheme(theme);
+            if (std::find(monitors.begin(), monitors.end(), entry.monitorGeometry) == monitors.end())
+                monitors.push_back(entry.monitorGeometry);
+        }
+        for (const auto& monitor : monitors)
+            FitMonitor(monitor);
+    }
     return ready;
 }
 

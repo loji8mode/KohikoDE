@@ -165,6 +165,8 @@ public:
     );
 
     unsigned long RaiseSerial() const;
+    void SetFocusSerial(unsigned long serial) { m_focusSerial = serial; }
+    unsigned long FocusSerial() const { return m_focusSerial; }
 
     void SetBorderWidth(
         int width
@@ -237,6 +239,7 @@ private:
     Presentation m_hints;
     WindowID m_parent = None;
     unsigned long m_raiseSerial = 0;
+    unsigned long m_focusSerial = 0;
 
     int m_borderWidth = 0;
 

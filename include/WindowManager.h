@@ -401,7 +401,8 @@ private:
     // *that* monitor's focus instead, without stealing real input
     // focus away from whatever the user is actually looking at.
     void FocusNextAvailable();
-    void FocusNextAvailableOn(Monitor& monitor);
+    void FocusNextAvailableOn(Monitor& monitor, bool restoreHistory = false);
+    void ClearClientFocus();
 
     // Lays out and maps/unmaps every monitor's active workspace in
     // one pass - the only place that still needs to think about every
@@ -455,8 +456,8 @@ private:
     // known monitor rect (e.g. mid-hotplug) or already on the focused one.
     void UpdateFocusedMonitorFromPointer(const Point& pointer);
 
-    // Focus/mouse consistency: several transitions - a workspace
-    // switch, a Swap/Rotate/Flip/Resize rearranging the tiled layout,
+    // Focus/mouse consistency: several transitions - a
+    // Swap/Rotate/Flip/Resize rearranging the tiled layout,
     // and adopting whatever session survived a restart - can all leave
     // a *different* window than whatever's now visibly under the
     // pointer still marked focused, because none of them are triggered
@@ -1046,6 +1047,7 @@ private:
     // relayout mid-drag can't yank it back to its old tiled slot out
     // from under the cursor.
     unsigned long m_raiseCounter = 0;
+    unsigned long m_focusCounter = 0;
 
     ManagedWindow* m_activeDragWindow = nullptr;
     ManagedWindow* m_dragHoverTarget = nullptr;

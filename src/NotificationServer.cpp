@@ -1,5 +1,6 @@
 #include "NotificationServer.h"
 #include "NotificationCenter.h"
+#include "NotificationLayout.h"
 #include "Version.h"
 #include <cstdlib>
 
@@ -89,12 +90,17 @@ NotificationImage ReadImage(DBusMessageIter value)
     dbus_message_iter_get_fixed_array(&bytes, &data, &length);
     if (!data || length != (height - 1) * stride + width * channels) return {};
 
-    NotificationImage image{width, height, {}};
-    image.pixels.reserve(width * height);
-    for (int y = 0; y < height; ++y)
-        for (int x = 0; x < width; ++x)
+    const int scale = std::max({width, height, NotificationLayout::kDeskAvatar});
+    const int savedWidth = std::max(1, width * NotificationLayout::kDeskAvatar / scale);
+    const int savedHeight = std::max(1, height * NotificationLayout::kDeskAvatar / scale);
+    NotificationImage image{savedWidth, savedHeight, {}};
+    image.pixels.reserve(savedWidth * savedHeight);
+    for (int y = 0; y < savedHeight; ++y)
+        for (int x = 0; x < savedWidth; ++x)
         {
-            const auto* rgba = data + y * stride + x * channels;
+            const int sourceY = (2 * y + 1) * height / (2 * savedHeight);
+            const int sourceX = (2 * x + 1) * width / (2 * savedWidth);
+            const auto* rgba = data + sourceY * stride + sourceX * channels;
             const unsigned a = alpha ? rgba[3] : 255;
             auto premultiply = [a](unsigned c) { return (c * a + 127) / 255; };
             image.pixels.push_back((a << 24) | (premultiply(rgba[0]) << 16) |
@@ -383,7 +389,7 @@ std::string NotificationServer::ResolveIcon(const std::string& desktop, const st
     }
     ++m_iconLookups;
     if (SafeIcon(name))
-        if (auto path = m_icons->Resolve(name, 48); !path.empty()) return path;
+        if (auto path = m_icons->Resolve(name, NotificationLayout::kDeskIcon); !path.empty()) return path;
     if (desktop.empty()) return {};
     const auto id = desktop.ends_with(".desktop") ? desktop : desktop + ".desktop";
     auto* info = g_desktop_app_info_new(id.c_str());
@@ -392,7 +398,7 @@ std::string NotificationServer::ResolveIcon(const std::string& desktop, const st
     auto* icon = g_app_info_get_icon(G_APP_INFO(info));
     if (icon && G_IS_THEMED_ICON(icon))
         for (const char* const* names = g_themed_icon_get_names(G_THEMED_ICON(icon)); *names; ++names)
-            if (SafeIcon(*names) && !(path = m_icons->Resolve(*names, 48)).empty()) break;
+            if (SafeIcon(*names) && !(path = m_icons->Resolve(*names, NotificationLayout::kDeskIcon)).empty()) break;
     g_object_unref(info);
     return path;
 }

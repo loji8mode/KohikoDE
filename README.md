@@ -132,7 +132,7 @@ Open **Kohiko Settings → Notifications** to enable desktop notifications, filt
 
 Kohiko provides the standard notification service when the session bus name is available. If Dunst or another provider already holds it, the Settings page and \`kohikoctl notificationstatus\` report that condition. External apps continue to use that provider until it releases the name. Kohiko then claims the vacant name. If you elect to migrate, manage the existing provider through the session configuration you use to launch it.
 
-See the [Stage 5.2 report](docs/STAGE-5.2.md).
+Desktop cards size to the content and use compact optional icons and avatars. See the [Stage 5.2 report](docs/STAGE-5.2.md) for provider setup and the [Stage 7 report](docs/STAGE-7.md) for layout and focus verification.
 
 ## Build and stage on Arch
 

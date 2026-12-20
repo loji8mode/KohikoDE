@@ -346,6 +346,7 @@ endif
 	sh tests/test_adaptive_live.sh
 	sh tests/test_mode_switch_live.sh
 	sh tests/test_stack_state_live.sh
+	sh tests/test_workspace_focus_live.sh
 	xvfb-run -a sh tests/test_clipboard_keeper_xvfb.sh
 	sh tests/test_window_rules_live.sh
 	sh tests/test_autostart_live.sh

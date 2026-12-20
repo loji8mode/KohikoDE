@@ -87,10 +87,10 @@ def run():
         client.add_signal_receiver(lambda i, action: invoked.append((int(i), str(action))),
                                    signal_name='ActionInvoked', dbus_interface=INTERFACE, path=OBJECT)
 
-        def notify(app, key, *, requested=0, replacement=0, iface=api, actions=(), **hints):
+        def notify(app, key, *, requested=0, replacement=0, iface=api, actions=(),
+                   title='Title ‹λ›', body='Body <b>literal</b>\n' + ('very long words ' * 100), icon='', **hints):
             hints['desktop-entry'] = dbus.String(key)
-            return int(iface.Notify(app, dbus.UInt32(replacement), '', 'Title ‹λ›',
-                                    'Body <b>literal</b>\n' + ('very long words ' * 100),
+            return int(iface.Notify(app, dbus.UInt32(replacement), icon, title, body,
                                     dbus.Array(actions, signature='s'),
                                     dbus.Dictionary(hints, signature='sv'), dbus.Int32(requested)))
 
@@ -105,6 +105,69 @@ def run():
                                  dbus.Int32(8), dbus.Int32(4), dbus.ByteArray(b'\0' * 4)))
         valid = dbus.Struct((dbus.Int32(8), dbus.Int32(8), dbus.Int32(32), dbus.Boolean(True),
                              dbus.Int32(8), dbus.Int32(4), dbus.ByteArray(bytes([216, 42, 91, 200]) * 64)))
+        from PIL import Image, ImageDraw
+
+        output = os.environ.get('KOHIKO_NOTIFICATION_SHOTS')
+        reference = os.getenv('KOHIKO_NOTIFICATION_LAYOUT_BASELINE') == '1'
+        app = 'Chat fixture'
+        icon_path = Path(os.environ['XDG_DATA_HOME']) / 'icons/kohiko-fixture-chat.png'
+        icon_path.parent.mkdir(exist_ok=True)
+        icon_name = 'kohiko-fixture-chat'
+        icon_art = Image.new('RGBA', (32, 32), (87, 102, 225, 255))
+        ImageDraw.Draw(icon_art).rounded_rectangle((6, 9, 26, 22), 4, fill='white')
+        icon_art.save(icon_path)
+        avatar_art = Image.new('RGBA', (32, 32), (233, 186, 145, 255))
+        portrait = ImageDraw.Draw(avatar_art)
+        portrait.ellipse((10, 5, 22, 17), fill='#784bad')
+        portrait.ellipse((5, 18, 27, 38), fill='#784bad')
+        avatar = dbus.Struct((dbus.Int32(32), dbus.Int32(32), dbus.Int32(128), dbus.Boolean(True),
+                              dbus.Int32(8), dbus.Int32(4), dbus.ByteArray(avatar_art.tobytes())))
+
+        def capture(name, window=None):
+            if not output:
+                return
+            window = window or root
+            geom = window.get_geometry()
+            pixels = window.get_image(0, 0, geom.width, geom.height, X.ZPixmap, 0xffffff)
+            Image.frombytes('RGB', (geom.width, geom.height), pixels.data, 'raw', 'BGRX').save(
+                Path(output) / f'notification-{name}.png')
+
+        layouts = {}
+        for name, body, title, hints, icon in (
+            ('single', '!', 'Mira', {}, ''),
+            ('short', 'Meet at 18:30?', 'Mira', {}, icon_name),
+            ('avatar', 'Yes!', 'Mira', {'image-data': avatar}, icon_name),
+            ('multiline', 'First line\nSecond line\nThird line', 'Mira', {}, icon_name),
+            ('long', 'A long message about the demo. ' * 18, 'Mira', {'image-data': avatar}, icon_name),
+        ):
+            nid = notify(app, 'org.kohiko.Chat', body=body, title=title, icon=icon, **hints)
+            visible = only(1)[0]
+            geom = visible.get_geometry()
+            layouts[name] = (geom.width, geom.height)
+            wait_for('card pixels did not render', lambda: len(set(visible.get_image(
+                4, 2, geom.width-8, geom.height-4, X.ZPixmap, 0xffffff).data)) > 20)
+            capture(name, visible)
+            api.CloseNotification(dbus.UInt32(nid))
+            only(0)
+        open_ids = [notify(app, 'org.kohiko.Chat', body=body, title='Mira', icon=icon_name,
+                           **({'image-data': avatar} if i == 1 else {}))
+                    for i, body in enumerate(('!', 'Ready when you are.', 'First line\nSecond line'))]
+        stack = sorted((window.get_geometry() for window in only(3)), key=lambda geom: geom.y)
+        assert all(a.y + a.height < b.y for a, b in zip(stack, stack[1:]))
+        capture('stack')
+        for nid in open_ids:
+            api.CloseNotification(dbus.UInt32(nid))
+        only(0)
+        print(f'Notification dimensions: {layouts}')
+        if not reference:
+            assert layouts['single'][0] <= 165 and layouts['single'][1] <= 56
+            assert layouts['short'][0] > layouts['single'][0]
+            assert layouts['avatar'][0] > layouts['short'][0]
+            assert layouts['multiline'][1] > layouts['short'][1]
+            assert layouts['long'][1] >= layouts['multiline'][1] and layouts['long'][0] <= 392
+        else:
+            return
+
         focus = conn.get_input_focus().focus
         first = notify('First app', 'org.kohiko.First.desktop', **{'image-data': malformed})
         second_id = notify('Second app', 'org.kohiko.Second', actions=('action', 'Open'),
@@ -130,13 +193,13 @@ def run():
 
         visible = only(1)[0]
         geom = visible.get_geometry()
-        click(visible, 87, geom.height - 22)
+        click(visible, 30, geom.height - 18)
         only(0)
         wait_for('action or dismissal signal missing', lambda: (second_id, 'action') in invoked and
                  (second_id, 2) in closed)
         manual = notify('First app', 'org.kohiko.First')
         visible = only(1)[0]
-        click(visible, visible.get_geometry().width - 24, 21)
+        click(visible, visible.get_geometry().width - 18, 18)
         only(0)
         wait_for('close button signal missing', lambda: (manual, 2) in closed)
 

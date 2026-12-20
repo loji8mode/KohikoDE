@@ -4,7 +4,10 @@
 #include "NotificationLayout.h"
 
 #include <X11/Xatom.h>
+#include <array>
+#include <deque>
 #include <filesystem>
+#include <fstream>
 
 namespace Kohiko
 {
@@ -15,12 +18,14 @@ NotificationPopup::NotificationPopup()
 
 NotificationPopup::~NotificationPopup()
 {
-    if (m_appIcon) cairo_surface_destroy(m_appIcon);
     if (!m_display)
         return;
 
     if (m_xftDraw)
         XftDrawDestroy(m_xftDraw);
+
+    if (m_backing)
+        XFreePixmap(m_display, m_backing);
 
     if (m_gc)
         XFreeGC(m_display, m_gc);
@@ -147,8 +152,13 @@ void NotificationPopup::Present()
     XMoveResizeWindow(m_display, m_window, m_geometry.x, m_geometry.y,
                       m_geometry.width, m_geometry.height);
     UiShapeWindow(m_display, m_window, m_geometry.width, m_geometry.height, 11);
+    if (m_desktop)
+        PaintDesktopBacking();
     XMapRaised(m_display, m_window);
-    Redraw();
+    if (m_desktop)
+        XFlush(m_display);
+    else
+        Redraw();
 }
 
 namespace
@@ -171,7 +181,9 @@ std::size_t PreviousCharacter(std::string_view text, std::size_t offset)
 
 std::string Fit(const Font& font, std::string text, int width, bool more = false)
 {
+    if (width <= 0) return {};
     if (!more && font.TextWidth(text) <= width) return text;
+    if (font.TextWidth("…") > width) return {};
     while (!text.empty() && font.TextWidth(text + "…") > width)
         text.resize(PreviousCharacter(text, text.size()));
     return text + "…";
@@ -225,70 +237,188 @@ void DrawImage(cairo_t* cr, cairo_surface_t* surface, const Rect& rect, double r
 
 namespace
 {
-cairo_surface_t* LoadAppIcon(const std::string& path)
+using Surface = std::shared_ptr<cairo_surface_t>;
+
+Surface OwnSurface(cairo_surface_t* surface)
 {
-    std::error_code error;
-    if (path.empty() || std::filesystem::file_size(path, error) > 256 * 1024 || error) return nullptr;
-    if (!path.ends_with(".svg") && !path.ends_with(".svgz"))
-        return path.ends_with(".png") ? cairo_image_surface_create_from_png(path.c_str()) : nullptr;
-    auto* handle = rsvg_handle_new_from_file(path.c_str(), nullptr);
-    if (!handle) return nullptr;
-    auto* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 48, 48);
-    auto* cr = cairo_create(surface);
-    const RsvgRectangle viewport{0, 0, 48, 48};
-    const bool rendered = rsvg_handle_render_document(handle, cr, &viewport, nullptr);
+    return {surface, cairo_surface_destroy};
+}
+
+bool SmallPng(const std::string& path)
+{
+    std::ifstream file(path, std::ios::binary);
+    std::array<unsigned char, 24> header{};
+    if (!file.read(reinterpret_cast<char*>(header.data()), header.size()) ||
+        std::string_view(reinterpret_cast<char*>(header.data() + 12), 4) != "IHDR")
+        return false;
+    auto bounded = [&header](std::size_t offset)
+    {
+        const auto dimension = (std::uint32_t(header[offset]) << 24) |
+                               (std::uint32_t(header[offset + 1]) << 16) |
+                               (std::uint32_t(header[offset + 2]) << 8) | header[offset + 3];
+        return dimension > 0 && dimension <= 512;
+    };
+    return bounded(16) && bounded(20);
+}
+
+Surface RasterizeAppIcon(const std::string& path)
+{
+    using namespace NotificationLayout;
+    auto surface = OwnSurface(cairo_image_surface_create(CAIRO_FORMAT_ARGB32, kDeskIcon, kDeskIcon));
+    auto* cr = cairo_create(surface.get());
+    bool ok = false;
+    if (path.ends_with(".png") && SmallPng(path))
+    {
+        auto original = OwnSurface(cairo_image_surface_create_from_png(path.c_str()));
+        ok = cairo_surface_status(original.get()) == CAIRO_STATUS_SUCCESS;
+        if (ok) DrawImage(cr, original.get(), {0, 0, kDeskIcon, kDeskIcon}, 0);
+    }
+    else if (path.ends_with(".svg") || path.ends_with(".svgz"))
+    {
+        if (auto* handle = rsvg_handle_new_from_file(path.c_str(), nullptr))
+        {
+            const RsvgRectangle viewport{0, 0, kDeskIcon, kDeskIcon};
+            ok = rsvg_handle_render_document(handle, cr, &viewport, nullptr);
+            g_object_unref(handle);
+        }
+    }
     cairo_destroy(cr);
-    g_object_unref(handle);
-    if (rendered) return surface;
-    cairo_surface_destroy(surface);
-    return nullptr;
+    return ok ? surface : Surface{};
+}
+
+Surface AppIcon(const std::string& path)
+{
+    if (path.empty()) return {};
+    std::error_code error;
+    const auto bytes = std::filesystem::file_size(path, error);
+    if (error || bytes > 256 * 1024) return {};
+    const auto modified = std::filesystem::last_write_time(path, error);
+    if (error) return {};
+    struct CachedIcon
+    {
+        std::string path;
+        std::uintmax_t bytes;
+        std::filesystem::file_time_type modified;
+        Surface pixels;
+    };
+    static std::deque<CachedIcon> icons;
+    auto existing = std::find_if(icons.begin(), icons.end(), [&](const auto& icon)
+        { return icon.path == path && icon.bytes == bytes && icon.modified == modified; });
+    if (existing != icons.end())
+    {
+        auto icon = std::move(*existing);
+        icons.erase(existing);
+        icons.push_front(std::move(icon));
+    }
+    else
+    {
+        if (icons.size() == 16) icons.pop_back();
+        icons.push_front({path, bytes, modified, RasterizeAppIcon(path)});
+    }
+    return icons.front().pixels;
 }
 }
 
 void NotificationPopup::ShowDesktop(DesktopNotification content, const Rect& monitor, Font& heading,
                                     std::chrono::steady_clock::time_point expiresAt)
 {
+    m_avatar.reset();
     m_desktop = std::move(content);
-    XSelectInput(m_display, m_window, ExposureMask | ButtonPressMask);
+    XSelectInput(m_display, m_window, ButtonPressMask);
     m_expiresAt = expiresAt;
-    if (m_appIcon) cairo_surface_destroy(m_appIcon);
-    m_appIcon = LoadAppIcon(m_desktop->iconPath);
     m_heading = &heading;
-    if (m_appIcon && cairo_surface_status(m_appIcon) != CAIRO_STATUS_SUCCESS)
+    m_maxWidth = monitor.width - 2 * NotificationLayout::kMargin;
+    m_maxHeight = monitor.height - 2 * NotificationLayout::kMargin;
+    m_appIcon = m_maxWidth >= 110 ? AppIcon(m_desktop->iconPath) : Surface{};
+    const auto& image = m_desktop->image;
+    if (image && m_maxWidth >= 110)
     {
-        cairo_surface_destroy(m_appIcon);
-        m_appIcon = nullptr;
+        m_avatar = OwnSurface(cairo_image_surface_create_for_data(
+            reinterpret_cast<unsigned char*>(m_desktop->image.pixels.data()),
+            CAIRO_FORMAT_ARGB32, image.width, image.height, image.width * 4));
+        if (cairo_surface_status(m_avatar.get()) != CAIRO_STATUS_SUCCESS)
+            m_avatar.reset();
     }
-    LayoutDesktop(monitor.width - 2 * NotificationLayout::kMargin, monitor.height - 2 * NotificationLayout::kMargin);
+    LayoutDesktop(m_maxWidth, m_maxHeight);
     m_geometry = NotificationLayout::ComputeRect(monitor, m_geometry.width, m_geometry.height, 0);
     Present();
 }
 
 void NotificationPopup::LayoutDesktop(int maxWidth, int maxHeight)
 {
-    m_geometry.width = std::max(1, std::min(maxWidth, 392));
-    const int width = m_geometry.width, row = m_font->Height();
-    m_close = {width - 35, 10, 25, 25};
-    m_textX = width >= 250 ? 62 : 13;
-    m_imageBox = m_desktop->image && width >= 290 ? Rect{width - 66, 39, 52, 52} : Rect{};
-    const int bodyWidth = (m_imageBox.width ? m_imageBox.x - 10 : width - 14) - m_textX;
-    const int actionHeight = m_desktop->actions.empty() ? 0 : 36;
-    const int maxLines = std::clamp((maxHeight - 36 - actionHeight) / std::max(1, row) - 2, 0, 4);
-    m_bodyLines = Wrap(*m_font, m_desktop->body, bodyWidth, maxLines);
-    int bottom = std::max(64, 16 + row * (2 + int(m_bodyLines.size())) + 7);
-    if (m_imageBox.width) bottom = std::max(bottom, m_imageBox.Bottom() + 10);
-    m_buttons.clear();
-    int x = m_textX;
-    for (std::size_t i = 0; i < m_desktop->actions.size() && bottom + 32 <= maxHeight; ++i)
+    using namespace NotificationLayout;
+    const auto& data = *m_desktop;
+    const int pad = kDeskPadding, gap = kDeskGap;
+    const int row = std::max(m_font->Height(), m_heading->Height());
+    const int assets = (m_appIcon ? kDeskIcon + gap : 0) + (m_avatar ? kDeskAvatar + gap : 0);
+    const auto& sender = data.title == data.application ? std::string{} : data.title;
+    const auto app = data.application + (data.application.empty() || sender.empty() ? "" : " · ");
+    const int headerWidth = m_font->TextWidth(app) + m_heading->TextWidth(sender);
+    int naturalBody = 0;
+    for (std::size_t at = 0; at < data.body.size();)
     {
-        const auto& action = m_desktop->actions[i];
-        if (action.key == "default") continue;
-        const int buttonWidth = std::min({152, m_font->TextWidth(action.label) + 22, width - x - 13});
-        if (buttonWidth < 48) break;
-        m_buttons.push_back({{x, bottom, buttonWidth, 27}, i});
-        x += buttonWidth + 6;
+        const auto end = data.body.find('\n', at);
+        naturalBody = std::max(naturalBody, m_font->TextWidth(data.body.substr(at, end - at)));
+        if (end == data.body.npos) break;
+        at = end + 1;
     }
-    m_geometry.height = std::max(1, std::min(maxHeight, bottom + (m_buttons.empty() ? 0 : 37)));
+    int naturalActions = 0;
+    for (const auto& action : data.actions)
+        if (action.key != "default")
+            naturalActions += std::clamp(m_font->TextWidth(action.label) + 18, 48, 148) + gap;
+    const int closeSlot = kDeskClose + gap;
+    m_geometry.width = DesktopWidth(2 * pad + std::max({
+        assets + headerWidth + closeSlot, assets + naturalBody, naturalActions - gap}), maxWidth);
+    const int width = m_geometry.width;
+    m_textX = std::min(pad + assets, width);
+    m_close = {std::max(0, width - pad - kDeskClose), pad, std::min(width, kDeskClose), kDeskClose};
+    const int textWidth = std::max(0, width - pad - m_textX);
+    const int labelWidth = std::max(0, m_close.x - gap - m_textX);
+    m_appLabel = Fit(*m_font, app, sender.empty() ? labelWidth :
+        std::max(0, labelWidth - std::min(labelWidth / 2, m_heading->TextWidth(sender))));
+    m_senderX = m_textX + m_font->TextWidth(m_appLabel);
+    m_senderLabel = Fit(*m_heading, sender, labelWidth - (m_senderX - m_textX));
+    const bool header = !m_appLabel.empty() || !m_senderLabel.empty();
+
+    m_buttons.clear();
+    int actionX = pad, actionY = 0;
+    for (std::size_t i = 0; i < data.actions.size(); ++i)
+    {
+        const auto& action = data.actions[i];
+        if (action.key == "default") continue;
+        const int buttonWidth = std::min(width - 2 * pad,
+                                        std::clamp(m_font->TextWidth(action.label) + 18, 48, 148));
+        if (buttonWidth < 24) break;
+        if (actionX + buttonWidth > width - pad)
+        {
+            actionX = pad;
+            actionY += kDeskActionHeight + gap;
+        }
+        if (actionY + kDeskActionHeight + 2 * pad + kDeskClose + gap > maxHeight) break;
+        m_buttons.push_back({{actionX, actionY, buttonWidth, kDeskActionHeight}, i});
+        actionX += buttonWidth + gap;
+    }
+    const int actionHeight = m_buttons.empty() ? 0 : m_buttons.back().first.Bottom() + gap;
+    const int headerHeight = header ? row : 0;
+    const int bodyGap = header && !data.body.empty() ? 2 : 0;
+    // Without a header the first body row sits beside the close button.
+    const int bodyWidth = header ? textWidth : labelWidth;
+    const int spaceForBody = maxHeight - 2 * pad - headerHeight - bodyGap - actionHeight;
+    m_bodyLines = bodyWidth > 0 ? Wrap(*m_font, data.body, bodyWidth,
+                                      std::clamp(spaceForBody / std::max(1, m_font->Height()), 0, 6))
+                               : std::vector<std::string>{};
+    const int mediaHeight = m_avatar ? kDeskAvatar : m_appIcon ? kDeskIcon : 0;
+    const int textHeight = headerHeight + (m_bodyLines.empty() ? 0 : bodyGap) +
+                           int(m_bodyLines.size()) * m_font->Height();
+    const int topHeight = std::max({kDeskClose, mediaHeight, textHeight});
+    m_textY = pad + (topHeight - textHeight) / 2;
+    m_bodyY = m_textY + headerHeight + bodyGap;
+    m_iconBox = m_appIcon ? Rect{pad, pad + (mediaHeight - kDeskIcon) / 2, kDeskIcon, kDeskIcon} : Rect{};
+    m_imageBox = m_avatar ? Rect{pad + (m_appIcon ? kDeskIcon + gap : 0),
+                                  pad, kDeskAvatar, kDeskAvatar} : Rect{};
+    for (auto& [button, index] : m_buttons)
+        button.y += pad + topHeight + gap;
+    m_geometry.height = std::max(1, std::min(maxHeight, std::max(kDeskMinHeight, 2 * pad + topHeight + actionHeight)));
 }
 
 std::optional<std::string> NotificationPopup::Click(Point point) const
@@ -305,59 +435,73 @@ std::optional<std::string> NotificationPopup::Click(Point point) const
 void NotificationPopup::SetTheme(const UiTheme& theme)
 {
     m_theme = theme;
+    if (m_desktop)
+    {
+        LayoutDesktop(m_maxWidth, m_maxHeight);
+        Present();
+        return;
+    }
     Redraw();
+}
+
+void NotificationPopup::PaintDesktopBacking()
+{
+    auto* visual = DefaultVisual(m_display, m_screen);
+    const int width = m_geometry.width, height = m_geometry.height;
+    const auto pixmap = XCreatePixmap(m_display, m_window, width, height, DefaultDepth(m_display, m_screen));
+    XftDrawChange(m_xftDraw, pixmap);
+    if (m_backing)
+        XFreePixmap(m_display, m_backing);
+    m_backing = pixmap;
+    {
+        UiPaintFrame frame(m_display, m_backing, visual, width, height);
+        UiRound(m_display, m_backing, m_gc, {0, 0, width, height}, m_theme.background, 0);
+        UiRound(m_display, m_backing, m_gc, {0, 0, width, height}, m_theme.border, 9);
+        UiRound(m_display, m_backing, m_gc, {1, 1, width - 2, height - 2}, m_theme.surface, 8);
+        DrawDesktop();
+    }
+    XSetWindowBackgroundPixmap(m_display, m_window, m_backing);
+    XClearWindow(m_display, m_window);
 }
 
 void NotificationPopup::DrawDesktop()
 {
-    auto& data = *m_desktop;
-    auto* cr = UiPaintFrame::Context(m_window);
-    if (m_textX == 62)
-    {
-        Rect box{13, 13, 38, 38};
-        UiRound(m_display, m_window, m_gc, box, m_theme.surfaceActive, 9);
-        if (m_appIcon) DrawImage(cr, m_appIcon, box.Shrunk(4), 4);
-        else UiSymbol(m_display, m_window, m_gc, box.Shrunk(7), "bell", m_theme.accent);
-    }
-    UiRound(m_display, m_window, m_gc, m_close, m_theme.surfaceHover, 7);
-    UiSymbol(m_display, m_window, m_gc, m_close.Shrunk(5), "window-close", m_theme.foreground);
-    if (m_imageBox.width && data.image)
-    {
-        auto* surface = cairo_image_surface_create_for_data(
-            reinterpret_cast<unsigned char*>(data.image.pixels.data()),
-            CAIRO_FORMAT_ARGB32, data.image.width, data.image.height, data.image.width * 4);
-        DrawImage(cr, surface, m_imageBox, 9);
-        cairo_surface_destroy(surface);
-    }
-    auto visual = DefaultVisual(m_display, m_screen);
-    auto map = DefaultColormap(m_display, m_screen);
+    auto* cr = UiPaintFrame::Context(m_backing);
+    if (m_appIcon) DrawImage(cr, m_appIcon.get(), m_iconBox, 6);
+    if (m_avatar) DrawImage(cr, m_avatar.get(), m_imageBox, 8);
+    UiRound(m_display, m_backing, m_gc, m_close, m_theme.surfaceHover, 6);
+    UiSymbol(m_display, m_backing, m_gc, m_close.Shrunk(5), "window-close", m_theme.foreground);
+    auto* visual = DefaultVisual(m_display, m_screen);
+    const auto map = DefaultColormap(m_display, m_screen);
     TextColor fg(m_display, visual, map, m_theme.foreground);
     TextColor muted(m_display, visual, map, m_theme.muted);
     TextColor accent(m_display, visual, map, m_theme.accent);
     const int row = m_font->Height();
-    int y = 13 + m_font->Ascent();
-    m_font->DrawString(m_xftDraw, m_textX, y,
-                      Fit(*m_font, data.application, m_close.x - m_textX - 6), accent.Get());
-    y += row + 3;
-    const int textWidth = (m_imageBox.width ? m_imageBox.x - 10 : m_geometry.width - 14) - m_textX;
-    m_heading->DrawString(m_xftDraw, m_textX, y, Fit(*m_heading, data.title, textWidth), fg.Get());
+    const int header = std::max(row, m_heading->Height());
+    if (!m_appLabel.empty())
+        m_font->DrawString(m_xftDraw, m_textX, m_textY + (header - row) / 2 + m_font->Ascent(),
+                          m_appLabel, accent.Get());
+    if (!m_senderLabel.empty())
+        m_heading->DrawString(m_xftDraw, m_senderX, m_textY + (header - m_heading->Height()) / 2 + m_heading->Ascent(),
+                             m_senderLabel, fg.Get());
+    int y = m_bodyY + m_font->Ascent();
     for (const auto& line : m_bodyLines)
     {
-        y += row;
         m_font->DrawString(m_xftDraw, m_textX, y, line, muted.Get());
+        y += row;
     }
     for (auto [rect, index] : m_buttons)
     {
-        UiRound(m_display, m_window, m_gc, rect, m_theme.surfaceActive, 6);
-        m_font->DrawString(m_xftDraw, rect.x + 11, rect.y + (rect.height - row) / 2 + m_font->Ascent(),
-                          Fit(*m_font, data.actions[index].label, rect.width - 22), fg.Get());
+        UiRound(m_display, m_backing, m_gc, rect, m_theme.surfaceActive, 6);
+        m_font->DrawString(m_xftDraw, rect.x + 9, rect.y + (rect.height - row) / 2 + m_font->Ascent(),
+                          Fit(*m_font, m_desktop->actions[index].label, rect.width - 18), fg.Get());
     }
 }
 
 void NotificationPopup::MoveTo(
     const Point& topLeft)
 {
-    if (m_window == 0)
+    if (m_window == 0 || (topLeft.x == m_geometry.x && topLeft.y == m_geometry.y))
         return;
 
     m_geometry.x = topLeft.x;
@@ -387,17 +531,17 @@ void NotificationPopup::Redraw()
     if (m_window == 0 || !m_xftDraw || !m_font)
         return;
 
+    if (m_desktop)
+    {
+        PaintDesktopBacking();
+        XFlush(m_display);
+        return;
+    }
     const int height = m_geometry.height, width = m_geometry.width;
     UiPaintFrame frame(m_display, m_window, DefaultVisual(m_display, m_screen), width, height);
     UiRound(m_display, m_window, m_gc, {0, 0, width, height}, m_theme.background, 0);
     UiRound(m_display, m_window, m_gc, {0, 0, width, height}, m_theme.border, 11);
     UiRound(m_display, m_window, m_gc, {1, 1, width - 2, height - 2}, m_theme.surface, 10);
-    if (m_desktop)
-    {
-        DrawDesktop();
-        XFlush(m_display);
-        return;
-    }
     UiRound(m_display, m_window, m_gc, {8, (height - 28) / 2, 28, 28}, m_theme.surfaceActive, 7);
     UiSymbol(m_display, m_window, m_gc, {13, (height - 18) / 2, 18, 18},
              m_icon, m_theme.accent);

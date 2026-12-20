@@ -358,25 +358,70 @@ with subprocess.Popen([settings],cwd=home,env=env) as proc:
         click(840,108)
         check('reloadlauncher' in (home/'request').read_text(),'Explicit index rebuild')
         click(790,450)
-        keys('ctrl+a','slash','t','m','p','slash','a','b','c','ctrl+a','ctrl+c','End','ctrl+v')
-        time.sleep(.1)
-        keys('ctrl+z','ctrl+shift+z','ctrl+z','Home','shift+Right','ctrl+x','ctrl+v')
-        time.sleep(.1)
-        keys('ctrl+s')
-        check('launcher.search_directories=/tmp/abc\n' in conf.read_text(), 'Edit, select, undo, redo, cut, paste and save')
-        if shutil.which('xclip'):
-            clip=subprocess.Popen(['xclip','-selection','clipboard','-quiet','-loops','1'],env=env,stdin=subprocess.PIPE,stderr=subprocess.DEVNULL)
-            try:
-                clip.stdin.write('/tmp/Київ'.encode())
-                clip.stdin.close()
-                time.sleep(.08)
-                keys('ctrl+a','ctrl+v')
-                clip.wait(3)
-                keys('End','BackSpace','ctrl+s')
-                check('launcher.search_directories=/tmp/Киї\n' in conf.read_text(),'UTF-8 clipboard and codepoint deletion')
-            finally:
-                if clip.poll() is None:
-                    clip.terminate()
+        from Xlib import X, display
+        observer = display.Display()
+        target = observer.create_resource_object('window', int(window))
+        paste_property = observer.intern_atom('KOHIKO_EDIT')
+        target.change_attributes(event_mask=X.PropertyChangeMask)
+        observer.sync()
+
+        def paste():
+            while observer.pending_events():
+                observer.next_event()
+            keys('ctrl+v')
+            deadline = time.monotonic() + 4
+            while time.monotonic() < deadline:
+                while observer.pending_events():
+                    event = observer.next_event()
+                    if (event.type == X.PropertyNotify and event.atom == paste_property
+                            and event.state == X.PropertyDelete):
+                        return
+                time.sleep(.01)
+            raise AssertionError('Settings did not consume the X11 clipboard transfer')
+
+        def saved_path(value):
+            expected = f'launcher.search_directories={value}\n'
+            deadline = time.monotonic() + 4
+            while time.monotonic() < deadline:
+                if expected in conf.read_text():
+                    return True
+                time.sleep(.01)
+            return False
+
+        try:
+            keys('ctrl+a','slash','t','m','p','slash','a','b','c','ctrl+a','ctrl+c','End')
+            paste()
+            keys('ctrl+z','ctrl+shift+z','ctrl+z','Home','shift+Right','ctrl+x')
+            paste()
+            keys('ctrl+s')
+            check(saved_path('/tmp/abc'), 'Edit, select, undo, redo, cut, paste and save')
+            if shutil.which('xclip'):
+                clip_atom = observer.intern_atom('CLIPBOARD')
+                original = observer.get_selection_owner(clip_atom)
+                clip=subprocess.Popen(['xclip','-selection','clipboard','-quiet','-loops','1'],env=env,
+                                      stdin=subprocess.PIPE,stderr=subprocess.DEVNULL)
+                try:
+                    clip.stdin.write('/tmp/Київ'.encode())
+                    clip.stdin.close()
+                    deadline = time.monotonic() + 4
+                    while time.monotonic() < deadline:
+                        owner = observer.get_selection_owner(clip_atom)
+                        if owner and owner != original:
+                            break
+                        time.sleep(.01)
+                    else:
+                        raise AssertionError('xclip did not acquire the clipboard')
+                    keys('ctrl+a')
+                    paste()
+                    clip.wait(3)
+                    keys('End','BackSpace','ctrl+s')
+                    check(saved_path('/tmp/Киї'),'UTF-8 clipboard and codepoint deletion')
+                finally:
+                    if clip.poll() is None:
+                        clip.terminate()
+                        clip.wait(3)
+        finally:
+            observer.close()
         click(300,208)
         keys('ctrl+s')
         check('launcher.disabled_volumes='+str(home) in conf.read_text() and 'custom.demo=retain' in conf.read_text(),

@@ -2,6 +2,7 @@
 
 #include "DesktopNotification.h"
 #include "Font.h"
+#include <memory>
 #include <optional>
 #include <cairo.h>
 #include "Types.h"
@@ -158,6 +159,7 @@ private:
     UiTheme m_theme;
 
     void DrawDesktop();
+    void PaintDesktopBacking();
     void Present();
     void LayoutDesktop(int maxWidth, int maxHeight);
 
@@ -165,7 +167,16 @@ private:
     std::optional<DesktopNotification> m_desktop;
     std::vector<std::string> m_bodyLines;
     std::vector<std::pair<Rect, std::size_t>> m_buttons;
-    cairo_surface_t* m_appIcon = nullptr;
+    std::shared_ptr<cairo_surface_t> m_appIcon;
+    std::shared_ptr<cairo_surface_t> m_avatar;
+    Pixmap m_backing = None;
+    Rect m_iconBox;
+    std::string m_appLabel, m_senderLabel;
+    int m_senderX = 0;
+    int m_textY = 0;
+    int m_bodyY = 0;
+    int m_maxWidth = 0;
+    int m_maxHeight = 0;
     Rect m_close;
     Rect m_imageBox;
     int m_textX = 0;

@@ -2385,6 +2385,7 @@ void WindowManager::Focus(WindowID id, bool record)
     {
         m_repository.ClearFocus();
         window->SetFocused(true);
+        window->SetFocusSerial(++m_focusCounter);
         m_workspaces.Get(window->Workspace()).Tree().Focus(window);
         m_connection.SetActiveWindow(m_atoms, window->Id());
         if (previous)
@@ -2401,27 +2402,24 @@ void WindowManager::FocusNextAvailable()
     FocusNextAvailableOn(FocusedMonitor());
 }
 
-void WindowManager::FocusNextAvailableOn(Monitor& monitor)
+void WindowManager::FocusNextAvailableOn(Monitor& monitor, bool restoreHistory)
 {
+    if (&monitor != &FocusedMonitor())
+        return;
+
     Workspace* workspace = monitor.ActiveWorkspace();
     auto visible = workspace ? m_repository.Visible(workspace->Id()) : std::vector<ManagedWindow*>{};
 
     if (!visible.empty())
     {
-        auto* latest = *std::max_element(visible.begin(), visible.end(), [](auto* a, auto* b) {
+        auto* latest = *std::max_element(visible.begin(), visible.end(), [restoreHistory](auto* a, auto* b) {
+            if (restoreHistory && a->FocusSerial() != b->FocusSerial())
+                return a->FocusSerial() < b->FocusSerial();
             return a->RaiseSerial() < b->RaiseSerial();
         });
         Focus(latest->Id(), false);
         return;
     }
-
-    // Nothing left on that monitor's workspace. Only actually clear
-    // real X input focus (and the bar's title) when it's the focused
-    // monitor losing its last window - fixing up a *different*
-    // monitor's now-empty workspace shouldn't steal focus away from
-    // whatever the user is actually looking at.
-    if (&monitor != m_monitors.Focused())
-        return;
 
     // Same reasoning as FocusMonitor()'s identical check: a shown
     // scratchpad window doesn't count as "visible" for this workspace
@@ -2440,11 +2438,19 @@ void WindowManager::FocusNextAvailableOn(Monitor& monitor)
         }
     }
 
+    ClearClientFocus();
+    UpdateAllBars();
+}
+
+void WindowManager::ClearClientFocus()
+{
+    auto* previous = m_repository.Focused();
     m_repository.ClearFocus();
     if (!m_launcher.IsOpen() && !m_notepad.IsOpen() && !m_powerMenu.IsOpen() && !m_lockScreen.IsLocked())
         m_connection.SetInputFocus(m_connection.Root());
     m_connection.SetActiveWindow(m_atoms, None);
-    UpdateAllBars();
+    if (previous)
+        RefreshBorderColor(previous);
 }
 
 void WindowManager::Arrange()
@@ -2642,6 +2648,18 @@ void WindowManager::SwitchWorkspaceOnMonitor(Monitor& monitor, int id)
     }
 
     PublishCaptureState(false);
+    auto* previous = m_repository.Focused();
+    const bool restoreFocus = &monitor == &FocusedMonitor() && (!previous || !previous->IsScratchpad());
+    if (restoreFocus && previous)
+    {
+        // Queue FocusOut and the EWMH reset ahead of the unmap. A client
+        // sees the focus departure before X11 has to revert its focus.
+        ClearClientFocus();
+        m_connection.Flush();
+    }
+    const auto pointer = m_connection.QueryPointer();
+    m_lastPointerX = pointer.x;
+    m_lastPointerY = pointer.y;
     monitor.SetWorkspace(&m_workspaces.Get(id));
 
     // The wallpaper for this monitor may now be different (see
@@ -2662,22 +2680,11 @@ void WindowManager::SwitchWorkspaceOnMonitor(Monitor& monitor, int id)
     // has to guard against in Manage().
     Arrange();
 
-    FocusMonitor(monitor);
-
-    // FocusMonitor() above picks whichever window happens to be first
-    // in `id`'s own visible list - not necessarily whatever the
-    // pointer is actually resting over right now, which never crossed
-    // anything (its screen position didn't change, only the workspace
-    // showing under it did) so there was never an EnterNotify to
-    // reconcile the two on its own. See SyncFocusToPointer()'s own
-    // comment.
-    SyncFocusToPointer();
-
-    // An open Launcher/Notepad follows the user to the new workspace
-    // (and keeps keyboard focus). Every way of switching - keyboard
-    // shortcut, taskbar click, `kohikoctl dispatch workspace N` - ends
-    // here, so this is the one place that needs to know.
-    ReconcileModalsAfterWorkspaceChange();
+    if (restoreFocus)
+    {
+        FocusNextAvailableOn(monitor, true);
+        ReconcileModalsAfterWorkspaceChange();
+    }
     PublishCaptureState(true);
 }
 

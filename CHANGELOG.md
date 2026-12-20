@@ -7,7 +7,9 @@ Release date: 2026-12-20
 - Added opt-in X11 monitor, window and visible-workspace previews with the active cursor theme and cooperative lock-screen exclusion.
 - Redesigned the clock’s date popup, removed CPU and keyboard hover details, and adjusted right-hand panel spacing.
 - Redesigned the lock screen’s typography and rounded password field, with contrast measured behind the larger clock and date.
-- Added dual-output X11 capture tests. Discord preview and receiver verification remain pending.
+- Sized desktop notifications from their actual message, icons and actions, with compact avatars and cached visuals.
+- Synchronized X11 and EWMH focus during workspace changes, restored per-workspace focus and preserved focus on unaffected outputs.
+- Added dual-output X11 capture and focus tests. Discord preview and receiver verification remain pending.
 
 ## Version 0.23.6.1
 

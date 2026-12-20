@@ -46,6 +46,22 @@ constexpr int kVerticalPadding = 12;
 constexpr int kMinWidth = 180;
 constexpr int kMaxWidth = 360;
 
+// Desktop notification cards have separate geometry from device toasts.
+constexpr int kDeskMinWidth = 122;
+constexpr int kDeskMaxWidth = 380;
+constexpr int kDeskMinHeight = 36;
+constexpr int kDeskPadding = 8;
+constexpr int kDeskIcon = 26;
+constexpr int kDeskAvatar = 30;
+constexpr int kDeskClose = 22;
+constexpr int kDeskGap = 5;
+constexpr int kDeskActionHeight = 24;
+
+inline int DesktopWidth(int contentWidth, int outputWidth)
+{
+    return std::min(std::max(1, outputWidth), std::clamp(contentWidth, kDeskMinWidth, kDeskMaxWidth));
+}
+
 // However many notifications are already stacked at once, force the
 // oldest one out rather than let the stack grow without bound - see
 // NotificationCenter::Post()'s own comment for why this is "handled
