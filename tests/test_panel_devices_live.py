@@ -39,7 +39,8 @@ def run(profile):
                 value = fn()
                 if value:
                     return value
-            except error.BadWindow:
+            except (error.BadWindow, error.BadMatch):
+                # The popup can resize between GetGeometry and GetImage.
                 pass
             time.sleep(.001)
         raise AssertionError(label)
