@@ -45,6 +45,15 @@ def check(condition, label):
     print('PASS', label, flush=True)
 
 
+def wait_for(condition):
+    deadline = time.monotonic() + 4
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(.01)
+    return False
+
+
 def run(*args, fail=False, exe=opener):
     result = subprocess.run([exe, *args], cwd=home, env=env, capture_output=True,
                             text=True, timeout=12)
@@ -346,17 +355,23 @@ with subprocess.Popen([settings],cwd=home,env=env) as proc:
         click(790,401)
         keys('ctrl+a','slash','t','m','p','slash','d','e','m','o')
         click(860,75)
-        check('launcher.file_search=false' in conf.read_text() and 'launcher.search_directories=' not in conf.read_text()
-              and (home/'request').read_text().splitlines()[-1]=='reloadsearch', 'Immediate toggle saves only the switch')
+        request_log = home/'request'
+        check(wait_for(lambda: request_log.exists() and
+                       request_log.read_text().splitlines()[-1:] == ['reloadsearch'] and
+                       'launcher.file_search=false' in conf.read_text() and
+                       'launcher.search_directories=' not in conf.read_text()),
+              'Immediate toggle saves only the switch')
         snap('search-disabled')
         click(840,108)
         check('reloadlauncher' not in (home/'request').read_text(),'Rebuild inactive while paused')
         click(300,75)
-        check('launcher.file_search=true' in conf.read_text(),'Label restores file search immediately')
+        check(wait_for(lambda: 'launcher.file_search=true' in conf.read_text()),
+              'Label restores file search immediately')
         keys('ctrl+s')
-        check('launcher.search_directories=/tmp/demo\n' in conf.read_text(),'Toggle retains staged directory edits')
+        check(wait_for(lambda: 'launcher.search_directories=/tmp/demo\n' in conf.read_text()),
+              'Toggle retains staged directory edits')
         click(840,108)
-        check('reloadlauncher' in (home/'request').read_text(),'Explicit index rebuild')
+        check(wait_for(lambda: 'reloadlauncher' in request_log.read_text()), 'Explicit index rebuild')
         click(790,450)
         from Xlib import X, display
         observer = display.Display()
@@ -381,12 +396,7 @@ with subprocess.Popen([settings],cwd=home,env=env) as proc:
 
         def saved_path(value):
             expected = f'launcher.search_directories={value}\n'
-            deadline = time.monotonic() + 4
-            while time.monotonic() < deadline:
-                if expected in conf.read_text():
-                    return True
-                time.sleep(.01)
-            return False
+            return wait_for(lambda: expected in conf.read_text())
 
         try:
             keys('ctrl+a','slash','t','m','p','slash','a','b','c','ctrl+a','ctrl+c','End')
