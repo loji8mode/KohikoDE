@@ -33,7 +33,7 @@ The Make recipe starts individual Xvfb instances for live tests. CTest also uses
 
 ## Stage 7.2 · 0.23.7.2
 
-The native capture test exercises the KDE decoration hint followed by a normal type, normal and dialog controls, late writes and override-redirect windows. Run `sh tests/test_native_capture_live.sh` for both modes. The [Stage 7.2 report](docs/STAGE-7.2.md) describes the separate matched Electron runtime, real Telegram and off-screen experiments and the physical verification commands. The user-facing Discord picker and receiver are independent checks.
+`tests/test_windowclassification.cpp` (30 checks on Xvfb) and `sh tests/test_native_capture_live.sh` (Rules and Adaptive) exercise the KDE decoration hint followed by `NORMAL`, normal/dialog/utility/notification/dock controls, 3-atom lists, late writes and override-redirect windows. The [Stage 7.2 report](docs/STAGE-7.2.md) records the matched Electron 44.13.2 and real Telegram before-and-after results, the off-screen parking focus/grab/redirect investigation, single- and dual-output screen-source probes, `0.23.7.1` vs `0.23.7.2` benchmarks and the manual physical Discord verification checklist.
 
 ## Stage 7.1 · 0.23.7.1
 

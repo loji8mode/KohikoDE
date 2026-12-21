@@ -171,7 +171,35 @@ def run(profile):
             special = [frameless_hint, atoms('_NET_WM_WINDOW_TYPE_UTILITY'), normal_type]
             set_types(blocker, special)
             assert get_types(blocker) == special
+            for untouched in (
+                [frameless_hint, atoms('_NET_WM_WINDOW_TYPE_DIALOG')],
+                [frameless_hint, atoms('_NET_WM_WINDOW_TYPE_UTILITY')],
+                [frameless_hint, atoms('_NET_WM_WINDOW_TYPE_NOTIFICATION')],
+                [frameless_hint],
+            ):
+                set_types(blocker, untouched)
+                # Ensure the WM processes the PropertyNotify round trip.
+                assert ipc('mode')
+                assert get_types(blocker) == untouched, f'must not rewrite {untouched}'
             set_types(blocker, [normal_type])
+
+            # Docks (with or without the KDE hint) remain unmanaged and untouched.
+            dock_type = atoms('_NET_WM_WINDOW_TYPE_DOCK')
+            for dock_types in ([dock_type], [frameless_hint, dock_type]):
+                dock_win = root.create_window(0, 0, 120, 24, 0, X.CopyFromParent, X.InputOutput,
+                                              background_pixel=OTHER)
+                try:
+                    dock_win.set_wm_name('Dock probe')
+                    dock_win.set_wm_class('dock-probe', 'DockProbe')
+                    set_types(dock_win, dock_types)
+                    dock_win.map()
+                    producer.sync()
+                    assert ipc('mode')
+                    assert dock_win.id not in clients(), f'dock {dock_types} must stay unmanaged'
+                    assert get_types(dock_win) == dock_types, f'dock {dock_types} must stay untouched'
+                finally:
+                    dock_win.destroy()
+                    producer.sync()
 
             show_workspace(2)
             wait(lambda: read_source.get_attributes().map_state == X.IsUnmapped, 'source hidden on old workspace')

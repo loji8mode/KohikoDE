@@ -4,8 +4,9 @@
 
 Release date: 2026-12-21
 
-- Publish the standard NORMAL type first for managed X11 windows with Qt's KDE frameless hint and NORMAL fallback. The change restores Telegram enumeration in the tested Discord Electron runtime in both modes.
-- Add live X11 regression coverage for managed type normalization. Document the Electron before-and-after results and the limitations of off-screen rendering and native workspace sources.
+- Publish the standard NORMAL type first for managed X11 windows with Qt's KDE frameless hint and NORMAL fallback. The change restores Telegram enumeration in the tested Discord Electron 44.13.2 runtime in both Rules and Adaptive modes while preserving both atoms.
+- Expand live X11 and unit regression coverage (`test_windowclassification`, `test_native_capture_live`) verifying dialogs, utilities, notifications, docks, 3-atom lists and override-redirect helpers remain untouched and properly classified.
+- Complete isolated off-screen parking and native workspace-sharing investigations (including real Telegram, Zen Browser, Electron, `ShapeInput`, `XGrabKeyboard`/`XGrabPointer`, `HandleFocusIn` child-subwindow focus escape, dual-output coordinates and XRandR screen enumeration), retain workspace unmapping, and benchmark against `0.23.7.1`. See `docs/STAGE-7.2.md`.
 
 ## Version 0.23.7.1
 

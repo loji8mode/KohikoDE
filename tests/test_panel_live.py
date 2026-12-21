@@ -279,12 +279,23 @@ def main(profile):
             if state == 'bright':
                 field_color = (49, 50, 68)
                 center = width // 2
-                field_strip = grab(root, center + 130, height // 2, 1, 115)
-                filled = [y for y, color in enumerate(field_strip.get_flattened_data()) if color == field_color]
+
+                def field_strip_rows():
+                    strip = grab(root, center + 130, height // 2, 1, 115)
+                    rows = [y for y, color in enumerate(strip.get_flattened_data()) if color == field_color]
+                    return rows if len(rows) == 46 else None
+
+                # LockScreen::Redraw() paints clock before password field; wait for the field frame.
+                filled = wait(field_strip_rows, 'lock password field did not finish rendering')
                 assert len(filled) == 46, filled
                 field_y = height // 2 + filled[0] - 2
                 field = (center - 154, field_y, 308, 50)
-                empty = grab(root, *field)
+
+                def field_ready():
+                    img = grab(root, *field)
+                    return img if img.getpixel((0, 0)) != field_color and img.getpixel((42, 25)) == field_color else None
+
+                empty = wait(field_ready, 'lock password field interior did not finish rendering')
                 assert empty.getpixel((0, 0)) != field_color
                 assert empty.getpixel((42, 25)) == field_color
                 middle = empty.crop((80, 8, 228, 42))
