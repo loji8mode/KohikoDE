@@ -56,6 +56,6 @@ The 0.23.7 relay was retired. Stage 7.1 fixes X11 source metadata, centers lock 
 
 The [Stage 7.2 report](docs/STAGE-7.2.md) covers the verified Telegram enumeration correction, the off-screen feasibility test and the remaining physical picker and receiver checks.
 
-## Stage 8 · Performance and release validation
+## Stage 8 · Bug fixes, stability and performance
 
-Track startup, resident memory, CPU time, descriptor growth, X resource counts, frame times and idle redraws at every stage. Profile on the Ryzen 3 3200G, Vega 8 and 16 GB target. Investigate synchronous habit writes, blocking IPC deadlines and launcher scans using measured loads. Repeat real-device, suspend, lock recovery, multi-output, upgrade, rollback and long-running sessions before release.
+The [Stage 8 report](docs/STAGE-8.md) records pointer-based focus on new windows, panel grouping, tray restart recovery, IPC responsiveness, validation and physical review. Stage 8 awaits user acceptance before website or stable-release work.

@@ -1,4 +1,4 @@
-# Validation record · 0.23.6.1 · 2026-12-20
+# Validation record · 0.23.8 · 2026-12-21
 
 ## Reproduce
 
@@ -26,6 +26,10 @@ cmake --build build-cmake -j3
 ```
 
 The Make recipe starts individual Xvfb instances for live tests. CTest also uses an outer Xvfb for standalone X clients. For a focused run after Make has built the helpers, use `sh tests/test_mode_switch_live.sh`, `sh tests/test_adaptive_live.sh`, `sh tests/test_window_rules_live.sh`, `sh tests/test_native_startup_live.sh` or `make clipboard-test` in the same isolated environment. Inspect logs for skips even on success. Never point a live test at an existing graphical login.
+
+## Stage 8 · 0.23.8
+
+Run `sh tests/test_workspace_focus_live.sh` for workspace history and new-window focus on one and two outputs. `sh tests/test_panel_live.sh` checks native grouping and clipping with real XEmbed windows. `sh tests/test_tray_restart_live.sh` verifies original XIDs through two WM restarts. `sh tests/test_ipc_responsive_live.sh` checks that a split IPC line leaves X11 and other commands responsive. Add `./kohiko --timing` to that last wrapper invocation to record workspace publication latency. The [Stage 8 report](docs/STAGE-8.md) lists the additional audit and physical checks.
 
 ## Stage 7 · 0.23.7
 
