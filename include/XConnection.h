@@ -45,7 +45,8 @@ public:
     // resting - see WindowManager::HandleMonitorTopologyChanged(),
     // WindowManager::Initialize(), and WindowManager::
     // SyncFocusToPointer() and its own callers.
-    Point QueryPointer() const;
+    // When requested, also return the root child actually under the pointer.
+    Point QueryPointer(::Window* childUnderPointer = nullptr) const;
 
     // Moves the pointer to an absolute (root-relative) position -
     // a plain XWarpPointer() wrapper. Kohiko otherwise never moves the

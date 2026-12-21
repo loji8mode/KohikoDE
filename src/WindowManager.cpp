@@ -2227,32 +2227,40 @@ void WindowManager::Manage(WindowID id, bool skipXEmbedCheck, bool adopted)
         // just needs to run before MapWindow() here too.
         Arrange();
 
-        // A window opened while the Launcher/Notepad is up should
-        // still tile in and become visible - just not take keyboard
-        // focus away from it. The Launcher deliberately never uses an
-        // XGrabKeyboard (see its class comment), so it depends
-        // entirely on actually holding X input focus to receive
-        // Enter/Escape/typing at all; losing focus here used to leave
-        // it visibly open but completely unreachable from the
-        // keyboard, with no way to even close it. Re-asserting focus
-        // on the modal (rather than just skipping the Focus(id) call)
-        // also covers apps that request focus for themselves as part
-        // of mapping - HandleFocusIn() below is the second line of
-        // defence for ones that grab it a moment later instead.
-        if (m_launcher.IsOpen())
+        // Preserve the WM surfaces that collect keyboard input.
+        if (m_launcher.IsOpen() || m_notepad.IsOpen() || m_powerMenu.IsOpen())
         {
-            m_connection.SetInputFocus(m_launcher.WindowId());
+            const WindowID modal = m_launcher.IsOpen() ? m_launcher.WindowId() :
+                                   m_notepad.IsOpen() ? m_notepad.WindowId() : m_powerMenu.WindowId();
+            m_connection.SetInputFocus(modal);
+        }
+        else if (!m_lockScreen.IsLocked())
+        {
+            if (adopted || isTransient || window->Hints().modal ||
+                !m_config.GetBool("general.focus_follows_mouse", true))
+            {
+                Focus(id, false);
+            }
+            else
+            {
+                // Mapping and rearranging can change the root child under
+                // a stationary pointer. Query after the X11 map/restack,
+                // and leave keyboard focus alone over the panel or desktop.
+                ::Window child = None;
+                m_connection.QueryPointer(&child);
+                if (auto* under = FocusTarget(m_repository.Get(child)))
+                {
+                    if (!under->Focused())
+                        Focus(under->Id(), false);
+                }
+                else if (!m_repository.Focused() && window->Monitor() == FocusedMonitor().Id())
+                {
+                    Focus(id, false);
+                }
+            }
+        }
+        if (!window->Focused())
             RefreshBorderColor(window);
-        }
-        else if (m_notepad.IsOpen())
-        {
-            m_connection.SetInputFocus(m_notepad.WindowId());
-            RefreshBorderColor(window);
-        }
-        else
-        {
-            Focus(id, false);
-        }
     }
     else
     {

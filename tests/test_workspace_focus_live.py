@@ -37,6 +37,7 @@ with tempfile.TemporaryDirectory(prefix='kohiko-focus-') as tmp:
         os.environ[key] = str(directory)
     config = profile / 'kohiko.conf'
     config.write_text(f'general.window_management_mode={sys.argv[3]}\n'
+                      'general.focus_follows_mouse=false\n'
                       'auto_start_programs=\nlauncher.file_search=false\nworkspace.count=5\n')
     os.environ.update(KOHIKO_CONFIG_PATH=str(config), KOHIKO_STATE_DIR=tmp, KOHIKO_NO_AUTO_VOLUMES='1',
                       DBUS_SESSION_BUS_ADDRESS=f'unix:path={tmp}/none',

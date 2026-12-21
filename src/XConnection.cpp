@@ -110,7 +110,7 @@ Display* XConnection::GetDisplay() const
     return m_root;
 }
 
-Point XConnection::QueryPointer() const
+Point XConnection::QueryPointer(::Window* childUnderPointer) const
 {
     ::Window root = None;
     ::Window child = None;
@@ -125,11 +125,10 @@ Point XConnection::QueryPointer() const
     // leaves the result at the origin - callers already treat "no
     // monitor claims this point" as a safe no-op (see
     // WindowManager::UpdateFocusedMonitorFromPointer()).
-    XQueryPointer(
-        m_display, m_root,
-        &root, &child,
-        &rootX, &rootY, &winX, &winY,
-        &mask);
+    const bool sameScreen = XQueryPointer(m_display, m_root, &root, &child,
+                                          &rootX, &rootY, &winX, &winY, &mask);
+    if (childUnderPointer)
+        *childUnderPointer = sameScreen ? child : None;
 
     return Point{rootX, rootY};
 }
