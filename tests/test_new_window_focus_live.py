@@ -232,16 +232,122 @@ def run(folder):
             focused(first, 'click did not explicitly focus the old tile under the stationary pointer')
             border(first, ACTIVE_PIXEL)
             keys(first)
+            def assert_synced(win, label):
+                wait(lambda: focus() == (win.id, win.id) and
+                     [row['id'] for row in json.loads(ctl('clients')) if row['focused']] == [win.id],
+                     label)
+
+            def center_of(win):
+                g = win.get_geometry()
+                xy = root.translate_coords(win, 0, 0)
+                return xy.x + g.width // 2, xy.y + g.height // 2
+
+            # 1) Stationary pointer over first after activating second: return picks pointer client.
             activate(second)
             assert ctl('dispatch', 'workspace', '3') == 'ok'
             wait(lambda: focus() == (root.id, 0), 'empty workspace fallback')
             assert ctl('dispatch', 'workspace', '1') == 'ok'
-            focused(second, 'return did not restore explicit focus')
+            assert_synced(first, 'return with stationary pointer did not focus window under pointer')
+            border(first, ACTIVE_PIXEL)
+            border(second, INACTIVE_PIXEL)
+            keys(first)
+
+            # 2) Exact Stage 8.3 Section 1 reproduction: move pointer on another workspace before returning.
+            rx, ry = center_of(second)
+            assert ctl('dispatch', 'workspace', '3') == 'ok'
+            wait(lambda: focus() == (root.id, 0), 'ws3 empty before pointer move')
+            move(rx, ry)
+            assert ctl('dispatch', 'workspace', '1') == 'ok'
+            assert_synced(second, 'return after moving pointer on ws3 did not focus right client')
+            border(second, ACTIVE_PIXEL)
+            border(first, INACTIVE_PIXEL)
+            keys(second)
+
+            # 3) Workspace history fallback when pointer rests on the panel (no eligible client under pointer).
+            move(rx, 13)
+            assert ctl('dispatch', 'workspace', '3') == 'ok'
+            wait(lambda: focus() == (root.id, 0), 'ws3 empty before history fallback')
+            assert ctl('dispatch', 'workspace', '1') == 'ok'
+            assert_synced(second, 'return with pointer on panel did not restore workspace focus history')
+            border(second, ACTIVE_PIXEL)
+            border(first, INACTIVE_PIXEL)
+            keys(second)
+
+            # 4) Explicit keyboard directional focus remains intact.
+            assert ctl('dispatch', 'focus', 'left') == 'ok'
+            assert_synced(first, 'dispatch focus left failed')
+            border(first, ACTIVE_PIXEL)
+            border(second, INACTIVE_PIXEL)
+            keys(first)
+            assert ctl('dispatch', 'focus', 'right') == 'ok'
+            assert_synced(second, 'dispatch focus right failed')
+            border(second, ACTIVE_PIXEL)
+            border(first, INACTIVE_PIXEL)
+            keys(second)
+
+            # 5) Minimizing the focused window reveals the survivor under pointer; restoring refocuses it.
+            move(*center_of(first))
+            assert_synced(first, 'focus first before minimize')
+            root.send_event(protocol.event.ClientMessage(
+                window=first, client_type=d.intern_atom('WM_CHANGE_STATE'),
+                data=(32, [3, 0, 0, 0, 0])), event_mask=X.SubstructureRedirectMask)
+            d.sync()
+            wait(lambda: first.get_attributes().map_state == X.IsUnmapped, 'first did not minimize')
+            assert_synced(second, 'minimize did not focus remaining window under pointer')
+            keys(second)
+            activate(first)
+            assert_synced(first, 'restoring minimized window failed')
+            border(first, ACTIVE_PIXEL)
+            keys(first)
+
+            # 6) Moving focused window to another workspace refocuses survivor under pointer.
+            move(*center_of(second))
+            assert_synced(second, 'focus second before movetoworkspace')
+            assert ctl('dispatch', 'movetoworkspace', '4') == 'ok'
+            wait(lambda: second.get_attributes().map_state == X.IsUnmapped, 'second did not move to ws4')
+            assert_synced(first, 'movetoworkspace did not focus remaining window under pointer')
+            keys(first)
+            assert ctl('dispatch', 'workspace', '4') == 'ok'
+            assert_synced(second, 'ws4 did not focus moved window')
+            assert ctl('dispatch', 'movetoworkspace', '1') == 'ok'
+            assert ctl('dispatch', 'workspace', '1') == 'ok'
+            wait(lambda: mapped(first) and mapped(second), 'both tiles restored to ws1')
+
+            # 7) Closing focused window focuses remaining window revealed under pointer.
+            temp_tile = client('CloseProbe')
+            wait(lambda: mapped(temp_tile), 'close probe did not map')
+            move(*center_of(temp_tile))
+            assert_synced(temp_tile, 'close probe focus')
+            close_pt = pointer()
+            temp_tile.destroy()
+            d.sync()
+            wait(lambda: temp_tile.id not in root.get_full_property(managed, Xatom.WINDOW).value, 'close probe removed')
+            revealed = wait(lambda: c if (c := root.query_pointer().child) in (first, second) else None,
+                            'no survivor revealed under pointer after close')
+            assert pointer() == close_pt
+            assert_synced(revealed, 'closing focused window did not focus window revealed under pointer')
+            border(revealed, ACTIVE_PIXEL)
+            keys(revealed)
+
             if TOPOLOGY == 'dual':
                 remote = client('RemoteProbe')
                 wait(lambda: mapped(remote), 'client on the other monitor did not map')
+                move(*center_of(first))
+                assert_synced(first, 'pointer back on primary monitor')
                 focused(first, 'map must honor pointer on the other monitor')
                 keys(first)
+                # Explicit output switching warps pointer and focuses target monitor's window.
+                assert ctl('dispatch', 'focusmonitor', 'right') == 'ok'
+                assert_synced(remote, 'focusmonitor right did not focus remote monitor window')
+                assert pointer()[0] >= 1280, 'focusmonitor right did not warp pointer to target monitor'
+                keys(remote)
+                assert ctl('dispatch', 'focusmonitor', 'left') == 'ok'
+                assert pointer()[0] < 1280, 'focusmonitor left did not warp pointer back'
+                assert root.query_pointer().child == hovered, 'warped center pointer should land on hovered float'
+                assert_synced(hovered, 'focusmonitor left did not focus floating window under warped pointer')
+                keys(hovered)
+
+            move(*center_of(first))
             fullscreen = client('FullscreenProbe', fullscreen=True)
             wait(lambda: mapped(fullscreen), 'fullscreen did not map')
             focused(fullscreen, 'mapped fullscreen under pointer did not receive focus')
@@ -249,8 +355,8 @@ def run(folder):
             wait(lambda: mapped(modal), 'modal did not map')
             focused(modal, 'off-pointer modal did not receive focus')
             keys(modal)
-            assert pointer() == (115, 130), 'WM warped the pointer'
-            print(f'PASS {MODE} {TOPOLOGY}: shortcut, keyboard and mouse launcher selection, live borders, focus, click, pager and real keys')
+            print(f'PASS {MODE} {TOPOLOGY}: shortcut, keyboard and mouse launcher selection, live borders, '
+                  'workspace pointer switch, history fallback, minimize/restore/move/close, focus, click, pager and real keys')
         finally:
             wm.terminate()
             wm.wait(8)

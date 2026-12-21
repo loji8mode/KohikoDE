@@ -480,6 +480,12 @@ private:
     // whatever the pointer happens to be resting on instead.
     void SyncFocusToPointer();
 
+    // Shared focus-policy helpers used across map, workspace switch,
+    // pointer crossing, drag/resize, presentation, monitor and unlock paths.
+    bool FocusFollowsMouse() const;
+    WindowID ActiveModalWindow() const;
+    ManagedWindow* PointerFocusTarget(Monitor* requiredMonitor = nullptr, Point* pointerOut = nullptr);
+
     // `focusmonitor`/`movetomonitor` remain fully functional commands
     // (kohikoctl, or a bind someone adds back themselves) - they're
     // just not bound by default anymore now that the pointer crossing

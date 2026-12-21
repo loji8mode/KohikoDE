@@ -236,6 +236,89 @@ def run():
         with config.open('a') as file:
             file.write('\nnotifications.timeout_ms=0\n')
         assert ctl('reloadnotifications') == 'ok'
+        only(0)
+
+        # Discord inactive-workspace notification + urgency + unsolicited activation check.
+        from Xlib import XK, protocol
+        active_atom = conn.intern_atom('_NET_ACTIVE_WINDOW')
+        current_desktop_atom = conn.intern_atom('_NET_CURRENT_DESKTOP')
+        clients_atom = conn.intern_atom('_NET_CLIENT_LIST')
+        discord = root.create_window(40, 40, 400, 300, 0, X.CopyFromParent, X.InputOutput,
+                                     event_mask=X.FocusChangeMask | X.KeyPressMask | X.StructureNotifyMask)
+        discord.set_wm_name('Discord')
+        discord.set_wm_class('discord', 'discord')
+        discord.map()
+        conn.sync()
+        wait_for('discord not managed', lambda: (p := root.get_full_property(clients_atom, Xatom.WINDOW)) is not None and discord.id in p.value)
+        wait_for('discord initial focus', lambda: conn.get_input_focus().focus == discord)
+        assert ctl('dispatch', 'workspace', '2') == 'ok'
+        wait_for('discord unmapped on ws2', lambda: discord.get_attributes().map_state == X.IsUnmapped)
+        zen = root.create_window(40, 40, 400, 300, 0, X.CopyFromParent, X.InputOutput,
+                                 event_mask=X.FocusChangeMask | X.KeyPressMask | X.StructureNotifyMask)
+        zen.set_wm_name('Zen')
+        zen.set_wm_class('zen', 'zen')
+        zen.map()
+        conn.sync()
+        wait_for('zen focus on ws2', lambda: conn.get_input_focus().focus == zen)
+        # Put pointer over zen BEFORE bg_new maps so bg_new stays unfocused (FocusSerial == 0).
+        zg = zen.get_geometry()
+        conn.xtest_fake_input(X.MotionNotify, x=zg.x + 20, y=zg.y + 20)
+        conn.sync()
+        bg_new = root.create_window(40, 40, 300, 200, 0, X.CopyFromParent, X.InputOutput,
+                                    event_mask=X.FocusChangeMask | X.KeyPressMask)
+        bg_new.set_wm_name('BgUnfocused')
+        bg_new.set_wm_class('bgunfocused', 'BgUnfocused')
+        bg_new.map()
+        conn.sync()
+        wait_for('bg_new managed', lambda: (p := root.get_full_property(clients_atom, Xatom.WINDOW)) is not None and bg_new.id in p.value)
+        wait_for('zen kept focus under pointer', lambda: conn.get_input_focus().focus == zen)
+        # Send Discord notification with default action + urgency hint while on inactive workspace 1.
+        discord.set_wm_hints(flags=256)  # XUrgencyHint
+        conn.sync()
+        d_notif = notify('Discord', 'discord', requested=0, actions=('default', 'View'), title='Ping', body='Message')
+        d_card, = only(1)
+        assert conn.get_input_focus().focus == zen
+        assert root.get_full_property(active_atom, Xatom.WINDOW).value[0] == zen.id
+        assert root.get_full_property(current_desktop_atom, Xatom.CARDINAL).value[0] == 1
+        # Unsolicited source-1 activation from unfocused bg_new must not steal focus from zen.
+        root.send_event(protocol.event.ClientMessage(window=bg_new, client_type=active_atom,
+                        data=(32, [1, 0, 0, 0, 0])), event_mask=X.SubstructureRedirectMask)
+        conn.sync()
+        time.sleep(0.08)
+        assert conn.get_input_focus().focus == zen
+        # Actual key delivery still goes to zen on workspace 2.
+        while conn.pending_events():
+            conn.next_event()
+        kc = conn.keysym_to_keycode(XK.string_to_keysym('z'))
+        xtest.fake_input(conn, X.KeyPress, kc)
+        xtest.fake_input(conn, X.KeyRelease, kc)
+        conn.sync()
+        got_keys = []
+        deadline = time.monotonic() + 0.3
+        while time.monotonic() < deadline:
+            while conn.pending_events():
+                ev = conn.next_event()
+                if ev.type == X.KeyPress and ev.detail == kc:
+                    got_keys.append(ev.window.id)
+            if got_keys:
+                break
+            time.sleep(0.01)
+        assert got_keys == [zen.id], f'key went to {got_keys}'
+        # Clicking the Discord notification card invokes its default action.
+        click(d_card, 16, 16)
+        wait_for('discord notification action invoked', lambda: (d_notif, 'default') in invoked)
+        only(0)
+        # Explicit activation of Discord switches to workspace 1 and focuses it.
+        root.send_event(protocol.event.ClientMessage(window=discord, client_type=active_atom,
+                        data=(32, [2, 0, 0, 0, 0])), event_mask=X.SubstructureRedirectMask)
+        conn.sync()
+        wait_for('discord explicit activation switched ws and focused', lambda:
+                 root.get_full_property(current_desktop_atom, Xatom.CARDINAL).value[0] == 0 and
+                 conn.get_input_focus().focus == discord)
+        for w in (bg_new, zen, discord):
+            w.destroy()
+        conn.sync()
+
         visible = notify('Second app', 'org.kohiko.Second')
         only(1)
         assert ctl('dispatch', 'lock') == 'ok'

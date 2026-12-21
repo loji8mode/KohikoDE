@@ -68,3 +68,7 @@ The [Stage 8 report](docs/STAGE-8.md) records pointer-based focus on new windows
 ### Stage 8.2 · Focus consistency and launcher regression
 
 0.23.8.2 keeps the active border through smart-border transitions and applies the pointer focus policy to application startup activation after launcher selection. See the [Stage 8.2 report](docs/STAGE-8.2.md) for the physical baseline and candidate evidence. Stage 9 awaits physical acceptance.
+
+### Stage 8.3 · Unified focus policy and regression prevention
+
+0.23.8.3 unifies focus resolution across map, workspace switching, pointer crossings, drag/resize, presentation changes, output switching and unlock paths, fixing the workspace-switch regression where a pointer moved on another workspace was ignored upon return. See the [Stage 8.3 report](docs/STAGE-8.3.md). Stage 9 awaits physical acceptance.

@@ -48,6 +48,8 @@ void WindowManager::ApplyState(ManagedWindow* window, const std::vector<Atom>& s
     Arrange();
     if (activate && IsWorkspaceVisible(window->Workspace()))
         Focus(window->Id(), false);
+    else if (!hints.minimized && IsWorkspaceVisible(window->Workspace()))
+        SyncFocusToPointer();
 }
 
 void WindowManager::ChangeState(ManagedWindow* window, long action, Atom first, Atom second)
@@ -105,6 +107,7 @@ ManagedWindow* WindowManager::BeginPointerAction(const XButtonEvent& event)
             window->SetGeometry(rect);
             window->SetFloatingGeometry(rect);
             m_connection.MoveResizeWindow(window->Id(), rect);
+            Focus(window->Id(), false);
         }
     }
     return window;

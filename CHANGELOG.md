@@ -1,5 +1,14 @@
 # KohikoDE Unified changelog
 
+## Version 0.23.8.3
+
+Release date: 2026-12-21
+
+- Unify focus policy behind shared helpers (`FocusFollowsMouse()`, `ActiveModalWindow()`, `PointerFocusTarget()`) across `Manage`, `Focus`, `FocusNextAvailableOn`, `HandleEnterNotify`, `HandlePointerMotion`, `UpdateFocusedMonitorFromPointer`, `SyncFocusToPointer`, `ProtectPointerFocusFrom`, `HandleFocusIn`, `FocusMonitor`, `FocusMonitorCommand`, `EndFloatingDrag`, `EndFloatingResize`, `ApplyState`, `BeginPointerAction`, and lock-screen unlock.
+- Fix the workspace-switching focus regression under `focus_follows_mouse=true`: `FocusNextAvailableOn` now resolves focus against the current pointer position after mapping and arranging the destination workspace, using workspace focus history as the fallback when no eligible client is under the pointer (and always in click-to-focus mode).
+- Warp pointer before resolving destination focus in `FocusMonitorCommand`, preserve lock-screen and modal focus guards consistently, keep `m_lastPointerX`/`m_lastPointerY` synchronized across motion/map/sync/focus transitions, and reconcile pointer focus after floating drag/resize and un-fullscreen/un-maximize state changes.
+- Expand live X11 regression coverage across `test_new_window_focus_live.py`, `test_workspace_focus_live.py`, and `test_notifications_live.py` covering the full Stage 8.3 matrix including workspace pointer moves, history fallback, keyboard directional focus, minimize/restore, move-to-workspace, close, dual-output `focusmonitor`, click-to-focus borders, inactive-workspace Discord notifications/urgency, and blocked unsolicited source-1 activation.
+
 ## Version 0.23.8.2
 
 Release date: 2026-12-21

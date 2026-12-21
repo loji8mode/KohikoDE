@@ -168,6 +168,8 @@ void WindowManager::Initialize()
                 for (const auto& monitor : m_monitors.All())
                     outputs.push_back(monitor->Geometry());
                 m_notifications.SetLocked(false, FocusedMonitor().Geometry(), outputs);
+                if (FocusFollowsMouse())
+                    UpdateFocusedMonitorFromPointer(m_connection.QueryPointer());
                 FocusNextAvailableOn(FocusedMonitor(), true);
             }
             m_sessionLockBridge.NotifyLocked(locked);
@@ -800,7 +802,7 @@ void WindowManager::HandleDestroyNotify(const XDestroyWindowEvent& event)
 
 void WindowManager::HandleEnterNotify(const XCrossingEvent& event)
 {
-    if (event.detail == NotifyInferior)
+    if (m_lockScreen.IsLocked() || event.detail == NotifyInferior)
         return;
 
     bool pointerActuallyMoved =
@@ -825,14 +827,12 @@ void WindowManager::HandleEnterNotify(const XCrossingEvent& event)
     // motion over background.
     UpdateFocusedMonitorFromPointer(Point(event.x_root, event.y_root));
 
-    // The Launcher/Notepad hold input focus for typing - a background
-    // window happening to be under the pointer must not steal it back
-    // (that's the exact "hotkeys/typing quietly stop working" failure
-    // mode the Super+Q hardening elsewhere in this file is about).
-    if (m_launcher.IsOpen() || m_notepad.IsOpen())
+    // The Launcher/Notepad/PowerMenu hold input focus - a background
+    // window happening to be under the pointer must not steal it back.
+    if (ActiveModalWindow() != None)
         return;
 
-    if (!m_config.GetBool("general.focus_follows_mouse", true))
+    if (!FocusFollowsMouse())
         return;
 
     ManagedWindow* window = m_repository.Get(event.window);
@@ -843,6 +843,12 @@ void WindowManager::HandleEnterNotify(const XCrossingEvent& event)
 
 void WindowManager::HandlePointerMotion(const XMotionEvent& event)
 {
+    if (m_lockScreen.IsLocked())
+        return;
+
+    m_lastPointerX = event.x_root;
+    m_lastPointerY = event.y_root;
+
     // Purely the "gliding over bare desktop between two monitors"
     // case - see the class comment and XConnection::
     // BecomeWindowManager(). Crossing into an actual window is already
@@ -854,13 +860,7 @@ void WindowManager::HandlePointerMotion(const XMotionEvent& event)
 
 void WindowManager::UpdateFocusedMonitorFromPointer(const Point& pointer)
 {
-    // Same reasoning as HandleEnterNotify()'s own guard: the Launcher/
-    // Notepad hold real X input focus for typing, and FocusMonitor()
-    // below would otherwise yank it away the moment the pointer merely
-    // drifted over another monitor - freezing which monitor is
-    // "focused" while either is open (it picks back up again the
-    // instant it closes) is what keeps that from happening.
-    if (m_launcher.IsOpen() || m_notepad.IsOpen())
+    if (m_lockScreen.IsLocked() || ActiveModalWindow() != None)
         return;
 
     Monitor* under = m_monitors.Containing(pointer);
@@ -874,27 +874,69 @@ void WindowManager::UpdateFocusedMonitorFromPointer(const Point& pointer)
     FocusMonitor(*under);
 }
 
+bool WindowManager::FocusFollowsMouse() const
+{
+    return m_config.GetBool("general.focus_follows_mouse", true);
+}
+
+WindowID WindowManager::ActiveModalWindow() const
+{
+    if (m_launcher.IsOpen())
+        return m_launcher.WindowId();
+    if (m_notepad.IsOpen())
+        return m_notepad.WindowId();
+    if (m_powerMenu.IsOpen())
+        return m_powerMenu.WindowId();
+    return None;
+}
+
+ManagedWindow* WindowManager::PointerFocusTarget(Monitor* requiredMonitor, Point* pointerOut)
+{
+    ::Window child = None;
+    const Point pointer = m_connection.QueryPointer(&child);
+    if (pointerOut)
+        *pointerOut = pointer;
+
+    ManagedWindow* candidate = FocusTarget(m_repository.Get(child));
+    if (!candidate)
+        return nullptr;
+
+    if (requiredMonitor)
+    {
+        if (candidate->IsScratchpad())
+            return candidate->Monitor() == requiredMonitor->Id() ? candidate : nullptr;
+        Workspace* active = requiredMonitor->ActiveWorkspace();
+        return (active && candidate->Workspace() == active->Id()) ? candidate : nullptr;
+    }
+
+    return candidate;
+}
+
 void WindowManager::SyncFocusToPointer()
 {
-    Point pointer = m_connection.QueryPointer();
+    if (m_lockScreen.IsLocked())
+        return;
+
+    Point pointer{};
+    ManagedWindow* window = FocusFollowsMouse()
+        ? PointerFocusTarget(nullptr, &pointer)
+        : nullptr;
+    if (!FocusFollowsMouse())
+        pointer = m_connection.QueryPointer();
+
+    m_lastPointerX = pointer.x;
+    m_lastPointerY = pointer.y;
+
+    if (ActiveModalWindow() != None)
+        return;
 
     // Same reasoning as HandlePointerMotion()/HandleEnterNotify() -
     // keeps *monitor* focus honest too, in case this is called (session
     // restore, in particular) before anything else ever has been.
     UpdateFocusedMonitorFromPointer(pointer);
 
-    // Same guards as HandleEnterNotify() itself, in the same order -
-    // this is deliberately just that function's own reconciliation
-    // step, invoked directly instead of waiting on an EnterNotify that
-    // was never going to arrive (the pointer, in absolute screen
-    // terms, didn't move - only whatever's under it did).
-    if (m_launcher.IsOpen() || m_notepad.IsOpen())
+    if (!FocusFollowsMouse())
         return;
-
-    if (!m_config.GetBool("general.focus_follows_mouse", true))
-        return;
-
-    ManagedWindow* window = WindowAt(pointer);
 
     if (window && !window->Focused())
         Focus(window->Id(), false);
@@ -902,13 +944,11 @@ void WindowManager::SyncFocusToPointer()
 
 bool WindowManager::ProtectPointerFocusFrom(ManagedWindow* window)
 {
-    if (window->FocusSerial() || window->Parent() || window->Hints().modal ||
-        !m_config.GetBool("general.focus_follows_mouse", true))
+    if (!window || window->FocusSerial() || window->Parent() || window->Hints().modal ||
+        !FocusFollowsMouse())
         return false;
 
-    ::Window child = None;
-    m_connection.QueryPointer(&child);
-    auto* under = FocusTarget(m_repository.Get(child));
+    auto* under = PointerFocusTarget();
     return under && under != window;
 }
 
@@ -916,10 +956,8 @@ void WindowManager::HandleFocusIn(const XFocusChangeEvent& event)
 {
     if (event.mode != NotifyNormal || m_lockScreen.IsLocked())
         return;
-    if (m_launcher.IsOpen() || m_notepad.IsOpen() || m_powerMenu.IsOpen())
+    if (WindowID modal = ActiveModalWindow(); modal != None)
     {
-        WindowID modal = m_launcher.IsOpen() ? m_launcher.WindowId() :
-                         m_notepad.IsOpen() ? m_notepad.WindowId() : m_powerMenu.WindowId();
         if (event.window != modal && m_connection.CurrentFocus() == event.window)
             m_connection.SetInputFocus(modal);
         return;
@@ -1567,6 +1605,12 @@ void WindowManager::EndFloatingDrag(ManagedWindow* window, const Point& cursor)
     m_activeDragWindow = nullptr;
 
     Arrange();
+    if (window->Focused() && &finalMonitor != &FocusedMonitor())
+    {
+        m_monitors.SetFocused(&finalMonitor);
+        PublishCurrentDesktop();
+    }
+    SyncFocusToPointer();
 }
 
 void WindowManager::BeginFloatingResize(ManagedWindow* window, const Point& cursor)
@@ -1633,6 +1677,7 @@ void WindowManager::EndFloatingResize(ManagedWindow* window, const Point& cursor
     m_activeResizeWindow = nullptr;
 
     Arrange();
+    SyncFocusToPointer();
 }
 
 // --- IPCServer-facing API ---------------------------------------------------
@@ -2281,16 +2326,13 @@ void WindowManager::Manage(WindowID id, bool skipXEmbedCheck, bool adopted)
         Arrange();
 
         // Preserve the WM surfaces that collect keyboard input.
-        if (m_launcher.IsOpen() || m_notepad.IsOpen() || m_powerMenu.IsOpen())
+        if (WindowID modal = ActiveModalWindow(); modal != None)
         {
-            const WindowID modal = m_launcher.IsOpen() ? m_launcher.WindowId() :
-                                   m_notepad.IsOpen() ? m_notepad.WindowId() : m_powerMenu.WindowId();
             m_connection.SetInputFocus(modal);
         }
         else if (!m_lockScreen.IsLocked())
         {
-            if (adopted || isTransient || window->Hints().modal ||
-                !m_config.GetBool("general.focus_follows_mouse", true))
+            if (adopted || isTransient || window->Hints().modal || !FocusFollowsMouse())
             {
                 Focus(id, false);
             }
@@ -2299,9 +2341,11 @@ void WindowManager::Manage(WindowID id, bool skipXEmbedCheck, bool adopted)
                 // Mapping and rearranging can change the root child under
                 // a stationary pointer. Query after the X11 map/restack,
                 // and leave keyboard focus alone over the panel or desktop.
-                ::Window child = None;
-                m_connection.QueryPointer(&child);
-                if (auto* under = FocusTarget(m_repository.Get(child)))
+                Point pointer{};
+                auto* under = PointerFocusTarget(nullptr, &pointer);
+                m_lastPointerX = pointer.x;
+                m_lastPointerY = pointer.y;
+                if (under)
                 {
                     if (!under->Focused())
                         Focus(under->Id(), false);
@@ -2402,6 +2446,8 @@ void WindowManager::RefreshClientList()
 
 void WindowManager::Focus(WindowID id, bool record)
 {
+    if (m_lockScreen.IsLocked())
+        return;
     auto* window = FocusTarget(m_repository.Get(id));
     if (!window)
         return;
@@ -2430,7 +2476,7 @@ void WindowManager::Focus(WindowID id, bool record)
         RefreshBorderColor(window);
         UpdateAllBars();
     }
-    if (!m_lockScreen.IsLocked() && !m_launcher.IsOpen() && !m_notepad.IsOpen() && !m_powerMenu.IsOpen())
+    if (ActiveModalWindow() == None)
         m_connection.SetInputFocus(window->Id());
 }
 
@@ -2441,8 +2487,21 @@ void WindowManager::FocusNextAvailable()
 
 void WindowManager::FocusNextAvailableOn(Monitor& monitor, bool restoreHistory)
 {
-    if (&monitor != &FocusedMonitor())
+    if (m_lockScreen.IsLocked() || &monitor != &FocusedMonitor())
         return;
+
+    if (FocusFollowsMouse())
+    {
+        Point pointer{};
+        ManagedWindow* under = PointerFocusTarget(&monitor, &pointer);
+        m_lastPointerX = pointer.x;
+        m_lastPointerY = pointer.y;
+        if (under)
+        {
+            Focus(under->Id(), false);
+            return;
+        }
+    }
 
     Workspace* workspace = monitor.ActiveWorkspace();
     auto visible = workspace ? m_repository.Visible(workspace->Id()) : std::vector<ManagedWindow*>{};
@@ -2470,7 +2529,7 @@ void WindowManager::FocusNextAvailableOn(Monitor& monitor, bool restoreHistory)
 
         if (scratch && scratch->Monitor() == monitor.Id())
         {
-            Focus(scratch->Id());
+            Focus(scratch->Id(), false);
             return;
         }
     }
@@ -2767,7 +2826,7 @@ void WindowManager::FocusMonitor(Monitor& monitor)
 {
     m_monitors.SetFocused(&monitor);
     PublishCurrentDesktop();
-    FocusNextAvailableOn(monitor);
+    FocusNextAvailableOn(monitor, true);
 }
 
 void WindowManager::FocusMonitorCommand(const std::string& arg)
@@ -2793,31 +2852,18 @@ void WindowManager::FocusMonitorCommand(const std::string& arg)
     if (!target || target == &FocusedMonitor())
         return;
 
-    FocusMonitor(*target);
-
-    // Without this, under focus_follows_mouse, the pointer is still
-    // sitting exactly where it always was - almost certainly still
-    // over the monitor just switched *away* from - so the very next
-    // incidental bit of mouse movement there (HandlePointerMotion()/
-    // HandleEnterNotify(), same as any other crossing) would
-    // immediately switch focus straight back, silently undoing the
-    // switch this function was just explicitly asked to make. Moving
-    // the pointer onto the monitor that's now focused, instead of
-    // leaving it behind, is what keeps an explicit switch from
-    // fighting its own purpose this way - the opposite direction from
-    // every other fix here (SyncFocusToPointer()'s own comment): those
-    // move *focus* to match the pointer; this moves the *pointer* to
-    // match an explicit focus change, since "sync focus to wherever
-    // the pointer already is" would just undo the very switch this
-    // function exists to make.
-    if (m_config.GetBool("general.focus_follows_mouse", true))
+    if (FocusFollowsMouse())
     {
         const Rect& geometry = target->Geometry();
+        const int targetX = geometry.x + geometry.width / 2;
+        const int targetY = geometry.y + geometry.height / 2;
 
-        m_connection.WarpPointer(
-            geometry.x + geometry.width / 2,
-            geometry.y + geometry.height / 2);
+        m_connection.WarpPointer(targetX, targetY);
+        m_lastPointerX = targetX;
+        m_lastPointerY = targetY;
     }
+
+    FocusMonitor(*target);
 }
 
 void WindowManager::MoveFocusedToWorkspace(int id)

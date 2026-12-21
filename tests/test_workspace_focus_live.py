@@ -38,6 +38,8 @@ with tempfile.TemporaryDirectory(prefix='kohiko-focus-') as tmp:
     config = profile / 'kohiko.conf'
     config.write_text(f'general.window_management_mode={sys.argv[3]}\n'
                       'general.focus_follows_mouse=false\n'
+                      'general.smart_borders=true\ngeneral.border_size=3\n'
+                      'general.border_color_active=0x2468ac\ngeneral.border_color_inactive=0xba9753\n'
                       'auto_start_programs=\nlauncher.file_search=false\nworkspace.count=5\n')
     os.environ.update(KOHIKO_CONFIG_PATH=str(config), KOHIKO_STATE_DIR=tmp, KOHIKO_NO_AUTO_VOLUMES='1',
                       DBUS_SESSION_BUS_ADDRESS=f'unix:path={tmp}/none',
@@ -131,6 +133,21 @@ with tempfile.TemporaryDirectory(prefix='kohiko-focus-') as tmp:
         returned = events()
         correctness(focused() == (right.id, right.id), 'return restored the last focused window under a stationary pointer')
         correctness(any(e.type == X.FocusIn and e.window == right for e in returned), 'destination missed FocusIn')
+        def border_color(window):
+            g = window.get_geometry()
+            xy = root.translate_coords(window, 0, 0)
+            px = root.get_image(xy.x + g.width // 4, xy.y - 1, 1, 1, X.ZPixmap, 0xffffff)
+            return int.from_bytes(px.data[:3], sys.byteorder)
+        correctness(border_color(right) == 0x2468ac and border_color(left) == 0xba9753,
+                    'click-to-focus return border pixels out of sync')
+        # Moving the pointer on another workspace must NOT override history in click-to-focus mode.
+        switch(3)
+        wait(lambda: focused() == (occupied.id, occupied.id), f'ws3 focus before move: {focused()}')
+        move(geom.x + 24, geom.y + 52)
+        switch(1)
+        wait(lambda: focused() == (right.id, right.id), 'click-to-focus return ignored history after pointer move')
+        correctness(border_color(right) == 0x2468ac and border_color(left) == 0xba9753,
+                    'click-to-focus border pixels out of sync after pointer move on ws3')
         if audit:
             select(right)
         correctness(press() == [right], 'active window alone receives keys')
