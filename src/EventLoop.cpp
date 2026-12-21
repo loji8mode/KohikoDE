@@ -10,9 +10,8 @@
 #include <cerrno>
 #include <chrono>
 #include <csignal>
-#include <sys/select.h>
-#include <sys/time.h>
-#include <sys/types.h>
+#include <poll.h>
+#include <vector>
 
 namespace Kohiko
 {
@@ -60,7 +59,7 @@ void EventLoop::Run()
     // Tick() (the clock, idle-lock/sleep-inhibition checks, launcher/
     // notepad cursor blink, notification expiry - see its own
     // comment) is scheduled off this absolute deadline, not off
-    // select() itself timing out. The two look equivalent at first
+    // poll() itself timing out. The two look equivalent at first
     // glance but aren't: with the timeout reset fresh on every loop
     // iteration (the old approach), *any* unrelated fd going ready
     // before the full second is up - IPC, the app-dir watcher, the
@@ -78,15 +77,16 @@ void EventLoop::Run()
     // the clock (and everything else Tick() drives) can go a long time
     // without actually updating, however busy the bus gets. Tracking
     // an absolute deadline instead means every loop iteration counts
-    // down the *same* target regardless of how many times select()
+    // down the *same* target regardless of how many times poll()
     // returns early in between - other fd traffic can only delay a
     // tick by the time it takes to service it, never indefinitely.
     auto nextTick = std::chrono::steady_clock::now();
+    std::vector<pollfd> fds;
 
     while (m_running && m_windowManager.IsRunning() && !g_terminateRequested)
     {
         // Drain everything Xlib already has buffered before going
-        // back to select() - XPending() does a non-blocking read
+        // back to poll() - XPending() does a non-blocking read
         // itself if the fd looks readable but the buffer is empty.
         while (XPending(display) > 0)
         {
@@ -128,74 +128,8 @@ void EventLoop::Run()
         if (!m_windowManager.IsRunning())
             break;
 
-        int ipcFd = m_windowManager.Ipc().ListenFd();
-        int inhibitFd = m_windowManager.SleepInhibitor().Fd();
-        int launcherFd = m_windowManager.LauncherView().ReadyFd();
-        int appDirFd = m_windowManager.AppWatcher().Fd();
-        int lockBridgeFd = m_windowManager.LockBridge().Fd();
-        int wallpaperFd = m_windowManager.Wallpaper().Fd();
-
         auto& notifications = m_windowManager.Notifications();
         if (notifications.Pending()) notifications.Dispatch();
-        int notificationFd = notifications.Fd();
-        fd_set readSet, writeSet;
-        FD_ZERO(&readSet);
-        FD_ZERO(&writeSet);
-        FD_SET(xfd, &readSet);
-
-        int maxFd = xfd;
-        if (notificationFd >= 0 && notificationFd < FD_SETSIZE)
-        {
-            FD_SET(notificationFd, &readSet);
-            if (notifications.WantsWrite()) FD_SET(notificationFd, &writeSet);
-            if (notificationFd > maxFd) maxFd = notificationFd;
-        }
-
-        if (ipcFd >= 0)
-        {
-            FD_SET(ipcFd, &readSet);
-
-            if (ipcFd > maxFd)
-                maxFd = ipcFd;
-        }
-
-        if (inhibitFd >= 0)
-        {
-            FD_SET(inhibitFd, &readSet);
-
-            if (inhibitFd > maxFd)
-                maxFd = inhibitFd;
-        }
-
-        if (launcherFd >= 0 && launcherFd < FD_SETSIZE)
-        {
-            FD_SET(launcherFd, &readSet);
-            if (launcherFd > maxFd) maxFd = launcherFd;
-        }
-
-        if (appDirFd >= 0)
-        {
-            FD_SET(appDirFd, &readSet);
-
-            if (appDirFd > maxFd)
-                maxFd = appDirFd;
-        }
-
-        if (lockBridgeFd >= 0)
-        {
-            FD_SET(lockBridgeFd, &readSet);
-
-            if (lockBridgeFd > maxFd)
-                maxFd = lockBridgeFd;
-        }
-
-        if (wallpaperFd >= 0)
-        {
-            FD_SET(wallpaperFd, &readSet);
-
-            if (wallpaperFd > maxFd)
-                maxFd = wallpaperFd;
-        }
 
         auto tickInterval = m_windowManager.HasActiveAnimation()
             ? std::chrono::milliseconds(8) : std::chrono::milliseconds(1000);
@@ -222,15 +156,23 @@ void EventLoop::Run()
         auto wakeAt = std::min(TickSchedule::EarliestWake(nextTick, m_windowManager.NextXEmbedDeadline()),
                                m_windowManager.NotificationDeadline());
 
-        auto remainingUs = std::chrono::duration_cast<std::chrono::microseconds>(
-            TickSchedule::TimeUntilDue(now, wakeAt));
-
-        timeval timeout{};
-        timeout.tv_sec = static_cast<time_t>(remainingUs.count() / 1000000);
-        timeout.tv_usec = static_cast<suseconds_t>(remainingUs.count() % 1000000);
-
-        if (notifications.Pending()) timeout = {};
-        int ready = select(maxFd + 1, &readSet, &writeSet, nullptr, &timeout);
+        fds.assign({
+            {xfd, POLLIN, 0},
+            {m_windowManager.SleepInhibitor().Fd(), POLLIN, 0},
+            {m_windowManager.LauncherView().ReadyFd(), POLLIN, 0},
+            {m_windowManager.AppWatcher().Fd(), POLLIN, 0},
+            {m_windowManager.LockBridge().Fd(), POLLIN, 0},
+            {notifications.Fd(), short(POLLIN | (notifications.WantsWrite() ? POLLOUT : 0)), 0},
+            {m_windowManager.Wallpaper().Fd(), POLLIN, 0}
+        });
+        const size_t ipcStart = fds.size();
+        auto& ipc = m_windowManager.Ipc();
+        now = std::chrono::steady_clock::now();
+        wakeAt = std::min(wakeAt, ipc.PreparePoll(fds, now));
+        auto timeout = std::chrono::ceil<std::chrono::milliseconds>(TickSchedule::TimeUntilDue(now, wakeAt));
+        if (notifications.Pending() || XPending(display))
+            timeout = std::chrono::milliseconds::zero();
+        int ready = poll(fds.data(), fds.size(), static_cast<int>(timeout.count()));
 
         if (ready < 0)
         {
@@ -243,26 +185,24 @@ void EventLoop::Run()
         if (ready == 0)
             continue; // nextTick is due (or past due) - the top of the next iteration picks it up unconditionally, no separate check needed here
 
-        if (ipcFd >= 0 && FD_ISSET(ipcFd, &readSet))
-            m_windowManager.Ipc().Poll();
+        ipc.Dispatch(std::span(fds).subspan(ipcStart));
 
-        if (inhibitFd >= 0 && FD_ISSET(inhibitFd, &readSet))
+        if (fds[1].revents)
             m_windowManager.SleepInhibitor().Dispatch();
 
-        if (launcherFd >= 0 && launcherFd < FD_SETSIZE && FD_ISSET(launcherFd, &readSet))
+        if (fds[2].revents)
             m_windowManager.LauncherView().OnReady();
 
-        if (appDirFd >= 0 && FD_ISSET(appDirFd, &readSet))
+        if (fds[3].revents)
             m_windowManager.HandleAppDirChanged();
 
-        if (lockBridgeFd >= 0 && FD_ISSET(lockBridgeFd, &readSet))
+        if (fds[4].revents)
             m_windowManager.LockBridge().Dispatch();
 
-        if (notificationFd >= 0 && notificationFd < FD_SETSIZE &&
-            (FD_ISSET(notificationFd, &readSet) || FD_ISSET(notificationFd, &writeSet)))
+        if (fds[5].revents)
             notifications.Dispatch();
 
-        if (wallpaperFd >= 0 && FD_ISSET(wallpaperFd, &readSet))
+        if (fds[6].revents)
             m_windowManager.HandleWallpaperFileChanged();
     }
 }

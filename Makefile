@@ -300,6 +300,7 @@ test: all build/test_settings_models build/test_panel_system build/test_uidrawin
 	./build/test_panel_system
 	./build/test_settings_models
 	sh tests/test_panel_live.sh
+	sh tests/test_ipc_responsive_live.sh
 	sh tests/test_native_capture_live.sh
 	sh tests/test_interactive_settings.sh
 	sh tests/test_managed_startup_live.sh
