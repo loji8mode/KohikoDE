@@ -363,6 +363,10 @@ target_include_directories(test_panel_system PRIVATE include)
 add_test(NAME PanelSystem COMMAND test_panel_system)
 add_test(NAME PanelLive COMMAND sh
     ${CMAKE_SOURCE_DIR}/tests/test_panel_live.sh $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl>)
+if(TARGET kohiko-network-tray)
+    add_test(NAME TrayRestartLive COMMAND sh
+        ${CMAKE_SOURCE_DIR}/tests/test_tray_restart_live.sh $<TARGET_FILE:kohiko> $<TARGET_FILE:kohiko-network-tray>)
+endif()
 add_test(NAME IpcResponsiveLive COMMAND sh
     ${CMAKE_SOURCE_DIR}/tests/test_ipc_responsive_live.sh $<TARGET_FILE:kohiko>)
 add_test(NAME NativeCaptureLive COMMAND sh

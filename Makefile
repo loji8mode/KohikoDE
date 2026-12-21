@@ -324,6 +324,7 @@ endif
 	sh tests/test_kohiko_session.sh
 	sh tests/test_networkmanager_live.sh
 	sh tests/test_xembed_dock_grace.sh
+	sh tests/test_tray_restart_live.sh
 	./build/test_placementhabits
 	sh tests/test_adaptive_live.sh
 	sh tests/test_mode_switch_live.sh

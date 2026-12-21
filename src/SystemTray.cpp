@@ -86,14 +86,11 @@ void SystemTray::Initialize(
     m_native.window = XCreateWindow(display, barWindow, 0, 0, 1, 1, 0, DefaultDepth(display, screen),
                                     InputOutput, DefaultVisual(display, screen), CWBackPixmap, &attrs);
 
-    XSetSelectionOwner(display, m_selectionAtom, m_external.window, CurrentTime);
+    if (XGetSelectionOwner(display, m_selectionAtom) != None)
+        return;
 
-    // If another tray (a leftover Kohiko instance, a separate status
-    // bar, ...) already owns this selection, back off entirely rather
-    // than fight over it - two embedders racing for the same icons
-    // would just bounce them back and forth.
-    m_ownsSelection =
-        (XGetSelectionOwner(display, m_selectionAtom) == m_external.window);
+    XSetSelectionOwner(display, m_selectionAtom, m_external.window, CurrentTime);
+    m_ownsSelection = XGetSelectionOwner(display, m_selectionAtom) == m_external.window;
 
     if (!m_ownsSelection)
         return;
@@ -142,11 +139,20 @@ void SystemTray::Shutdown()
     if (!display)
         return;
 
-    if (m_ownsSelection)
+    if (m_ownsSelection && XGetSelectionOwner(display, m_selectionAtom) == m_external.window)
         XSetSelectionOwner(display, m_selectionAtom, None, CurrentTime);
+    m_ownsSelection = false;
 
     for (auto* group : {&m_external, &m_native})
     {
+        // These windows belong to other processes. Detach them before
+        // destroying the container and keep them hidden until re-docked.
+        for (const auto& icon : group->icons)
+        {
+            XUnmapWindow(display, icon.window);
+            XReparentWindow(display, icon.window, m_connection->Root(), 0, 0);
+            XRemoveFromSaveSet(display, icon.window);
+        }
         if (group->window)
             XDestroyWindow(display, group->window);
         *group = {};
@@ -312,6 +318,7 @@ void SystemTray::DockIcon(
 
     const auto role = ReadRole(icon);
     auto& group = role == PanelTrayRole::External ? m_external : m_native;
+    XAddToSaveSet(display, icon);
     XReparentWindow(display, icon, group.window, 0, 0);
 
     auto where = std::upper_bound(group.icons.begin(), group.icons.end(), role,

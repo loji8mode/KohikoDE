@@ -312,6 +312,15 @@ void TrayIconClient::HandleEvent(XEvent& event)
             }
             break;
         }
+        case ReparentNotify:
+            if (event.xreparent.parent == RootWindow(m_display, m_screen))
+            {
+                m_popup.reset();
+                m_docked = false;
+                m_nextDockAttempt = std::chrono::steady_clock::now();
+            }
+            break;
+
         case Expose:
             if (event.xexpose.count == 0 && event.xexpose.window == m_window)
                 m_dirty = true;
@@ -345,16 +354,6 @@ void TrayIconClient::Run()
 
     while (m_running)
     {
-        if (!m_docked)
-        {
-            auto now = std::chrono::steady_clock::now();
-            if (now >= m_nextDockAttempt)
-            {
-                m_docked = TryDock();
-                m_nextDockAttempt = now + std::chrono::seconds(3);
-            }
-        }
-
         // Drain what Xlib has already queued BEFORE deciding whether to
         // redraw and before blocking. A timer or fd callback that ran
         // earlier in this iteration may have made an X round trip
@@ -376,6 +375,17 @@ void TrayIconClient::Run()
             if (m_extraEventHandler)
                 m_extraEventHandler(event);
         }
+
+        if (!m_docked)
+        {
+            auto now = std::chrono::steady_clock::now();
+            if (now >= m_nextDockAttempt)
+            {
+                m_docked = TryDock();
+                m_nextDockAttempt = now + std::chrono::seconds(3);
+            }
+        }
+
 
         if (m_dirty)
         {
