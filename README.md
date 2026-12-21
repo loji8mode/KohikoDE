@@ -1,6 +1,6 @@
 # KohikoDE Unified
 
-**Current version: 0.23.8.1**
+**Current version: 0.23.8.2**
 
 KohikoDE is an X11 desktop for Arch Linux with a single BSP window manager and two placement modes. It includes a panel, XEmbed tray, launcher, notepad, lock screen, clipboard keeper and native Settings, Audio, Network and Bluetooth apps.
 

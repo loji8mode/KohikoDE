@@ -64,3 +64,7 @@ The [Stage 8 report](docs/STAGE-8.md) records pointer-based focus on new windows
 ### Stage 8.1 · Physical regression fixes and lock-screen privacy
 
 0.23.8.1 addresses the terminal-launch focus regression and protects WM-managed windows and Kohiko notifications while locked. The [Stage 8.1 report](docs/STAGE-8.1.md) distinguishes the physical baseline reproduction from candidate verification. Stage 9 awaits user acceptance.
+
+### Stage 8.2 · Focus consistency and launcher regression
+
+0.23.8.2 keeps the active border through smart-border transitions and applies the pointer focus policy to application startup activation after launcher selection. See the [Stage 8.2 report](docs/STAGE-8.2.md) for the physical baseline and candidate evidence. Stage 9 awaits physical acceptance.

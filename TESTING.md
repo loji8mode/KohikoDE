@@ -1,4 +1,4 @@
-# Validation record · 0.23.8.1 · 2026-12-21
+# Validation record · 0.23.8.2 · 2026-12-21
 
 ## Reproduce
 
@@ -26,6 +26,10 @@ cmake --build build-cmake -j3
 ```
 
 The Make recipe starts individual Xvfb instances for live tests. CTest also uses an outer Xvfb for standalone X clients. For a focused run after Make has built the helpers, use `sh tests/test_mode_switch_live.sh`, `sh tests/test_adaptive_live.sh`, `sh tests/test_window_rules_live.sh`, `sh tests/test_native_startup_live.sh` or `make clipboard-test` in the same isolated environment. Inspect logs for skips even on success. Never point a live test at an existing graphical login.
+
+## Stage 8.2 · 0.23.8.2
+
+Run `sh tests/test_workspace_focus_live.sh` on disposable Xvfb. The fixture starts with one tile and verifies its active border by sampling actual X11 pixels when a shortcut or launcher action adds a second tile. It uses keyboard and mouse launcher selection, untimestamped and timestamped activation requests, real key delivery, internal and EWMH focus, pager activation and click-to-focus. It includes floats and runs in both modes on single and dual outputs when supported. The [Stage 8.2 report](docs/STAGE-8.2.md) records the physical 0.23.8.1 observations and the candidate verification boundary.
 
 ## Stage 8.1 · 0.23.8.1
 

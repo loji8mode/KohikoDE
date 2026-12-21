@@ -1,5 +1,12 @@
 # KohikoDE Unified changelog
 
+## Version 0.23.8.2
+
+Release date: 2026-12-21
+
+- Set the focused window's border color even when smart borders hide it, so the active color appears when a second tile opens.
+- Apply focus-follows-mouse to timestamped startup activation after launcher selection, including application requests from FeatherPad.
+
 ## Version 0.23.8.1
 
 Release date: 2026-12-21

@@ -1117,10 +1117,10 @@ void WindowManager::HandleClientMessage(const XClientMessageEvent& event)
     {
         if (m_lockScreen.IsLocked())
             return;
-        // A launch-time request without a user timestamp or an active
-        // requester is distinct from explicit pager or keyboard selection.
-        if (event.data.l[0] != 2 && event.data.l[1] == CurrentTime &&
-            event.data.l[2] == None && ProtectPointerFocusFrom(window))
+        // Toolkits can send a timestamped application request as soon
+        // as their first window maps. Keep the same pointer policy as
+        // Manage(), while allowing explicit pager activation.
+        if (event.data.l[0] != 2 && ProtectPointerFocusFrom(window))
             return;
         if (window->Hints().minimized)
             ChangeState(window, 0, m_atoms.NET_WM_STATE_HIDDEN);
@@ -4180,9 +4180,11 @@ void WindowManager::ApplyTilingMisbehaviorFallback(ManagedWindow* window)
 
 void WindowManager::RefreshBorderColor(ManagedWindow* window)
 {
-    if (!window || window->BorderWidth() <= 0)
+    if (!window)
         return;
 
+    // Smart borders can restore a visible border without changing focus.
+    // Set the pixel while the border is hidden so that resize paints it.
     unsigned long activeColor   = ParseColor("general.border_color_active",   "0x89b4fa");
     unsigned long inactiveColor = ParseColor("general.border_color_inactive", "0x45475a");
 

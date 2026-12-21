@@ -109,6 +109,8 @@ with tempfile.TemporaryDirectory(prefix='kohiko-focus-') as tmp:
         select(right)
         events()
         switch(3)
+        if not audit:
+            wait(lambda: focused() == (root.id, 0), 'empty workspace focus requests did not reach X11')
         empty = events()
         correctness(focused() == (root.id, 0), 'empty workspace root focus and EWMH None')
         focus_out = [i for i, event in enumerate(empty) if event.type == X.FocusOut and event.window == right]
@@ -122,6 +124,10 @@ with tempfile.TemporaryDirectory(prefix='kohiko-focus-') as tmp:
         select(occupied)
         events()
         switch(1)
+        if not audit:
+            # The IPC reply can arrive before the observer's X connection
+            # sees the final focus and active-window requests.
+            wait(lambda: focused() == (right.id, right.id), 'return focus requests did not reach X11')
         returned = events()
         correctness(focused() == (right.id, right.id), 'return restored the last focused window under a stationary pointer')
         correctness(any(e.type == X.FocusIn and e.window == right for e in returned), 'destination missed FocusIn')

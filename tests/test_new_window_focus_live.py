@@ -1,5 +1,6 @@
 """Use actual X11 pointer, focus and keyboard state while mapping clients."""
 from contextlib import closing
+import json
 import os
 import signal
 from pathlib import Path
@@ -13,6 +14,8 @@ from Xlib.ext import xtest
 
 WM, CTL, MODE, TOPOLOGY = sys.argv[1:]
 assert os.environ.get('KOHIKO_TEST_WORKSPACE_FOCUS') == '1'
+ACTIVE_PIXEL = 0x2468ac
+INACTIVE_PIXEL = 0xba9753
 
 
 def wait(check, description):
@@ -36,6 +39,8 @@ def run(folder):
     apps.mkdir()
     (apps / 'launchprobe.desktop').write_text(
         f'[Desktop Entry]\nType=Application\nName=Launchprobe\nExec={sys.executable} {probe} LauncherProbe\n')
+    (apps / 'mouseprobe.desktop').write_text(
+        f'[Desktop Entry]\nType=Application\nName=Mouseprobe\nExec={sys.executable} {probe} MouseProbe\n')
     env['XDG_DATA_DIRS'] = str(folder / 'XDG_CONFIG_DIRS')
     env['PATH'] = f'{Path(WM).parent}:{env["PATH"]}'
     config = folder / 'kohiko.conf'
@@ -43,9 +48,13 @@ def run(folder):
                       'general.focus_follows_mouse=true\n'
                       'workspace.count=5\nauto_start_programs=\n'
                       'launcher.file_search=false\nkeyboard.layouts=\n'
+                      'general.smart_borders=true\ngeneral.border_size=3\n'
+                      f'general.border_color_active=0x{ACTIVE_PIXEL:x}\n'
+                      f'general.border_color_inactive=0x{INACTIVE_PIXEL:x}\n'
                       f'exec.terminal={sys.executable} {probe} ShortcutProbe\n'
                       'bind=SUPER+RETURN exec terminal\nbind=SUPER+D launcher_toggle\n'
                       'windowrule=app:FloatProbe mode:floating\n'
+                      'windowrule=app:MouseProbe mode:floating horizontal:right vertical:top\n'
                       'windowrule=app:RemoteProbe mode:floating workspace:2\n')
     env.update(KOHIKO_CONFIG_PATH=str(config), KOHIKO_STATE_DIR=str(folder),
                KOHIKO_NO_AUTO_VOLUMES='1', DBUS_SESSION_BUS_ADDRESS=f'unix:path={folder}/none',
@@ -132,7 +141,33 @@ def run(folder):
                 xtest.fake_input(d, X.KeyRelease, mod)
             d.sync()
 
-        def verify_launch(name):
+        def border(win, expected):
+            bounds = win.get_geometry()
+            assert bounds.border_width == 3, f'expected a visible border for {win.id:#x}'
+            xy = root.translate_coords(win, 0, 0)
+            pixel = root.get_image(xy.x + bounds.width // 4, xy.y - 1, 1, 1, X.ZPixmap, 0xffffff)
+            assert int.from_bytes(pixel.data[:3], sys.byteorder) == expected, (
+                f'{win.id:#x} border has X11 pixel {pixel.data[:3].hex()}, expected {expected:06x}')
+
+        def launcher(name, mouse=False):
+            shortcut('d', super_key=True)
+            wait(lambda: focus()[0] != first.id, 'launcher did not take keyboard focus')
+            for symbol in name:
+                shortcut(symbol)
+            def selection():
+                state = json.loads(ctl('launcher'))
+                return state if state['selected_label'].lower() == name else None
+            state = wait(selection, f'{name} did not appear in launcher search')
+            if mouse:
+                move(state['x'] + 90, state['y'] + 94)
+                xtest.fake_input(d, X.ButtonPress, 1)
+                xtest.fake_input(d, X.ButtonRelease, 1)
+                d.sync()
+            point = pointer()
+            shortcut('Return')
+            return point
+
+        def verify_launch(name, point=(115, 130), tiled=True):
             marker = folder / 'XDG_RUNTIME_DIR' / name
             launched = wait(lambda: marker.exists() and marker.read_text(), f'{name} did not start')
             pid, xid = map(int, launched.split())
@@ -141,8 +176,12 @@ def run(folder):
                 wait(lambda: mapped(win), f'{name} not managed')
                 for _ in range(10):
                     time.sleep(.015)
-                    assert pointer() == (115, 130) and root.query_pointer().child == first
+                    assert pointer() == point and root.query_pointer().child == first
                     assert focus() == (first.id, first.id), f'{name} stole X11/EWMH focus'
+                assert [row['id'] for row in json.loads(ctl('clients')) if row['focused']] == [first.id]
+                if tiled:
+                    border(first, ACTIVE_PIXEL)
+                border(win, INACTIVE_PIXEL)
                 keys(first)
             finally:
                 os.kill(pid, signal.SIGTERM)
@@ -155,15 +194,12 @@ def run(folder):
             first = client('FirstTile')
             wait(lambda: mapped(first), 'initial tile did not map')
             focused(first, 'initial client has no focus')
+            assert first.get_geometry().border_width == 0, 'smart borders fixture requires a single tile'
             shortcut('Return', super_key=True)
             verify_launch('ShortcutProbe')
-            shortcut('d', super_key=True)
-            wait(lambda: focus()[0] != first.id, 'launcher did not take keyboard focus')
-            for symbol in 'launchprobe':
-                shortcut(symbol)
-            time.sleep(.2)
-            shortcut('Return')
-            verify_launch('LauncherProbe')
+            verify_launch('LauncherProbe', launcher('launchprobe'))
+            verify_launch('MouseProbe', launcher('mouseprobe', mouse=True), tiled=False)
+            move(115, 130)
             events()
             floats = [client('FloatProbe') for _ in range(3)]
             wait(lambda: all(mapped(win) for win in floats), 'float burst did not map')
@@ -187,7 +223,16 @@ def run(folder):
             assert root.query_pointer().child == first, 'fixture must leave the pointer over the first tile'
             assert focus() == (first.id, first.id), 'off-pointer tile stole focus'
             activate(second)
+            border(first, INACTIVE_PIXEL)
+            border(second, ACTIVE_PIXEL)
             keys(second)
+            xtest.fake_input(d, X.ButtonPress, 1)
+            xtest.fake_input(d, X.ButtonRelease, 1)
+            d.sync()
+            focused(first, 'click did not explicitly focus the old tile under the stationary pointer')
+            border(first, ACTIVE_PIXEL)
+            keys(first)
+            activate(second)
             assert ctl('dispatch', 'workspace', '3') == 'ok'
             wait(lambda: focus() == (root.id, 0), 'empty workspace fallback')
             assert ctl('dispatch', 'workspace', '1') == 'ok'
@@ -205,7 +250,7 @@ def run(folder):
             focused(modal, 'off-pointer modal did not receive focus')
             keys(modal)
             assert pointer() == (115, 130), 'WM warped the pointer'
-            print(f'PASS {MODE} {TOPOLOGY}: terminal shortcut, launcher, floats, tiles, fullscreen, modal, pager and real keys')
+            print(f'PASS {MODE} {TOPOLOGY}: shortcut, keyboard and mouse launcher selection, live borders, focus, click, pager and real keys')
         finally:
             wm.terminate()
             wm.wait(8)
