@@ -290,6 +290,7 @@ windowrule=float class:uxapp'
     dialog_windows() { xdotool search --classname kohiko-choose-window 2>/dev/null | wc -l; }
 
     live_open uxapp --title "Mozilla Firefox" --instance Navigator
+    xdotool mousemove 20 380
 
     t0=$(date +%s%N)
     "$KOHIKOCTL" dispatch choose_window >/dev/null 2>&1
@@ -300,6 +301,10 @@ windowrule=float class:uxapp'
     live_wait_for 60 test "$(dialog_windows)" -ge 1
     check "$(dialog_windows)" "1" "the dialog opened"
     check "$(live_field Kohiko-choose-window floating)" "true" "...as a floating window (it is not tiled into your layout)"
+    chooser_id=$(live_field Kohiko-choose-window id)
+    chooser_focused() { [ "$(xdotool getwindowfocus)" = "$chooser_id" ]; }
+    live_wait_for 30 chooser_focused
+    check "$(xdotool getwindowfocus)" "$chooser_id" "the keyboard-opened chooser has X11 focus away from the pointer"
 
     "$KOHIKOCTL" dispatch choose_window >/dev/null 2>&1
     sleep 0.6

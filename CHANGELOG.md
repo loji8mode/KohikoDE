@@ -5,6 +5,7 @@
 Release date: 2026-12-21
 
 - Resolve focus for newly opened windows from the actual X11 pointer when focus follows the mouse. Preserve dialogs, explicit activation and workspace focus history.
+- Give the keyboard-driven window rule chooser modal focus on its target client.
 - Group native panel controls at the right of third-party tray icons and keep power at the far edge.
 - Preserve embedded tray windows across window manager restarts.
 - Keep X11 events and other commands responsive while an IPC client is still writing its request or reading its reply.

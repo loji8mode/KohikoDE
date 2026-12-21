@@ -57,6 +57,8 @@
 
 #include <X11/Xlib.h>
 
+#include <charconv>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -75,7 +77,7 @@ namespace
 void Usage()
 {
     std::fprintf(stderr,
-        "usage: kohiko-choose-window --app KEY [--class C] [--instance I] [--title T] [--role R] [--type T] [--scope app|role|type|role+type]\n"
+        "usage: kohiko-choose-window --app KEY [--class C] [--instance I] [--title T] [--role R] [--type T] [--parent XID] [--scope app|role|type|role+type]\n"
         "       kohiko-choose-window --list\n"
         "       kohiko-choose-window --app KEY (--show | --delete | --set \"workspace:N horizontal:left|right vertical:top|bottom mode:tiled|floating|fullscreen\")\n"
         "options: --config PATH   --no-reload\n");
@@ -121,6 +123,18 @@ int main(int argc, char** argv)
         else if (arg == "--title")    identity.title = value();
         else if (arg == "--role")     identity.role = value();
         else if (arg == "--type")     identity.windowType = WindowRule::NormalizeWindowType(value());
+        else if (arg == "--parent")
+        {
+            const auto id = value();
+            std::uint32_t xid = 0;
+            const auto [end, ec] = std::from_chars(id.data(), id.data() + id.size(), xid);
+            if (ec != std::errc{} || end != id.data() + id.size() || xid == 0)
+            {
+                std::fprintf(stderr, "kohiko-choose-window: invalid parent window ID\n");
+                return 2;
+            }
+            identity.parent = xid;
+        }
         else if (arg == "--scope")    { scopeName = Utils::Lower(value()); scopeGiven = true; }
         else if (arg == "--config")   configPath = value();
         else if (arg == "--no-reload") reload = false;

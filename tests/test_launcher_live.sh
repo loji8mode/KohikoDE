@@ -44,7 +44,7 @@ INPUT="${5:-$REPO_ROOT/build/x11_input}"
 
 . "$SCRIPT_DIR/live/common.sh"
 
-live_require Xvfb
+live_require Xvfb xdotool
 [ -x "$PROBE" ] && [ -x "$INPUT" ] || { echo "SKIP: x11_probe/x11_input not built."; exit 0; }
 
 live_init 240
@@ -262,6 +262,12 @@ live_wait_for 60 app_listed focusone
 switch_ws 2; sleep 0.2
 "$TEST_CLIENT" --title fw2 --class focustwo --color 30,200,30 > "$WORKDIR/fw2.log" 2>&1 & LIVE_PIDS="$LIVE_PIDS $!"
 live_wait_for 60 app_listed focustwo
+# Workspace 2 also contains an earlier launch. Select the fixture the
+# same way a user can activate it before testing modal focus restoration.
+destination=$(live_field focustwo id)
+xdotool windowactivate "$destination" || exit 1
+destination_focused() { [ "$(xdotool getwindowfocus)" = "$destination" ]; }
+live_wait_for 60 destination_focused || exit 1
 switch_ws 1; sleep 0.2
 open_launcher
 switch_ws 2; sleep 0.2

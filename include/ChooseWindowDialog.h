@@ -31,6 +31,7 @@ struct ChooseWindowIdentity
     std::string role;
     std::string windowType;
     RuleScope scope;
+    Window parent = None;
 
     // "role PictureInPicture", "role browser + type normal", ... or "" for the whole application.
     std::string ScopeLabel() const

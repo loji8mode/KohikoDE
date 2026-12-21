@@ -3641,7 +3641,8 @@ void WindowManager::ChooseWindowRuleForFocused(const std::string& scope)
     // for. Everything goes through ShellQuote(): a title is arbitrary
     // text from another program and must never reach /bin/sh as code.
     std::string command =
-        "kohiko-choose-window --app " + Utils::ShellQuote(appKey) +
+        "kohiko-choose-window --parent " + std::to_string(focused->Id()) +
+        " --app " + Utils::ShellQuote(appKey) +
         " --class " + Utils::ShellQuote(focused->ClassName()) +
         " --instance " + Utils::ShellQuote(focused->InstanceName()) +
         " --title " + Utils::ShellQuote(focused->Title()) +

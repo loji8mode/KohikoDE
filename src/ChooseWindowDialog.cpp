@@ -454,6 +454,18 @@ ChooseWindowModel::Action ChooseWindowDialog::Run()
     XChangeProperty(m_display, m_window, type, XA_ATOM, 32, PropModeReplace,
                     reinterpret_cast<unsigned char*>(&dialog), 1);
 
+    // An editor opened by the window manager belongs to the client it
+    // edits. Inherit its workspace and stack, and accept keyboard focus
+    // even when the pointer is outside the dialog.
+    if (m_identity.parent)
+    {
+        XSetTransientForHint(m_display, m_window, m_identity.parent);
+        Atom state = XInternAtom(m_display, "_NET_WM_STATE", False);
+        Atom modal = XInternAtom(m_display, "_NET_WM_STATE_MODAL", False);
+        XChangeProperty(m_display, m_window, state, XA_ATOM, 32, PropModeReplace,
+                        reinterpret_cast<unsigned char*>(&modal), 1);
+    }
+
     // Fixed size - the content is laid out for exactly this.
     XSizeHints hints{};
     hints.flags = PMinSize | PMaxSize | PSize;

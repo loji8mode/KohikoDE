@@ -126,7 +126,9 @@ start_session()
 start_kohiko()
 {
     # Test migration from the legacy adaptive switch in every scenario.
-    printf '\ngeneral.adaptive_placement=true\nworkspace.count=10\n' >> "$CONFIG"
+    # This suite measures placement evidence using the focused client.
+    # Keep its newest-window focus policy independent of pointer position.
+    printf '\ngeneral.adaptive_placement=true\ngeneral.focus_follows_mouse=false\nworkspace.count=10\n' >> "$CONFIG"
     grep -q '^auto_start_programs=' "$CONFIG" || echo 'auto_start_programs=' >> "$CONFIG"
     export XDG_CONFIG_DIRS="$SESSION_DIR/empty"
     "$KOHIKO_BIN" "$CONFIG" >"$SESSION_DIR/kohiko.log" 2>&1 &
