@@ -71,4 +71,12 @@ The [Stage 8 report](docs/STAGE-8.md) records pointer-based focus on new windows
 
 ### Stage 8.3 · Unified focus policy and regression prevention
 
-0.23.8.3 unifies focus resolution across map, workspace switching, pointer crossings, drag/resize, presentation changes, output switching and unlock paths, fixing the workspace-switch regression where a pointer moved on another workspace was ignored upon return. See the [Stage 8.3 report](docs/STAGE-8.3.md). Stage 9 awaits physical acceptance.
+0.23.8.3 unifies focus resolution across map, workspace switching, pointer crossings, drag/resize, presentation changes, output switching and unlock paths, fixing the workspace-switch regression where a pointer moved on another workspace was ignored upon return. See the [Stage 8.3 report](docs/STAGE-8.3.md). The user physically verified and accepted Stage 8.3.
+
+## Stage 9 · KohikoDE 1.0.0 stable release and distribution
+
+Promotes the accepted 0.23.8.3 desktop to stable **1.0.0** with packaging-safe `PREFIX`/`LIBEXECDIR` install support, license installation, `/usr/local` → `/usr` wallpaper migration fallback, Arch Linux `PKGBUILD` and `.SRCINFO`, AUR and signed Pacman repository preparation, historical release preservation inventory, and manually gated GitHub Actions workflows. See the [Stage 9 report](docs/STAGE-9.md).
+
+## Stage 10 · Official website
+
+Standalone React + TypeScript + Vite static site (`kohikode-website`, separate from the desktop source tree) featuring real isolated 1.0.0 screenshots, an interactive browser-based KohikoDE simulation, verified benchmark charts, downloads, documentation, changelog, and light/dark themes prepared for GitHub Pages deployment pending approval.

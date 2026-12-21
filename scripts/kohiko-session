@@ -55,7 +55,11 @@ for data in "${XDG_DATA_HOME:-$HOME/.local/share}/flatpak/exports/share" /var/li
     esac
 done
 session_dir=$(CDPATH='' cd -P -- "$(dirname -- "$0")" && pwd)
-bridge="$session_dir/../libexec/kohiko"
+if [ -x "$session_dir/../lib/kohiko/xdg-open" ]; then
+    bridge="$session_dir/../lib/kohiko"
+else
+    bridge="$session_dir/../libexec/kohiko"
+fi
 case "$(command -v xdg-open || :)" in
     /usr/bin/xdg-open|/bin/xdg-open|'')
         if [ -x "$bridge/xdg-open" ] && [ -x "$session_dir/kohiko-open" ]; then

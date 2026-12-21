@@ -1,0 +1,39 @@
+name: Prepare Draft Release (Manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing version tag to bundle as a DRAFT release (never auto-published)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  prepare-draft:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: Generate source archives and checksums
+        run: |
+          ver=$(sed -n 's/.*VERSION = "\([^"]*\)".*/\1/p' include/Version.h)
+          mkdir -p release-assets
+          git archive --format=zip --prefix="KohikoDE-Unified-${ver}/" \
+            -o "release-assets/KohikoDE-Unified-${ver}.zip" HEAD
+          git archive --format=tar.gz --prefix="KohikoDE-Unified-${ver}/" \
+            -o "release-assets/KohikoDE-Unified-${ver}.tar.gz" HEAD
+          (cd release-assets && sha256sum * > SHA256SUMS)
+
+      - name: Create DRAFT GitHub release (requires manual human publish)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ inputs.tag }}" release-assets/* \
+            --draft \
+            --title "KohikoDE Unified ${{ inputs.tag }}" \
+            --generate-notes

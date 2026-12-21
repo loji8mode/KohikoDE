@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(kohiko CXX)
+project(kohiko VERSION 1.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -968,11 +968,25 @@ add_test(
 
 # --- install ------------------------------------------------------------------------
 
-install(PROGRAMS scripts/xdg-open DESTINATION libexec/kohiko)
+set(KOHIKO_LIBEXECDIR "libexec/kohiko" CACHE STRING "Directory under CMAKE_INSTALL_PREFIX for private helper executables")
+
+file(READ "${CMAKE_SOURCE_DIR}/config/default.conf" KOHIKO_DEFAULT_CONF_CONTENT)
+string(REPLACE "/usr/local/share/kohiko/" "${CMAKE_INSTALL_PREFIX}/share/kohiko/"
+    KOHIKO_DEFAULT_CONF_CONTENT "${KOHIKO_DEFAULT_CONF_CONTENT}")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/default.conf" "${KOHIKO_DEFAULT_CONF_CONTENT}")
+
+file(READ "${CMAKE_SOURCE_DIR}/desktop/kohiko.desktop" KOHIKO_DESKTOP_CONTENT)
+string(REPLACE "/usr/local/bin/kohiko-session" "${CMAKE_INSTALL_PREFIX}/bin/kohiko-session"
+    KOHIKO_DESKTOP_CONTENT "${KOHIKO_DESKTOP_CONTENT}")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/kohiko.desktop" "${KOHIKO_DESKTOP_CONTENT}")
+
+install(PROGRAMS scripts/xdg-open DESTINATION "${KOHIKO_LIBEXECDIR}")
 install(FILES desktop/kohiko-portals.conf DESTINATION share/xdg-desktop-portal)
 install(TARGETS kohiko kohiko-open kohikoctl kohiko-settings kohiko-choose-window kohiko-clipboard RUNTIME DESTINATION bin)
 install(FILES desktop/kohiko-clipboard.desktop DESTINATION /etc/xdg/autostart)
-install(FILES config/default.conf DESTINATION share/kohiko)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/default.conf" DESTINATION share/kohiko)
+install(FILES LICENSE DESTINATION share/licenses/kohikode)
+install(FILES third_party/lucide/LICENSE DESTINATION share/licenses/kohikode RENAME LICENSE-Lucide)
 install(FILES third_party/lucide/LICENSE DESTINATION share/kohiko RENAME LICENSE-Lucide)
 file(GLOB WALLPAPER_ASSETS ${CMAKE_SOURCE_DIR}/assets/wallpapers/*.png)
 install(FILES ${WALLPAPER_ASSETS} DESTINATION share/kohiko/wallpapers)
@@ -996,7 +1010,7 @@ install(PROGRAMS scripts/kohiko-session DESTINATION bin)
 # pixmaps install just above: display managers (LightDM/SDDM/GDM) scan
 # the fixed, well-known /usr/share/xsessions regardless of where
 # Kohiko itself is installed.
-install(FILES desktop/kohiko.desktop DESTINATION /usr/share/xsessions)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/kohiko.desktop" DESTINATION /usr/share/xsessions)
 
 if(KOHIKO_DESKTOP_APPS_AVAILABLE)
     install(TARGETS

@@ -1,4 +1,4 @@
-# Validation record · 0.23.8.2 · 2026-12-21
+# Validation record · 1.0.0 · 2026-12-21
 
 ## Reproduce
 
@@ -26,6 +26,10 @@ cmake --build build-cmake -j3
 ```
 
 The Make recipe starts individual Xvfb instances for live tests. CTest also uses an outer Xvfb for standalone X clients. For a focused run after Make has built the helpers, use `sh tests/test_mode_switch_live.sh`, `sh tests/test_adaptive_live.sh`, `sh tests/test_window_rules_live.sh`, `sh tests/test_native_startup_live.sh` or `make clipboard-test` in the same isolated environment. Inspect logs for skips even on success. Never point a live test at an existing graphical login.
+
+## Stage 9 · 1.0.0
+
+Version 1.0.0 runs the complete Stage 8.3 Make, CTest, Clang ASan/UBSan, version-consistency, mocked Arch installer, and paired benchmark suites, plus staged Make/CMake parity checks under both `PREFIX=/usr/local` and `PREFIX=/usr LIBEXECDIR=/usr/lib/kohiko`, `/usr/local` → `/usr` wallpaper migration verification, `makepkg` build verification, and disposable-root `fakeroot pacman` install, integrity (`-Qk`), upgrade, and removal checks. See the [Stage 9 report](docs/STAGE-9.md).
 
 ## Stage 8.3 · 0.23.8.3
 

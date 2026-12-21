@@ -1,0 +1,56 @@
+name: Prepare Arch Package (Manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Git tag or commit ref to package'
+        required: true
+        default: 'main'
+
+permissions:
+  contents: read
+
+jobs:
+  build-pkg:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+    steps:
+      - name: Install Arch packaging dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            git make pkgconf gcc sudo \
+            libx11 libxext libxft fontconfig imlib2 pam libxrandr libxss \
+            dbus glib2 gdk-pixbuf2 sqlite shared-mime-info xdg-utils \
+            libpipewire pipewire librsvg cairo ttf-dejavu
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Build source tarball and Arch package
+        run: |
+          ver=$(sed -n 's/.*VERSION = "\([^"]*\)".*/\1/p' include/Version.h)
+          useradd -m builder
+          work=$(mktemp -d)
+          chown builder:builder "$work"
+          git archive --format=tar.gz --prefix="KohikoDE-Unified-${ver}/" \
+            -o "$work/KohikoDE-Unified-${ver}.tar.gz" HEAD
+          sha=$(sha256sum "$work/KohikoDE-Unified-${ver}.tar.gz" | awk '{print $1}')
+          cp packaging/arch/PKGBUILD packaging/arch/kohikode.install "$work/"
+          sed -i "s|^pkgver=.*|pkgver=${ver}|" "$work/PKGBUILD"
+          sed -i "s|^source=.*|source=(\"KohikoDE-Unified-${ver}.tar.gz\")|" "$work/PKGBUILD"
+          sed -i "s|^sha256sums=.*|sha256sums=('${sha}')|" "$work/PKGBUILD"
+          chown -R builder:builder "$work"
+          su - builder -c "cd '$work' && makepkg --noconfirm"
+          mkdir -p dist-pkg
+          cp "$work"/kohikode-*.pkg.tar.zst "$work/KohikoDE-Unified-${ver}.tar.gz" dist-pkg/
+          (cd dist-pkg && sha256sum * > SHA256SUMS)
+          ls -la dist-pkg
+
+      - name: Upload package artifacts (does not publish)
+        uses: actions/upload-artifact@v4
+        with:
+          name: kohikode-arch-package
+          path: dist-pkg/

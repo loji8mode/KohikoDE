@@ -1,0 +1,3 @@
+# Exclude repository-maintenance and agent instructions from release source archives.
+AGENTS.md export-ignore
+.gitattributes export-ignore

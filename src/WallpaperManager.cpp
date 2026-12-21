@@ -23,6 +23,37 @@
 namespace Kohiko
 {
 
+namespace
+{
+std::string ResolveInstalledWallpaperPath(const std::string& path)
+{
+    if (path.empty())
+        return path;
+
+    std::error_code error;
+    if (std::filesystem::exists(path, error) && !error)
+        return path;
+
+    static constexpr const char* kLocalPrefix = "/usr/local/share/kohiko/wallpapers/";
+    static constexpr const char* kSystemPrefix = "/usr/share/kohiko/wallpapers/";
+    if (path.rfind(kLocalPrefix, 0) == 0)
+    {
+        const std::string fallback = std::string(kSystemPrefix) + path.substr(std::char_traits<char>::length(kLocalPrefix));
+        error.clear();
+        if (std::filesystem::exists(fallback, error) && !error)
+            return fallback;
+    }
+    else if (path.rfind(kSystemPrefix, 0) == 0)
+    {
+        const std::string fallback = std::string(kLocalPrefix) + path.substr(std::char_traits<char>::length(kSystemPrefix));
+        error.clear();
+        if (std::filesystem::exists(fallback, error) && !error)
+            return fallback;
+    }
+    return path;
+}
+} // namespace
+
 WallpaperManager::WallpaperManager() = default;
 
 WallpaperManager::~WallpaperManager()
@@ -91,15 +122,15 @@ WallpaperManager::Resolved WallpaperManager::ResolveFor(
         auto it = m_workspaceRules.find(workspace->Id());
 
         if (it != m_workspaceRules.end())
-            return { it->second.path, it->second.mode };
+            return { ResolveInstalledWallpaperPath(it->second.path), it->second.mode };
     }
 
     auto it = m_monitorRules.find(monitor.Name());
 
     if (it != m_monitorRules.end())
-        return { it->second.path, it->second.mode };
+        return { ResolveInstalledWallpaperPath(it->second.path), it->second.mode };
 
-    return { m_defaultPath, m_defaultMode };
+    return { ResolveInstalledWallpaperPath(m_defaultPath), m_defaultMode };
 }
 
 unsigned long WallpaperManager::BackgroundColor() const

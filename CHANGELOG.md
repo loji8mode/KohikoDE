@@ -1,5 +1,20 @@
 # KohikoDE Unified changelog
 
+## Version 1.0.0
+
+Release date: 2026-12-21
+
+KohikoDE Unified 1.0.0 promotes the physically accepted 0.23.8.3 desktop to the first stable release without changing core window-management behavior, visual design, or configuration compatibility.
+
+- Promote accepted 0.23.8.3 (unified focus policy, Rules & Adaptive modes, smart-border preservation, lock-screen privacy, compact notifications, grouped panel & tray recovery, non-blocking IPC, and Telegram X11 enumeration compatibility) to stable 1.0.0.
+- Parameterize `Makefile` and `CMakeLists.txt` with `PREFIX` (default `/usr/local`) and `LIBEXECDIR` / `KOHIKO_LIBEXECDIR` to support native Arch Linux `/usr` packaging while keeping `/usr/local` installs byte-identical.
+- Install KohikoDE's MIT license and bundled Lucide/Feather notices to `<prefix>/share/licenses/kohikode/` in both Make and CMake builds.
+- Update `scripts/kohiko-session` to locate the private `xdg-open` bridge under either `../lib/kohiko` (Arch package) or `../libexec/kohiko` (`/usr/local` install).
+- Add a seamless wallpaper path fallback in `WallpaperManager::ResolveFor()` between `/usr/local/share/kohiko/wallpapers/` and `/usr/share/kohiko/wallpapers/` so existing user configs keep working across manual-to-package migration.
+- Exclude repository-maintenance files (`AGENTS.md`, `.gitattributes`) from release source archives via `.gitattributes`.
+- Add native Arch Linux packaging definitions (`packaging/arch/`), manual-to-package migration documentation, third-party license notices (`THIRD_PARTY_NOTICES.md`), and GitHub Actions workflows (`.github/workflows/`, with package and release workflows strictly manual).
+- Verify against the full Make, CTest, Clang ASan/UBSan, version-consistency, mocked Arch installer, paired benchmark, and isolated disposable-root Pacman installation/upgrade/removal suites.
+
 ## Version 0.23.8.3
 
 Release date: 2026-12-21

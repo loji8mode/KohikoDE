@@ -5,6 +5,8 @@
 
 CXX      ?= g++
 CXXFLAGS ?= -std=c++20 -O2 -Wall -Wextra
+PREFIX   ?= /usr/local
+LIBEXECDIR ?= $(PREFIX)/libexec/kohiko
 
 # Per-.o header dependency files (build/*.d, pulled in via -include at
 # the bottom of this file) - without these, `make` only knows a .o
@@ -712,22 +714,25 @@ build/test_notificationcenter: tests/test_notificationcenter.cpp $(DESKTOP_COMMO
 # indexing - nothing is hardcoded into Launcher.cpp/AppIndex.cpp
 # to make that happen.
 install: kohiko kohiko-open kohikoctl kohiko-settings kohiko-choose-window kohiko-clipboard
-	install -Dm755 kohiko $(DESTDIR)/usr/local/bin/kohiko
-	install -Dm755 kohiko-open $(DESTDIR)/usr/local/bin/kohiko-open
-	install -Dm755 scripts/xdg-open $(DESTDIR)/usr/local/libexec/kohiko/xdg-open
-	install -Dm644 desktop/kohiko-portals.conf $(DESTDIR)/usr/local/share/xdg-desktop-portal/kohiko-portals.conf
-	install -Dm755 kohikoctl $(DESTDIR)/usr/local/bin/kohikoctl
-	install -Dm755 kohiko-clipboard $(DESTDIR)/usr/local/bin/kohiko-clipboard
+	install -Dm755 kohiko $(DESTDIR)$(PREFIX)/bin/kohiko
+	install -Dm755 kohiko-open $(DESTDIR)$(PREFIX)/bin/kohiko-open
+	install -Dm755 scripts/xdg-open $(DESTDIR)$(LIBEXECDIR)/xdg-open
+	install -Dm644 desktop/kohiko-portals.conf $(DESTDIR)$(PREFIX)/share/xdg-desktop-portal/kohiko-portals.conf
+	install -Dm755 kohikoctl $(DESTDIR)$(PREFIX)/bin/kohikoctl
+	install -Dm755 kohiko-clipboard $(DESTDIR)$(PREFIX)/bin/kohiko-clipboard
 	install -Dm644 desktop/kohiko-clipboard.desktop $(DESTDIR)/etc/xdg/autostart/kohiko-clipboard.desktop
-	install -Dm755 kohiko-settings $(DESTDIR)/usr/local/bin/kohiko-settings
-	install -Dm755 kohiko-choose-window $(DESTDIR)/usr/local/bin/kohiko-choose-window
-	install -Dm644 config/default.conf $(DESTDIR)/usr/local/share/kohiko/default.conf
-	install -Dm644 third_party/lucide/LICENSE $(DESTDIR)/usr/local/share/kohiko/LICENSE-Lucide
+	install -Dm755 kohiko-settings $(DESTDIR)$(PREFIX)/bin/kohiko-settings
+	install -Dm755 kohiko-choose-window $(DESTDIR)$(PREFIX)/bin/kohiko-choose-window
+	install -Dm644 config/default.conf $(DESTDIR)$(PREFIX)/share/kohiko/default.conf
+	sed -i 's|/usr/local/share/kohiko/|$(PREFIX)/share/kohiko/|g' $(DESTDIR)$(PREFIX)/share/kohiko/default.conf
+	install -Dm644 LICENSE $(DESTDIR)$(PREFIX)/share/licenses/kohikode/LICENSE
+	install -Dm644 third_party/lucide/LICENSE $(DESTDIR)$(PREFIX)/share/licenses/kohikode/LICENSE-Lucide
+	install -Dm644 third_party/lucide/LICENSE $(DESTDIR)$(PREFIX)/share/kohiko/LICENSE-Lucide
 	for wallpaper in assets/wallpapers/*.png; do \
-		install -Dm644 "$$wallpaper" "$(DESTDIR)/usr/local/share/kohiko/wallpapers/$$(basename $$wallpaper)"; \
+		install -Dm644 "$$wallpaper" "$(DESTDIR)$(PREFIX)/share/kohiko/wallpapers/$$(basename $$wallpaper)"; \
 	done
-	install -Dm644 desktop/kohiko-settings.desktop $(DESTDIR)/usr/local/share/applications/kohiko-settings.desktop
-	install -Dm644 assets/icons/kohiko-settings.svg $(DESTDIR)/usr/local/share/icons/hicolor/scalable/apps/kohiko-settings.svg
+	install -Dm644 desktop/kohiko-settings.desktop $(DESTDIR)$(PREFIX)/share/applications/kohiko-settings.desktop
+	install -Dm644 assets/icons/kohiko-settings.svg $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/kohiko-settings.svg
 	# Belt-and-suspenders alongside the properly-themed hicolor install
 	# above: IconResolver's theme search (see include/IconResolver.h)
 	# only reads one base directory per theme - whichever it finds an
@@ -744,7 +749,7 @@ install: kohiko kohiko-open kohikoctl kohiko-settings kohiko-choose-window kohik
 	# `kohiko` directly. Installed alongside the other binaries even
 	# though it's a shell script, not a compiled one - same -Dm755
 	# either way.
-	install -Dm755 scripts/kohiko-session $(DESTDIR)/usr/local/bin/kohiko-session
+	install -Dm755 scripts/kohiko-session $(DESTDIR)$(PREFIX)/bin/kohiko-session
 	# Deliberately *not* under /usr/local like everything else above -
 	# display managers (LightDM/SDDM/GDM) scan the fixed, well-known
 	# /usr/share/xsessions regardless of where Kohiko itself is
@@ -752,24 +757,25 @@ install: kohiko kohiko-open kohikoctl kohiko-settings kohiko-choose-window kohik
 	# entirely unfound by most of them. Same reasoning, and the same
 	# kind of deliberate exception, as the pixmaps fallback just above.
 	install -Dm644 desktop/kohiko.desktop $(DESTDIR)/usr/share/xsessions/kohiko.desktop
-	sh scripts/retire-legacy-share.sh "$(DESTDIR)" /usr/local
+	sed -i 's|/usr/local/bin/kohiko-session|$(PREFIX)/bin/kohiko-session|g' $(DESTDIR)/usr/share/xsessions/kohiko.desktop
+	sh scripts/retire-legacy-share.sh "$(DESTDIR)" "$(PREFIX)"
 
 .PHONY: install-desktop-apps
 ifeq ($(KOHIKO_HAVE_PIPEWIRE)-$(KOHIKO_HAVE_DBUS_PKG)-$(KOHIKO_HAVE_LIBRSVG),yes-yes-yes)
 install: install-desktop-apps
 install-desktop-apps: kohiko-audio kohiko-network kohiko-bluetooth kohiko-audio-tray kohiko-network-tray kohiko-bluetooth-tray
-	install -Dm755 kohiko-audio $(DESTDIR)/usr/local/bin/kohiko-audio
-	install -Dm755 kohiko-network $(DESTDIR)/usr/local/bin/kohiko-network
-	install -Dm755 kohiko-bluetooth $(DESTDIR)/usr/local/bin/kohiko-bluetooth
-	install -Dm755 kohiko-audio-tray $(DESTDIR)/usr/local/bin/kohiko-audio-tray
-	install -Dm755 kohiko-network-tray $(DESTDIR)/usr/local/bin/kohiko-network-tray
-	install -Dm755 kohiko-bluetooth-tray $(DESTDIR)/usr/local/bin/kohiko-bluetooth-tray
-	install -Dm644 desktop/kohiko-audio.desktop $(DESTDIR)/usr/local/share/applications/kohiko-audio.desktop
-	install -Dm644 desktop/kohiko-network.desktop $(DESTDIR)/usr/local/share/applications/kohiko-network.desktop
-	install -Dm644 desktop/kohiko-bluetooth.desktop $(DESTDIR)/usr/local/share/applications/kohiko-bluetooth.desktop
-	install -Dm644 assets/icons/kohiko-audio.svg $(DESTDIR)/usr/local/share/icons/hicolor/scalable/apps/kohiko-audio.svg
-	install -Dm644 assets/icons/kohiko-network.svg $(DESTDIR)/usr/local/share/icons/hicolor/scalable/apps/kohiko-network.svg
-	install -Dm644 assets/icons/kohiko-bluetooth.svg $(DESTDIR)/usr/local/share/icons/hicolor/scalable/apps/kohiko-bluetooth.svg
+	install -Dm755 kohiko-audio $(DESTDIR)$(PREFIX)/bin/kohiko-audio
+	install -Dm755 kohiko-network $(DESTDIR)$(PREFIX)/bin/kohiko-network
+	install -Dm755 kohiko-bluetooth $(DESTDIR)$(PREFIX)/bin/kohiko-bluetooth
+	install -Dm755 kohiko-audio-tray $(DESTDIR)$(PREFIX)/bin/kohiko-audio-tray
+	install -Dm755 kohiko-network-tray $(DESTDIR)$(PREFIX)/bin/kohiko-network-tray
+	install -Dm755 kohiko-bluetooth-tray $(DESTDIR)$(PREFIX)/bin/kohiko-bluetooth-tray
+	install -Dm644 desktop/kohiko-audio.desktop $(DESTDIR)$(PREFIX)/share/applications/kohiko-audio.desktop
+	install -Dm644 desktop/kohiko-network.desktop $(DESTDIR)$(PREFIX)/share/applications/kohiko-network.desktop
+	install -Dm644 desktop/kohiko-bluetooth.desktop $(DESTDIR)$(PREFIX)/share/applications/kohiko-bluetooth.desktop
+	install -Dm644 assets/icons/kohiko-audio.svg $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/kohiko-audio.svg
+	install -Dm644 assets/icons/kohiko-network.svg $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/kohiko-network.svg
+	install -Dm644 assets/icons/kohiko-bluetooth.svg $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/kohiko-bluetooth.svg
 	install -Dm644 assets/icons/kohiko-audio.svg $(DESTDIR)/usr/share/pixmaps/kohiko-audio.svg
 	install -Dm644 assets/icons/kohiko-network.svg $(DESTDIR)/usr/share/pixmaps/kohiko-network.svg
 	install -Dm644 assets/icons/kohiko-bluetooth.svg $(DESTDIR)/usr/share/pixmaps/kohiko-bluetooth.svg
@@ -801,41 +807,44 @@ endif
 # on purpose - a new install -D line without a matching rm -f here is
 # a bug, and the symmetry makes that easy to spot on review.
 uninstall: uninstall-desktop-apps
-	rm -f $(DESTDIR)/usr/local/bin/kohiko
-	rm -f $(DESTDIR)/usr/local/bin/kohiko-open
-	rm -f $(DESTDIR)/usr/local/libexec/kohiko/xdg-open
-	rm -f $(DESTDIR)/usr/local/share/xdg-desktop-portal/kohiko-portals.conf
-	rm -f $(DESTDIR)/usr/local/bin/kohikoctl
-	rm -f $(DESTDIR)/usr/local/bin/kohiko-clipboard
+	rm -f $(DESTDIR)$(PREFIX)/bin/kohiko
+	rm -f $(DESTDIR)$(PREFIX)/bin/kohiko-open
+	rm -f $(DESTDIR)$(LIBEXECDIR)/xdg-open
+	rm -f $(DESTDIR)$(PREFIX)/share/xdg-desktop-portal/kohiko-portals.conf
+	rm -f $(DESTDIR)$(PREFIX)/bin/kohikoctl
+	rm -f $(DESTDIR)$(PREFIX)/bin/kohiko-clipboard
 	rm -f $(DESTDIR)/etc/xdg/autostart/kohiko-clipboard.desktop
-	rm -f $(DESTDIR)/usr/local/bin/kohiko-settings
-	sh scripts/retire-legacy-share.sh "$(DESTDIR)" /usr/local
-	rm -f $(DESTDIR)/usr/local/bin/kohiko-choose-window
-	rm -f $(DESTDIR)/usr/local/share/kohiko/default.conf
-	rm -f $(DESTDIR)/usr/local/share/kohiko/LICENSE-Lucide
-	rm -f $(DESTDIR)/usr/local/share/kohiko/wallpapers/*.png
-	-rmdir $(DESTDIR)/usr/local/share/kohiko/wallpapers $(DESTDIR)/usr/local/share/kohiko 2>/dev/null
-	rm -f $(DESTDIR)/usr/local/share/applications/kohiko-settings.desktop
-	rm -f $(DESTDIR)/usr/local/share/icons/hicolor/scalable/apps/kohiko-settings.svg
+	rm -f $(DESTDIR)$(PREFIX)/bin/kohiko-settings
+	sh scripts/retire-legacy-share.sh "$(DESTDIR)" "$(PREFIX)"
+	rm -f $(DESTDIR)$(PREFIX)/bin/kohiko-choose-window
+	rm -f $(DESTDIR)$(PREFIX)/share/kohiko/default.conf
+	rm -f $(DESTDIR)$(PREFIX)/share/licenses/kohikode/LICENSE
+	rm -f $(DESTDIR)$(PREFIX)/share/licenses/kohikode/LICENSE-Lucide
+	-rmdir $(DESTDIR)$(PREFIX)/share/licenses/kohikode 2>/dev/null
+	rm -f $(DESTDIR)$(PREFIX)/share/kohiko/LICENSE-Lucide
+	rm -f $(DESTDIR)$(PREFIX)/share/kohiko/wallpapers/*.png
+	-rmdir $(DESTDIR)$(PREFIX)/share/kohiko/wallpapers $(DESTDIR)$(PREFIX)/share/kohiko 2>/dev/null
+	rm -f $(DESTDIR)$(PREFIX)/share/applications/kohiko-settings.desktop
+	rm -f $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/kohiko-settings.svg
 	rm -f $(DESTDIR)/usr/share/pixmaps/kohiko-settings.svg
-	rm -f $(DESTDIR)/usr/local/bin/kohiko-session
+	rm -f $(DESTDIR)$(PREFIX)/bin/kohiko-session
 	rm -f $(DESTDIR)/usr/share/xsessions/kohiko.desktop
 
 .PHONY: uninstall-desktop-apps
 ifeq ($(KOHIKO_HAVE_PIPEWIRE)-$(KOHIKO_HAVE_DBUS_PKG)-$(KOHIKO_HAVE_LIBRSVG),yes-yes-yes)
 uninstall-desktop-apps:
-	rm -f $(DESTDIR)/usr/local/bin/kohiko-audio
-	rm -f $(DESTDIR)/usr/local/bin/kohiko-network
-	rm -f $(DESTDIR)/usr/local/bin/kohiko-bluetooth
-	rm -f $(DESTDIR)/usr/local/bin/kohiko-audio-tray
-	rm -f $(DESTDIR)/usr/local/bin/kohiko-network-tray
-	rm -f $(DESTDIR)/usr/local/bin/kohiko-bluetooth-tray
-	rm -f $(DESTDIR)/usr/local/share/applications/kohiko-audio.desktop
-	rm -f $(DESTDIR)/usr/local/share/applications/kohiko-network.desktop
-	rm -f $(DESTDIR)/usr/local/share/applications/kohiko-bluetooth.desktop
-	rm -f $(DESTDIR)/usr/local/share/icons/hicolor/scalable/apps/kohiko-audio.svg
-	rm -f $(DESTDIR)/usr/local/share/icons/hicolor/scalable/apps/kohiko-network.svg
-	rm -f $(DESTDIR)/usr/local/share/icons/hicolor/scalable/apps/kohiko-bluetooth.svg
+	rm -f $(DESTDIR)$(PREFIX)/bin/kohiko-audio
+	rm -f $(DESTDIR)$(PREFIX)/bin/kohiko-network
+	rm -f $(DESTDIR)$(PREFIX)/bin/kohiko-bluetooth
+	rm -f $(DESTDIR)$(PREFIX)/bin/kohiko-audio-tray
+	rm -f $(DESTDIR)$(PREFIX)/bin/kohiko-network-tray
+	rm -f $(DESTDIR)$(PREFIX)/bin/kohiko-bluetooth-tray
+	rm -f $(DESTDIR)$(PREFIX)/share/applications/kohiko-audio.desktop
+	rm -f $(DESTDIR)$(PREFIX)/share/applications/kohiko-network.desktop
+	rm -f $(DESTDIR)$(PREFIX)/share/applications/kohiko-bluetooth.desktop
+	rm -f $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/kohiko-audio.svg
+	rm -f $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/kohiko-network.svg
+	rm -f $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/kohiko-bluetooth.svg
 	rm -f $(DESTDIR)/usr/share/pixmaps/kohiko-audio.svg
 	rm -f $(DESTDIR)/usr/share/pixmaps/kohiko-network.svg
 	rm -f $(DESTDIR)/usr/share/pixmaps/kohiko-bluetooth.svg

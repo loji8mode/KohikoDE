@@ -1,8 +1,8 @@
 # KohikoDE Unified
 
-**Current version: 0.23.8.3**
+**Current version: 1.0.0**
 
-KohikoDE is an X11 desktop for Arch Linux with a single BSP window manager and two placement modes. It includes a panel, XEmbed tray, launcher, notepad, lock screen, clipboard keeper and native Settings, Audio, Network and Bluetooth apps.
+KohikoDE is a lightweight X11 desktop environment for Arch Linux built around a single C++20 BSP window manager with two placement modes (**Rules** and **Adaptive**). It includes a panel, XEmbed system tray, application launcher, file search, notepad, lock screen, clipboard keeper, compact desktop notifications, and native Settings, Audio, Network and Bluetooth applications.
 
 ## Choose a mode
 
@@ -132,9 +132,19 @@ Kohiko provides the standard notification service when the session bus name is a
 
 Desktop cards size to the content and use compact optional icons and avatars. See the [Stage 5.2 report](docs/STAGE-5.2.md) for provider setup and the [Stage 7 report](docs/STAGE-7.md) for layout and focus verification.
 
+## Supported platform, requirements and limitations
+
+- **Platform:** Arch Linux (`x86_64`) with X11 (`xorg-server` and `xf86-input-libinput` / `libinput`). Wayland is not supported.
+- **Hardware target:** Tested on AMD Ryzen 3 3200G / Radeon Vega 8 / 16 GB RAM; runs comfortably on modest x86_64 systems with standard X11 TrueColor/DirectColor visuals.
+- **Known limitations:**
+  - Inactive workspaces unmap their windows, so live capture of unmapped windows and per-workspace screen-sharing sources are unavailable in the current X11 architecture (see [Stage 7.2 report](docs/STAGE-7.2.md)).
+  - Native capture of Telegram in Discord's picker uses X11 window-type ordering verified against Electron 44.13.2; physical receiver output and hardware-accelerated video behavior depend on the conferencing client.
+  - Direct X11 root/monitor capture can include the lock screen.
+  - Hardware PAM authentication, suspend/resume, display hotplug, and specific Bluetooth/Wi-Fi chipsets require physical verification on the target machine.
+
 ## Build and stage on Arch
 
-Use a C++20 compiler, Make and pkgconf. The core needs libx11, libxft, fontconfig, imlib2, PAM, SQLite with FTS5 trigrams, GLib with gio-unix-2.0, librsvg with GdkPixbuf and Cairo with cairo-xlib. Use shared-mime-info and xdg-utils for desktop integration. Install libxrandr and libxss for output management and idle detection. D-Bus and libpipewire also enable all six device app and tray targets. The clipboard keeper uses libXfixes when available. Use a working X11 installation, fonts, NetworkManager, BlueZ and PipeWire with a session manager for hardware integration.
+Use a C++20 compiler, Make and pkgconf. The core needs libx11, libxext, libxft, fontconfig, imlib2, PAM, SQLite with FTS5 trigrams, GLib with gio-unix-2.0, librsvg with GdkPixbuf and Cairo with cairo-xlib. Use shared-mime-info and xdg-utils for desktop integration. Install libxrandr and libxss for output management and idle detection. D-Bus and libpipewire also enable all six device app and tray targets. Use a working X11 installation, fonts, NetworkManager, BlueZ and PipeWire with a session manager for hardware integration.
 
 ```sh
 make -j3 all
@@ -144,11 +154,21 @@ make DESTDIR="$stage" install
 find "$stage" -type f | sort
 ```
 
-A complete build includes 12 binaries plus the session script and private opener bridge. Check the staged bin directory because missing optional packages can omit native apps. CMake is also supported with `cmake -S . -B build-cmake -G Ninja` and `cmake --build build-cmake -j3`. Use separate Make and CMake build directories. See [testing](TESTING.md) before trying a session.
+To stage under `/usr` (as used by Arch Linux packaging), pass `PREFIX=/usr LIBEXECDIR=/usr/lib/kohiko`:
+
+```sh
+make DESTDIR="$stage" PREFIX=/usr LIBEXECDIR=/usr/lib/kohiko install
+```
+
+A complete build includes 12 binaries plus the session script and private opener bridge. Check the staged bin directory because missing optional packages can omit native apps. CMake is also supported with `cmake -S . -B build-cmake -G Ninja` and `cmake --build build-cmake -j3` (with `-DKOHIKO_LIBEXECDIR=lib/kohiko` for `/usr` package layouts). Use separate Make and CMake build directories. See [testing](TESTING.md) before trying a session.
 
 ## Install and start
 
 **Do not run the 0.23.0 Arch installer.** It could upgrade Xorg in isolation. See the [input failure investigation](docs/INSTALLATION-INCIDENT.md). A working desktop needs no reinstall for this correction.
+
+### Native Arch package & migration
+
+Packaging files for `kohikode-1.0.0-1-x86_64.pkg.tar.zst`, AUR (`kohikode` / `kohikode-bin`), and a signed Pacman repository are prepared under [`packaging/arch/`](packaging/arch/). If migrating from a manual `/usr/local` installation, read [packaging/arch/MIGRATION.md](packaging/arch/MIGRATION.md) first so stale `/usr/local/bin/kohiko*` binaries do not shadow `/usr/bin/kohiko*`. Existing wallpaper paths under `/usr/local/share/kohiko/wallpapers/` automatically fall back to `/usr/share/kohiko/wallpapers/` when the manual directory is removed.
 
 ### Arch preflight
 
@@ -188,4 +208,4 @@ Review the sample workspace launches, terminal, browser, wallpaper and shortcuts
 - To undo a mode change, select the other mode and save. To undo a migration, exit the session first. Inspect the snapshots and restore the intended file. `kohikoctl restore-config` overwrites the current config with the latest .bak. A unified restart migrates missing settings again.
 - Record the original user mimeapps.list and any desktop-specific overrides before editing defaults. For a full rollback, include both `window_preferences` and `placement_habits` in the state backup. Log out, restore the previous installation from its package or recorded file backup, remove only newly introduced paths from the staging manifest and restore the matching config and state snapshots. **The original Rules release deletes Adaptive history on startup.** Preserve a separate copy before booting it. Do not rely on uninstall to recover overwritten files.
 
-See the [feature guide](docs/USER_GUIDE.md), [clipboard guide](docs/CLIPBOARD_KEEPER.md), [architecture](ARCHITECTURE.md), [roadmap](ROADMAP.md), [test record](TESTING.md) and [changelog](CHANGELOG.md). The original MIT license and attribution are in [LICENSE](LICENSE).
+See the [feature guide](docs/USER_GUIDE.md), [clipboard guide](docs/CLIPBOARD_KEEPER.md), [architecture](ARCHITECTURE.md), [roadmap](ROADMAP.md), [test record](TESTING.md), [changelog](CHANGELOG.md) and [third-party notices](THIRD_PARTY_NOTICES.md). The original MIT license and attribution are in [LICENSE](LICENSE).
