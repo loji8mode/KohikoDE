@@ -1,5 +1,13 @@
 # KohikoDE Unified changelog
 
+## Version 0.23.8.1
+
+Release date: 2026-12-21
+
+- Keep keyboard focus under the stationary pointer when a newly launched application sends an untimestamped startup activation request. Restore focus before dispatching launcher selections.
+- Stack managed windows below the lock cover before mapping or raising them, including when autostart runs while locked.
+- Pause visible notification timeouts, queue incoming notifications and native Audio toasts while the desktop is locked, and resume delivery after unlocking.
+
 ## Version 0.23.8
 
 Release date: 2026-12-21

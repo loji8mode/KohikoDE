@@ -40,7 +40,7 @@ Settings uses the same enum schema as migration. Save applies edited controls to
 
 `Restack` computes a bottom-to-top vector of visible XIDs. The ordinary layers are tiles, floats, expanded clients, explicit above and fullscreen. Transients inherit at least the owner's layer, with depth and modality deciding precedence. Temporary tile carry, visible scratchpad and WM-owned modal UI have special handling. Within a floating priority group each intersecting unequal pair creates a directed edge from larger to smaller footprint. Area strictly decreases along an edge, so cycles are impossible. The ready queue follows activation serial and XID. A pairwise overlap comparator would violate strict weak ordering. Work for a group of n floats is quadratic, only on relevant events. Unchanged orders issue no X restack request.
 
-`FocusTarget` handles modal ancestors and blocks covered clients below maximization or fullscreen. Focus updates repository, BSP focus, active-window property and X input focus. Real child IDs from root grabs select drag targets, with reverse stack hit testing as fallback. Automatic workspace focus recovery uses history without rewriting it. FocusIn reconciliation checks for stale notifications. Closing a client cancels animation, mouse and hover references before repository removal.
+`FocusTarget` handles modal ancestors and blocks covered clients below maximization or fullscreen. Focus updates repository, BSP focus, active-window property and X input focus. Real child IDs from root grabs select drag targets, with reverse stack hit testing as fallback. Automatic workspace focus recovery uses history without rewriting it. FocusIn reconciliation checks for stale notifications. When focus follows the mouse, a newly mapped ordinary client cannot use an untimestamped startup activation request to take focus from the client under the stationary pointer. Launcher submission restores focus before dispatch. Closing a client cancels animation, mouse and hover references before repository removal.
 
 ## Persistence and Adaptive choices
 
@@ -94,11 +94,13 @@ NotificationServer watches the standard session D-Bus name and claims it without
 
 NotificationServer bounds and validates UTF-8, action arrays and raw images. App identifiers prefer the reported desktop ID and fall back to a normalized app name. Settings writes preferences to the existing profile and requests live reconfiguration through IPC. The XDG state roster holds only identifiers and display names.
 
+NotificationCenter retains at most 32 records, including up to five visible cards. While locked, it unmaps visible cards and stores their remaining display time. New notifications stay as bounded payloads until they can be shown. The desktop routes native Audio device toasts through its WM socket so they share the same policy.
+
 ### Panel and system UI
 
 Each Bar keeps an X11 backing pixmap and uses the shared theme and Cairo renderers. The clock reservation is centered in local output coordinates. Workspace, clock, CPU, temperature and right status bands have independent invalidation. SystemTray reparents its existing XEmbed container when the primary bar changes.
 
-PanelMetrics samples Linux CPU counters and allow-listed CPU hwmon channels on a shared worker. The WM consumes the latest sample. The keyboard indicator responds to XKB events and cycles existing groups. The tray popups recompute rows from device snapshots and repaint damaged rows. Full Audio binds playback controls to PipeWire node IDs. The lock screen samples the composed wallpaper and caches contrast separately for the clock and date.
+PanelMetrics samples Linux CPU counters and allow-listed CPU hwmon channels on a shared worker. The WM consumes the latest sample. The keyboard indicator responds to XKB events and cycles existing groups. The tray popups recompute rows from device snapshots and repaint damaged rows. Full Audio binds playback controls to PipeWire node IDs. The lock screen samples the composed wallpaper and caches contrast separately for the clock and date. XConnection installs the full-root cover in its stack policy before mapping it. Subsequent WM-controlled maps and raises place root-level clients below the cover, and the raw configure path strips their stack changes while locked. RandR updates resize the cover before the WM arranges clients against the new geometry.
 
 ## Extension points and costs
 

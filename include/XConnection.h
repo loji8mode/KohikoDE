@@ -78,6 +78,7 @@ public:
     // --- window lifecycle ---------------------------------------------
 
     void MapWindow(::Window window);
+    void SetLockCover(::Window window);
 
     void UnmapWindow(::Window window);
 
@@ -324,6 +325,7 @@ private:
 
     bool m_wmExists = false;
 
+    ::Window m_lockCover = None;
     std::string m_lastError;
 
     unsigned int m_numLockMask = 0;

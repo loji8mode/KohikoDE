@@ -353,7 +353,9 @@ void NotificationServer::Notify(DBusMessage* message)
     }
     const int milliseconds = m_preferences.timeoutMs ? m_preferences.timeoutMs
         : timeout == 0 ? 0 : timeout < 0 ? 5000 : std::clamp(timeout, 1, 120000);
-    const bool shown = m_center->PostDesktop(id, std::move(content), m_monitor(),
+    const auto previousApplication = replacing ? existing->second.application : std::string{};
+    m_records[id] = {sender, idKey};
+    const bool accepted = m_center->PostDesktop(id, std::move(content), m_monitor(),
         std::chrono::milliseconds(milliseconds),
         [this, sender, id](unsigned reason) {
             m_records.erase(id);
@@ -361,8 +363,16 @@ void NotificationServer::Notify(DBusMessage* message)
         }, [this, sender, id](const std::string& key) {
             Signal("ActionInvoked", sender, id, 0, &key);
         });
-    if (shown) m_records[id] = {sender, idKey};
-    else if (!replacing) Signal("NotificationClosed", sender, id, 4);
+    if (!accepted)
+    {
+        if (replacing)
+            m_records[id].application = previousApplication;
+        else
+        {
+            m_records.erase(id);
+            Signal("NotificationClosed", sender, id, 4);
+        }
+    }
 }
 
 void NotificationServer::Signal(const char* method, const std::string& sender, std::uint32_t id,
@@ -434,14 +444,9 @@ void NotificationServer::Configure(NotificationPreferences preferences, const st
     for (auto it = m_records.begin(); it != m_records.end();)
     {
         auto item = it++;
-        if (!m_preferences.Allows(item->second.application)) m_center->Close(item->first, 4);
+        if (!m_preferences.Allows(item->second.application)) m_center->Close(item->first, 4, false);
     }
-}
-
-void NotificationServer::SetLocked(bool locked)
-{
-    m_locked = locked;
-    if (locked && m_center) m_center->ClearOrdinary();
+    m_center->Tick();
 }
 
 std::string NotificationServer::ProviderStatus() const

@@ -176,7 +176,16 @@ void XConnection::Sync()
 
 void XConnection::MapWindow(::Window window)
 {
+    if (m_lockCover && window != m_lockCover)
+        Raise(window);
     XMapWindow(m_display, window);
+}
+
+void XConnection::SetLockCover(::Window window)
+{
+    m_lockCover = window;
+    if (window)
+        Raise(window);
 }
 
 void XConnection::UnmapWindow(::Window window)
@@ -257,6 +266,15 @@ void XConnection::SetBorderColor(::Window window, unsigned long pixel)
 
 void XConnection::Raise(::Window window)
 {
+    if (m_lockCover && window != m_lockCover)
+    {
+        // Keep the window below the cover in the configure request itself.
+        XWindowChanges changes{};
+        changes.sibling = m_lockCover;
+        changes.stack_mode = Below;
+        XConfigureWindow(m_display, window, CWSibling | CWStackMode, &changes);
+        return;
+    }
     XRaiseWindow(m_display, window);
 }
 
@@ -270,7 +288,7 @@ void XConnection::Restack(const std::vector<::Window>& bottomToTop)
     if (bottomToTop.empty())
         return;
     std::vector<::Window> order(bottomToTop.rbegin(), bottomToTop.rend());
-    XRaiseWindow(m_display, order.front());
+    Raise(order.front());
     if (order.size() > 1)
         XRestackWindows(m_display, order.data(), static_cast<int>(order.size()));
 }
@@ -327,7 +345,10 @@ void XConnection::ClearArea(::Window window)
 
 void XConnection::ConfigureWindowRaw(::Window window, XWindowChanges changes, unsigned int valueMask)
 {
-    XConfigureWindow(m_display, window, valueMask, &changes);
+    if (m_lockCover && window != m_lockCover)
+        valueMask &= ~(CWSibling | CWStackMode);
+    if (valueMask)
+        XConfigureWindow(m_display, window, valueMask, &changes);
 }
 
 // --- EWMH --------------------------------------------------------------------

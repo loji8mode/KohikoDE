@@ -1,3 +1,4 @@
+#include "NotificationClient.h"
 #include "AppInstanceLock.h"
 #include "DeviceNotificationDiff.h"
 #include "NotificationCenter.h"
@@ -196,8 +197,12 @@ int main()
             {
                 const auto lifetime = preferences.timeoutMs ? std::chrono::milliseconds(preferences.timeoutMs)
                     : NotificationLayout::kDefaultLifetime;
-                notifications.Post(change.label + verb, rootGeometry(), lifetime);
-                ensureNotificationTicker();
+                const auto text = change.label + verb;
+                if (!RelayAudioToast(tray.GetDisplay(), text))
+                {
+                    notifications.Post(text, rootGeometry(), lifetime);
+                    ensureNotificationTicker();
+                }
             }
         }
 

@@ -112,8 +112,10 @@ public:
     // still active needs to slide down to close the gap it leaves
     // behind, per the spec's "place them without overlap". A no-op if
     // Show() was never called.
-    void ShowDesktop(DesktopNotification content, const Rect& monitor, Font& heading,
-                     std::chrono::steady_clock::time_point expiresAt);
+    void PrepareText(const std::string& text, const Point& topLeft);
+    void PrepareDesktop(DesktopNotification content, const Rect& monitor, Font& heading);
+    void ConstrainTo(const Rect& monitor);
+    void Resume(std::chrono::steady_clock::time_point expiresAt);
     std::optional<std::string> Click(Point point) const;
     void SetTheme(const UiTheme& theme);
     void MoveTo(
@@ -170,6 +172,7 @@ private:
     std::shared_ptr<cairo_surface_t> m_appIcon;
     std::shared_ptr<cairo_surface_t> m_avatar;
     Pixmap m_backing = None;
+    bool m_mapped = false;
     Rect m_iconBox;
     std::string m_appLabel, m_senderLabel;
     int m_senderX = 0;

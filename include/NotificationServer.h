@@ -34,8 +34,8 @@ public:
     bool WantsWrite() const;
     void Dispatch();
     bool Available() const { return m_owner; }
-    bool Allows(const std::string& app) const { return !m_locked && m_preferences.Allows(app); }
-    void SetLocked(bool locked);
+    int TimeoutOverride() const { return m_preferences.timeoutMs; }
+    bool Allows(const std::string& app) const { return m_preferences.Allows(app); }
     std::string ProviderStatus() const;
 
 private:
@@ -57,7 +57,6 @@ private:
     std::chrono::steady_clock::time_point m_budgetStart;
     unsigned m_requests = 0;
     bool m_owner = false;
-    bool m_locked = false;
     bool m_pending = false;
     std::string m_iconTheme;
     std::unique_ptr<IconResolver> m_icons;

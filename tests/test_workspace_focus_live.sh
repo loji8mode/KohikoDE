@@ -14,7 +14,11 @@ single='-noreset -screen 0 1280x720x24 -nolisten tcp'
 geometry=$single
 topology=single
 case $(Xvfb -help 2>&1) in
-*-crtcs*) geometry='-noreset -screen 0 2560x720x24 -crtcs 2@1280x720 -nolisten tcp'; topology=dual ;;
+*-crtcs*)
+    single="$single -crtcs 1@1280x720"
+    geometry='-noreset -screen 0 2560x720x24 -crtcs 2@1280x720 -nolisten tcp'
+    topology=dual
+    ;;
 esac
 export KOHIKO_TEST_WORKSPACE_FOCUS=1
 for mode in rules adaptive; do

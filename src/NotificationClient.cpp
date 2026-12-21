@@ -2,9 +2,53 @@
 #include "Config.h"
 #include "ConfigPath.h"
 #include "NotificationPreferences.h"
+#include "IpcPath.h"
+
+#include <X11/Xatom.h>
+#include <X11/Xlib.h>
+#include <cstring>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
 
 namespace Kohiko
 {
+
+bool RelayAudioToast(Display* display, const std::string& body)
+{
+    const auto marker = XInternAtom(display, kKohikoToastRelay, True);
+    if (!marker)
+        return false;
+    Atom type = None;
+    int format = 0;
+    unsigned long count = 0, left = 0;
+    unsigned char* value = nullptr;
+    XGetWindowProperty(display, DefaultRootWindow(display), marker, 0, 1,
+                       False, XA_CARDINAL, &type, &format, &count, &left, &value);
+    const bool routed = value && type == XA_CARDINAL && format == 32 && count == 1 &&
+                        *reinterpret_cast<unsigned long*>(value) == 1;
+    if (value)
+        XFree(value);
+    if (!routed)
+        return false;
+
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    const auto path = IpcSocketPath();
+    if (path.size() >= sizeof(address.sun_path))
+        return true;
+    std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
+    const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0)
+        return true;
+    if (connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0)
+    {
+        const auto request = "notify-audio " + NotificationText(body, 384) + "\n";
+        send(fd, request.data(), request.size(), MSG_NOSIGNAL);
+    }
+    close(fd);
+    return true;
+}
 
 NotificationClient::NotificationClient() = default;
 NotificationClient::~NotificationClient() = default;

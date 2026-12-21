@@ -1,3 +1,4 @@
+#include "NotificationClient.h"
 #include "AudioWindow.h"
 #include "UiListRow.h"
 
@@ -611,8 +612,12 @@ void AudioWindow::MaybeNotifyDefaultChanged()
         int screen = DefaultScreen(display);
         Rect screenRect{0, 0, DisplayWidth(display, screen), DisplayHeight(display, screen)};
 
-        m_notifications.Post("Default output changed to " + currentName, screenRect);
-        EnsureNotificationTick();
+        const auto text = "Default output changed to " + currentName;
+        if (!RelayAudioToast(display, text))
+        {
+            m_notifications.Post(text, screenRect);
+            EnsureNotificationTick();
+        }
     }
 
     m_lastDefaultOutputName = currentName;

@@ -9,5 +9,6 @@ namespace Kohiko
 // connects to. Tied to $DISPLAY so a nested Xephyr test session and a
 // real session don't collide.
 std::string IpcSocketPath();
+inline constexpr char kKohikoToastRelay[] = "_KOHIKO_TOAST_RELAY";
 
 }

@@ -131,11 +131,15 @@ void NotificationPopup::Show(
     const Point& topLeft,
     std::chrono::steady_clock::time_point expiresAt)
 {
-    if (m_window == 0 || !m_font)
+    if (!m_window || !m_font)
         return;
+    PrepareText(text, topLeft);
+    Resume(expiresAt);
+}
 
+void NotificationPopup::PrepareText(const std::string& text, const Point& topLeft)
+{
     m_text = text;
-    m_expiresAt = expiresAt;
 
     int textWidth = m_font->TextWidth(text);
 
@@ -143,7 +147,13 @@ void NotificationPopup::Show(
     m_geometry.height = NotificationLayout::ComputeHeight(m_font->Height());
     m_geometry.x = topLeft.x;
     m_geometry.y = topLeft.y;
+}
 
+void NotificationPopup::Resume(std::chrono::steady_clock::time_point expiresAt)
+{
+    if (!m_window || !m_font)
+        return;
+    m_expiresAt = expiresAt;
     Present();
 }
 
@@ -155,6 +165,7 @@ void NotificationPopup::Present()
     if (m_desktop)
         PaintDesktopBacking();
     XMapRaised(m_display, m_window);
+    m_mapped = true;
     if (m_desktop)
         XFlush(m_display);
     else
@@ -319,19 +330,15 @@ Surface AppIcon(const std::string& path)
 }
 }
 
-void NotificationPopup::ShowDesktop(DesktopNotification content, const Rect& monitor, Font& heading,
-                                    std::chrono::steady_clock::time_point expiresAt)
+void NotificationPopup::PrepareDesktop(DesktopNotification content, const Rect& monitor, Font& heading)
 {
     m_avatar.reset();
     m_desktop = std::move(content);
     XSelectInput(m_display, m_window, ButtonPressMask);
-    m_expiresAt = expiresAt;
     m_heading = &heading;
-    m_maxWidth = monitor.width - 2 * NotificationLayout::kMargin;
-    m_maxHeight = monitor.height - 2 * NotificationLayout::kMargin;
-    m_appIcon = m_maxWidth >= 110 ? AppIcon(m_desktop->iconPath) : Surface{};
+    m_appIcon = AppIcon(m_desktop->iconPath);
     const auto& image = m_desktop->image;
-    if (image && m_maxWidth >= 110)
+    if (image)
     {
         m_avatar = OwnSurface(cairo_image_surface_create_for_data(
             reinterpret_cast<unsigned char*>(m_desktop->image.pixels.data()),
@@ -339,9 +346,18 @@ void NotificationPopup::ShowDesktop(DesktopNotification content, const Rect& mon
         if (cairo_surface_status(m_avatar.get()) != CAIRO_STATUS_SUCCESS)
             m_avatar.reset();
     }
-    LayoutDesktop(m_maxWidth, m_maxHeight);
+    ConstrainTo(monitor);
+}
+
+void NotificationPopup::ConstrainTo(const Rect& monitor)
+{
+    if (m_desktop)
+    {
+        m_maxWidth = monitor.width - 2 * NotificationLayout::kMargin;
+        m_maxHeight = monitor.height - 2 * NotificationLayout::kMargin;
+        LayoutDesktop(m_maxWidth, m_maxHeight);
+    }
     m_geometry = NotificationLayout::ComputeRect(monitor, m_geometry.width, m_geometry.height, 0);
-    Present();
 }
 
 void NotificationPopup::LayoutDesktop(int maxWidth, int maxHeight)
@@ -350,7 +366,9 @@ void NotificationPopup::LayoutDesktop(int maxWidth, int maxHeight)
     const auto& data = *m_desktop;
     const int pad = kDeskPadding, gap = kDeskGap;
     const int row = std::max(m_font->Height(), m_heading->Height());
-    const int assets = (m_appIcon ? kDeskIcon + gap : 0) + (m_avatar ? kDeskAvatar + gap : 0);
+    const bool showIcon = maxWidth >= 110 && m_appIcon;
+    const bool showAvatar = maxWidth >= 110 && m_avatar;
+    const int assets = (showIcon ? kDeskIcon + gap : 0) + (showAvatar ? kDeskAvatar + gap : 0);
     const auto& sender = data.title == data.application ? std::string{} : data.title;
     const auto app = data.application + (data.application.empty() || sender.empty() ? "" : " · ");
     const int headerWidth = m_font->TextWidth(app) + m_heading->TextWidth(sender);
@@ -407,14 +425,14 @@ void NotificationPopup::LayoutDesktop(int maxWidth, int maxHeight)
     m_bodyLines = bodyWidth > 0 ? Wrap(*m_font, data.body, bodyWidth,
                                       std::clamp(spaceForBody / std::max(1, m_font->Height()), 0, 6))
                                : std::vector<std::string>{};
-    const int mediaHeight = m_avatar ? kDeskAvatar : m_appIcon ? kDeskIcon : 0;
+    const int mediaHeight = showAvatar ? kDeskAvatar : showIcon ? kDeskIcon : 0;
     const int textHeight = headerHeight + (m_bodyLines.empty() ? 0 : bodyGap) +
                            int(m_bodyLines.size()) * m_font->Height();
     const int topHeight = std::max({kDeskClose, mediaHeight, textHeight});
     m_textY = pad + (topHeight - textHeight) / 2;
     m_bodyY = m_textY + headerHeight + bodyGap;
-    m_iconBox = m_appIcon ? Rect{pad, pad + (mediaHeight - kDeskIcon) / 2, kDeskIcon, kDeskIcon} : Rect{};
-    m_imageBox = m_avatar ? Rect{pad + (m_appIcon ? kDeskIcon + gap : 0),
+    m_iconBox = showIcon ? Rect{pad, pad + (mediaHeight - kDeskIcon) / 2, kDeskIcon, kDeskIcon} : Rect{};
+    m_imageBox = showAvatar ? Rect{pad + (showIcon ? kDeskIcon + gap : 0),
                                   pad, kDeskAvatar, kDeskAvatar} : Rect{};
     for (auto& [button, index] : m_buttons)
         button.y += pad + topHeight + gap;
@@ -438,10 +456,11 @@ void NotificationPopup::SetTheme(const UiTheme& theme)
     if (m_desktop)
     {
         LayoutDesktop(m_maxWidth, m_maxHeight);
-        Present();
-        return;
+        if (m_mapped)
+            Present();
     }
-    Redraw();
+    else if (m_mapped)
+        Redraw();
 }
 
 void NotificationPopup::PaintDesktopBacking()
@@ -467,8 +486,8 @@ void NotificationPopup::PaintDesktopBacking()
 void NotificationPopup::DrawDesktop()
 {
     auto* cr = UiPaintFrame::Context(m_backing);
-    if (m_appIcon) DrawImage(cr, m_appIcon.get(), m_iconBox, 6);
-    if (m_avatar) DrawImage(cr, m_avatar.get(), m_imageBox, 8);
+    if (m_iconBox.width) DrawImage(cr, m_appIcon.get(), m_iconBox, 6);
+    if (m_imageBox.width) DrawImage(cr, m_avatar.get(), m_imageBox, 8);
     UiRound(m_display, m_backing, m_gc, m_close, m_theme.surfaceHover, 6);
     UiSymbol(m_display, m_backing, m_gc, m_close.Shrunk(5), "window-close", m_theme.foreground);
     auto* visual = DefaultVisual(m_display, m_screen);
@@ -520,6 +539,7 @@ void NotificationPopup::Hide()
         return;
 
     XUnmapWindow(m_display, m_window);
+    m_mapped = false;
 
     // See the destructor's own comment - an idle host process may
     // never otherwise flush this.

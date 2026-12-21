@@ -240,9 +240,10 @@ def run():
         only(1)
         assert ctl('dispatch', 'lock') == 'ok'
         only(0)
-        wait_for('lock did not dismiss existing notification', lambda: (visible, 4) in closed)
         hidden = notify('Second app', 'org.kohiko.Second')
-        wait_for('notification shown on the locked desktop', lambda: (hidden, 4) in closed)
+        api.CloseNotification(dbus.UInt32(hidden))
+        wait_for('sender could not close the queued notification', lambda: (hidden, 3) in closed)
+        assert all(i != visible for i, _ in closed)
         assert ctl('notificationpreview').startswith('error:')
         only(0)
 

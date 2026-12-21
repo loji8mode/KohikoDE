@@ -117,17 +117,25 @@ list(REMOVE_ITEM KOHIKO_SOURCES
     ${CMAKE_SOURCE_DIR}/src/BluetoothWindow.cpp
 )
 
-add_executable(kohiko ${KOHIKO_SOURCES})
-target_include_directories(kohiko PRIVATE ${CMAKE_SOURCE_DIR}/include ${X11_INCLUDE_DIR})
-pkg_check_modules(SQLite REQUIRED IMPORTED_TARGET sqlite3)
-target_link_libraries(kohiko PRIVATE PkgConfig::SQLite PkgConfig::Rsvg PkgConfig::Gio ${X11_LIBRARIES} PkgConfig::Xft PkgConfig::Imlib2 ${PAM_LIBRARY})
+list(REMOVE_ITEM KOHIKO_SOURCES ${CMAKE_SOURCE_DIR}/src/Authenticator.cpp)
+add_library(kohiko-wm-objects OBJECT ${KOHIKO_SOURCES})
+add_executable(kohiko src/Authenticator.cpp)
+target_link_libraries(kohiko PRIVATE kohiko-wm-objects ${PAM_LIBRARY})
 target_compile_options(kohiko PRIVATE -Wall -Wextra)
+
+add_executable(kohiko-lock-fixture tests/fakes/FixtureAuthenticator.cpp)
+target_link_libraries(kohiko-lock-fixture PRIVATE kohiko-wm-objects)
+
+target_include_directories(kohiko-wm-objects PUBLIC ${CMAKE_SOURCE_DIR}/include ${X11_INCLUDE_DIR})
+pkg_check_modules(SQLite REQUIRED IMPORTED_TARGET sqlite3)
+target_link_libraries(kohiko-wm-objects PUBLIC PkgConfig::SQLite PkgConfig::Rsvg PkgConfig::Gio ${X11_LIBRARIES} PkgConfig::Xft PkgConfig::Imlib2)
+target_compile_options(kohiko-wm-objects PRIVATE -Wall -Wextra)
 
 # Multi-monitor geometry via XRandr, enabled only if it's actually
 # available - kohiko still works fine as a single-monitor WM without it.
 if(X11_Xrandr_FOUND)
-    target_compile_definitions(kohiko PRIVATE KOHIKO_HAVE_XRANDR)
-    target_link_libraries(kohiko PRIVATE ${X11_Xrandr_LIB})
+    target_compile_definitions(kohiko-wm-objects PUBLIC KOHIKO_HAVE_XRANDR)
+    target_link_libraries(kohiko-wm-objects PUBLIC ${X11_Xrandr_LIB})
 endif()
 
 # Idle-timeout locking and display-sleep inhibition, both via the
@@ -135,14 +143,14 @@ endif()
 # only if actually available" treatment as XRandr above; neither
 # feature does anything on a server without it.
 if(X11_Xss_FOUND)
-    target_compile_definitions(kohiko PRIVATE KOHIKO_HAVE_XSS)
-    target_link_libraries(kohiko PRIVATE ${X11_Xss_LIB})
+    target_compile_definitions(kohiko-wm-objects PUBLIC KOHIKO_HAVE_XSS)
+    target_link_libraries(kohiko-wm-objects PUBLIC ${X11_Xss_LIB})
 endif()
 
 if(DBus_FOUND)
-    target_compile_definitions(kohiko PRIVATE KOHIKO_HAVE_DBUS)
-    target_include_directories(kohiko PRIVATE ${DBus_INCLUDE_DIRS})
-    target_link_libraries(kohiko PRIVATE ${DBus_LIBRARIES})
+    target_compile_definitions(kohiko-wm-objects PUBLIC KOHIKO_HAVE_DBUS)
+    target_include_directories(kohiko-wm-objects PUBLIC ${DBus_INCLUDE_DIRS})
+    target_link_libraries(kohiko-wm-objects PUBLIC ${DBus_LIBRARIES})
 endif()
 
 # --- native X11 clipboard keeper: standalone, separate from the WM ----------------
@@ -267,6 +275,7 @@ if(KOHIKO_DESKTOP_APPS_AVAILABLE)
         src/AppInstanceLock.cpp
         src/AppConfigStore.cpp
         src/NotificationClient.cpp
+        src/IpcPath.cpp
         src/TextEdit.cpp
         src/UiWindow.cpp
         src/UiWidget.cpp
@@ -384,6 +393,8 @@ add_test(NAME UiDrawing COMMAND test_uidrawing)
 if(DBus_FOUND)
     add_test(NAME DesktopNotificationsLive COMMAND sh
         ${CMAKE_SOURCE_DIR}/tests/test_notifications_live.sh $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl>)
+    add_test(NAME LockPrivacyLive COMMAND sh
+        ${CMAKE_SOURCE_DIR}/tests/test_lock_privacy_live.sh $<TARGET_FILE:kohiko-lock-fixture> $<TARGET_FILE:kohikoctl>)
 endif()
 
 add_executable(test_bsptree

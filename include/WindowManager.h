@@ -909,6 +909,7 @@ private:
     // on the modal the entire time; the two falling out of sync like
     // that is exactly what made it look "stuck behind" the new window.
     // A no-op when neither is open.
+    bool ProtectPointerFocusFrom(ManagedWindow* window);
     void RaiseModalWindows();
 
     void Restack();

@@ -12,27 +12,16 @@
 #include <functional>
 #include <cstdint>
 #include <memory>
+#include <span>
+#include <variant>
 #include <string>
 #include <vector>
 
 namespace Kohiko
 {
 
-// The reusable "Kohiko notification mechanism" this whole feature is
-// actually about - not the audio-device text that happens to be its
-// first real caller (see kohiko-audio-tray's own PostDeviceToast()).
-// Nothing here is specific to audio, headphones, or any other single
-// component: any future caller with a Display*/screen/root and a
-// short piece of text can Post() one, exactly like WindowManager's own
-// ShowPopupNotification() does for itself.
-//
-// Owns a small pool of NotificationPopup "cards" (see that class for
-// why each one is override-redirect and carries _NET_WM_WINDOW_TYPE_
-// NOTIFICATION), stacked bottom-right-up per monitor (see
-// NotificationLayout.h for the actual placement math), each with its
-// own independent expiry - and nothing else: no polling loop, no
-// timer of its own, no thread. See Tick()'s own comment for why that
-// matters.
+// Owns the bounded notification queue and stacks visible cards per output.
+// Hosts schedule the next visible expiry through NextExpiry().
 class NotificationCenter
 {
 public:
@@ -43,14 +32,7 @@ public:
     NotificationCenter(const NotificationCenter&) = delete;
     NotificationCenter& operator=(const NotificationCenter&) = delete;
 
-    // Loads the one Font every popup this instance ever creates
-    // shares (same reasoning as Bar/Launcher's own single m_font) and
-    // records `theme`/`root` for later Post() calls. Safe to call
-    // again later (e.g. on a config reload) - reloads the font and
-    // updates the theme new popups will use; any already-showing
-    // popup keeps whatever it was already drawn with until it expires,
-    // exactly like Bar's own Configure() leaves whatever's currently
-    // on screen alone until the next Redraw().
+    // Updates shared fonts and theme without remapping paused cards.
     bool Initialize(
         Display* display,
         int screen,
@@ -60,24 +42,12 @@ public:
         std::string title = "Kohiko", std::string icon = "dialog-information"
     );
 
-    // Posts a new toast, bottom-right of `monitorGeometry`, stacked
-    // above any of this NotificationCenter's own still-active popups
-    // on that same monitor rather than overlapping them - newest
-    // closest to the corner, older ones pushed up, matching the
-    // "similar to Telegram's notification popups" ask - alive for
-    // `lifetime` (NotificationLayout::kDefaultLifetime - 2.5s, per the
-    // spec - is what every real caller uses; overridable purely so a
-    // test doesn't have to sleep 2.5 real seconds to see one expire -
-    // see that constant's own comment for where the 2.5s figure
-    // itself is actually asserted on). If kMaxStacked notifications
-    // are already active (on any monitor combined), the single oldest
-    // one is destroyed first to make room - "handled cleanly", per the
-    // spec, rather than letting the stack grow without bound if
-    // something posts notifications faster than they expire.
+    // Posts a native toast using the same lock and stack policy as desktop notifications.
     void Post(
         const std::string& text,
         const Rect& monitorGeometry,
-        std::chrono::milliseconds lifetime = NotificationLayout::kDefaultLifetime
+        std::chrono::milliseconds lifetime = NotificationLayout::kDefaultLifetime,
+        std::string title = {}, std::string icon = {}
     );
 
     // Desktop notifications add sender-scoped close/action callbacks.
@@ -87,9 +57,10 @@ public:
     using Action = std::function<void(const std::string& key)>;
     bool PostDesktop(std::uint32_t id, DesktopNotification data, const Rect& monitorGeometry,
                      std::chrono::milliseconds lifetime, Closed closed = {}, Action action = {});
-    bool Close(std::uint32_t id, unsigned reason);
+    bool Close(std::uint32_t id, unsigned reason, bool deliver = true);
     bool HandleClick(const XButtonEvent& event);
     void ClearOrdinary();
+    void SetLocked(bool locked, const Rect& fallback = {}, std::span<const Rect> outputs = {});
     std::chrono::steady_clock::time_point NextExpiry() const;
 
     void Tick();
@@ -101,12 +72,7 @@ public:
 
     bool HasActive() const;
 
-    // How many notifications are currently active, across every
-    // monitor combined - HasActive() is just this being nonzero;
-    // exposed separately since confirming an exact count (e.g. "three
-    // posted in quick succession are all still showing", or "posting
-    // past kMaxStacked evicts down to exactly kMaxStacked") is more
-    // precise than a single boolean for tests/diagnostics.
+    // Only mapped cards count as active. HasActive() includes retained cards.
     std::size_t ActiveCount() const;
 
     // For WindowManager::Manage()'s own defence-in-depth guard (the
@@ -131,22 +97,27 @@ private:
     UiTheme m_theme;
     std::string m_title, m_icon;
 
+    using Clock = std::chrono::steady_clock;
     struct Entry
     {
-        std::unique_ptr<NotificationPopup> popup;
-
-        // Which monitor this one is stacked against - by value, not a
-        // Monitor* (this class only ever receives a Rect from Post(),
-        // never a Monitor - see the class comment on having zero
-        // WindowManager dependency), so restacking after one expires
-        // groups by matching Rect rather than any monitor identity.
-        Rect monitorGeometry;
+        Rect monitor;
+        Clock::duration remaining;
+        std::variant<std::string, DesktopNotification> content;
         std::uint32_t id = 0;
-        Closed closed;
-        Action action;
+        Closed closed{};
+        Action action{};
+        std::string title{}, icon{};
+        std::unique_ptr<NotificationPopup> popup{};
+        bool displayed = false;
     };
 
-    std::vector<Entry> m_active;
+    bool Submit(Entry entry);
+    bool Prepare(Entry& entry);
+    void Present(Entry& entry);
+    void Drain();
+
+    std::vector<Entry> m_entries;
+    bool m_locked = false;
 };
 
 }

@@ -4,8 +4,13 @@
 
 #include <string>
 
+struct _XDisplay;
+
 namespace Kohiko
 {
+
+// True when Kohiko owns presentation, even if its socket is unavailable.
+bool RelayAudioToast(_XDisplay* display, const std::string& body);
 
 // Thin wrapper over org.freedesktop.Notifications.Notify - the one
 // piece of "notification helpers" shared infrastructure the spec

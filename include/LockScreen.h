@@ -96,6 +96,8 @@ public:
     // calls this the same way it already rebuilds bars. A no-op if
     // not currently locked. Same `wallpapers` reasoning as Lock()
     // above.
+    void ResizeCover();
+
     void Reposition(
         const MonitorManager& monitors,
         const WallpaperManager& wallpapers

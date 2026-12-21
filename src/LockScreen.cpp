@@ -321,14 +321,12 @@ void LockScreen::Lock(
         return;
 
     Display* display = m_connection.GetDisplay();
-    int screen = m_connection.Screen();
 
     RenderBackgroundPixmaps(monitors, wallpapers);
 
-    Rect full{0, 0, DisplayWidth(display, screen), DisplayHeight(display, screen)};
-    m_connection.MoveResizeWindow(m_window, full);
+    ResizeCover();
+    m_connection.SetLockCover(m_window);
     m_connection.MapWindow(m_window);
-    m_connection.Raise(m_window);
 
     // XGrabKeyboard/XGrabPointer, not just stacking + real X input
     // focus the way Launcher/Notepad get away with - see this class's
@@ -388,6 +386,7 @@ void LockScreen::Unlock()
     XUngrabPointer(display, CurrentTime);
 
     m_connection.UnmapWindow(m_window);
+    m_connection.SetLockCover(None);
 
     // Wiped, not just cleared - see Utils::SecureErase's own comment
     // for exactly what that does and doesn't guarantee. This is the
@@ -424,15 +423,18 @@ void LockScreen::Reposition(
     if (!m_locked || m_window == 0)
         return;
 
-    Display* display = m_connection.GetDisplay();
-    int screen = m_connection.Screen();
-
+    ResizeCover();
     RenderBackgroundPixmaps(monitors, wallpapers);
-
-    Rect full{0, 0, DisplayWidth(display, screen), DisplayHeight(display, screen)};
-    m_connection.MoveResizeWindow(m_window, full);
-
     Redraw();
+}
+
+void LockScreen::ResizeCover()
+{
+    if (!m_window)
+        return;
+    XWindowAttributes root{};
+    if (m_connection.GetWindowAttributes(m_connection.Root(), root))
+        m_connection.MoveResizeWindow(m_window, {0, 0, root.width, root.height});
 }
 
 void LockScreen::HandleKeyPress(

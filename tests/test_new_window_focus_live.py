@@ -1,6 +1,7 @@
 """Use actual X11 pointer, focus and keyboard state while mapping clients."""
 from contextlib import closing
 import os
+import signal
 from pathlib import Path
 import subprocess
 import sys
@@ -30,11 +31,20 @@ def run(folder):
         path = folder / key
         path.mkdir(mode=0o700)
         env[key] = str(path)
+    probe = Path(__file__).resolve().parent / 'fixtures/x11_launch_probe.py'
+    apps = folder / 'XDG_DATA_HOME/applications'
+    apps.mkdir()
+    (apps / 'launchprobe.desktop').write_text(
+        f'[Desktop Entry]\nType=Application\nName=Launchprobe\nExec={sys.executable} {probe} LauncherProbe\n')
+    env['XDG_DATA_DIRS'] = str(folder / 'XDG_CONFIG_DIRS')
+    env['PATH'] = f'{Path(WM).parent}:{env["PATH"]}'
     config = folder / 'kohiko.conf'
     config.write_text(f'general.window_management_mode={MODE}\n'
                       'general.focus_follows_mouse=true\n'
                       'workspace.count=5\nauto_start_programs=\n'
                       'launcher.file_search=false\nkeyboard.layouts=\n'
+                      f'exec.terminal={sys.executable} {probe} ShortcutProbe\n'
+                      'bind=SUPER+RETURN exec terminal\nbind=SUPER+D launcher_toggle\n'
                       'windowrule=app:FloatProbe mode:floating\n'
                       'windowrule=app:RemoteProbe mode:floating workspace:2\n')
     env.update(KOHIKO_CONFIG_PATH=str(config), KOHIKO_STATE_DIR=str(folder),
@@ -111,12 +121,49 @@ def run(folder):
             xtest.fake_input(d, X.KeyRelease, key)
             assert [event.window for event in events() if event.type == X.KeyPress] == [win]
 
+        def shortcut(symbol, super_key=False):
+            key = d.keysym_to_keycode(XK.string_to_keysym(symbol))
+            mod = d.keysym_to_keycode(XK.string_to_keysym('Super_L'))
+            if super_key:
+                xtest.fake_input(d, X.KeyPress, mod)
+            xtest.fake_input(d, X.KeyPress, key)
+            xtest.fake_input(d, X.KeyRelease, key)
+            if super_key:
+                xtest.fake_input(d, X.KeyRelease, mod)
+            d.sync()
+
+        def verify_launch(name):
+            marker = folder / 'XDG_RUNTIME_DIR' / name
+            launched = wait(lambda: marker.exists() and marker.read_text(), f'{name} did not start')
+            pid, xid = map(int, launched.split())
+            win = d.create_resource_object('window', xid)
+            try:
+                wait(lambda: mapped(win), f'{name} not managed')
+                for _ in range(10):
+                    time.sleep(.015)
+                    assert pointer() == (115, 130) and root.query_pointer().child == first
+                    assert focus() == (first.id, first.id), f'{name} stole X11/EWMH focus'
+                keys(first)
+            finally:
+                os.kill(pid, signal.SIGTERM)
+                wait(lambda: xid not in root.get_full_property(managed, Xatom.WINDOW).value,
+                     f'{name} did not close')
+
         try:
             wait(lambda: ctl('mode'), 'WM did not start')
             move(115, 130)
             first = client('FirstTile')
             wait(lambda: mapped(first), 'initial tile did not map')
             focused(first, 'initial client has no focus')
+            shortcut('Return', super_key=True)
+            verify_launch('ShortcutProbe')
+            shortcut('d', super_key=True)
+            wait(lambda: focus()[0] != first.id, 'launcher did not take keyboard focus')
+            for symbol in 'launchprobe':
+                shortcut(symbol)
+            time.sleep(.2)
+            shortcut('Return')
+            verify_launch('LauncherProbe')
             events()
             floats = [client('FloatProbe') for _ in range(3)]
             wait(lambda: all(mapped(win) for win in floats), 'float burst did not map')
@@ -158,7 +205,7 @@ def run(folder):
             focused(modal, 'off-pointer modal did not receive focus')
             keys(modal)
             assert pointer() == (115, 130), 'WM warped the pointer'
-            print(f'PASS {MODE} {TOPOLOGY}: new floats, tiles, fullscreen, modal, explicit activation and real keys')
+            print(f'PASS {MODE} {TOPOLOGY}: terminal shortcut, launcher, floats, tiles, fullscreen, modal, pager and real keys')
         finally:
             wm.terminate()
             wm.wait(8)

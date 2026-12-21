@@ -59,3 +59,8 @@ The [Stage 7.2 report](docs/STAGE-7.2.md) covers the verified Telegram enumerati
 ## Stage 8 · Bug fixes, stability and performance
 
 The [Stage 8 report](docs/STAGE-8.md) records pointer-based focus on new windows, panel grouping, tray restart recovery, IPC responsiveness, validation and physical review. Stage 8 awaits user acceptance before website or stable-release work.
+
+
+### Stage 8.1 · Physical regression fixes and lock-screen privacy
+
+0.23.8.1 addresses the terminal-launch focus regression and protects WM-managed windows and Kohiko notifications while locked. The [Stage 8.1 report](docs/STAGE-8.1.md) distinguishes the physical baseline reproduction from candidate verification. Stage 9 awaits user acceptance.

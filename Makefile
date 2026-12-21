@@ -120,7 +120,7 @@ ifeq ($(shell pkg-config --exists librsvg-2.0 cairo-xlib && echo yes),yes)
     RSVG_LIBS := $(shell pkg-config --libs glib-2.0) $(shell pkg-config --libs librsvg-2.0 cairo-xlib)
 endif
 
-DESKTOP_SHARED_OBJ := $(patsubst src/%.cpp,build/%.o,$(DESKTOP_SHARED_SRC))
+DESKTOP_SHARED_OBJ := $(patsubst src/%.cpp,build/%.o,$(DESKTOP_SHARED_SRC)) build/IpcPath.o
 
 # The handful of already-shared low-level pieces kohiko itself also
 # needs (config parsing, icon resolution, XDG paths, string helpers,
@@ -144,6 +144,12 @@ endif
 
 kohiko: $(OBJ)
 	$(CXX) $(CXXFLAGS) $(OBJ) -o $@ $(LIBS) $(shell pkg-config --libs sqlite3) $(RSVG_LIBS) $(shell pkg-config --libs cairo-xlib)
+
+build/kohiko-lock-fixture: $(filter-out build/Authenticator.o,$(OBJ)) build/FixtureAuthenticator.o
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LIBS) $(shell pkg-config --libs sqlite3) $(RSVG_LIBS) $(shell pkg-config --libs cairo-xlib)
+
+build/FixtureAuthenticator.o: tests/fakes/FixtureAuthenticator.cpp include/Authenticator.h | build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -c $< -o $@
 
 build/%.o: src/%.cpp | build
 	$(CXX) $(CXXFLAGS) $(DEPFLAGS) $(INCLUDES) -c $< -o $@
@@ -271,7 +277,7 @@ build/test_fileindex: tests/test_fileindex.cpp build/FileIndex.o build/SearchPat
 build/test_textedit: tests/test_textedit.cpp build/TextEdit.o build/Utils.o build/Font.o | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(UI_LIBS)
 
-test: all build/test_settings_models build/test_panel_system build/test_uidrawing build/test_textedit build/test_fileindex build/test_appindex build/test_placementhabits build/test_clipboard_live build/x11_test_client build/test_bsptree build/test_launcherscoring build/test_windowrule build/test_windowruledraft build/test_windowrulestore build/test_autostartplan build/test_choosewindowmodel build/test_dbusvalue build/test_sessionstore build/test_configmigration build/test_recoverymode build/test_lockrecovery build/test_appdirwatcher build/test_autologinconfigurator build/test_consoleautologinconfigurator build/test_wallpapermanager build/test_desktopentry build/test_iconresolver build/test_eventloop build/test_windowplacementnotice build/test_rect_clamping build/test_notificationlayout build/test_devicenotificationdiff build/test_barlayout build/test_operationworker build/x11_input build/x11_probe build/lock_probe_app build/launch_or_raise_probe $(TEST_NETWORKMANAGERCLIENT) $(TEST_SCROLLHITTEST) $(TEST_NETWORKWINDOW) $(TEST_NETWORKMANAGER_LIVE_HARNESS) $(TEST_BLUETOOTHWINDOW) $(TEST_AUDIO_LIVE_DEPS) $(TEST_TRAY_REDRAW)
+test: all build/kohiko-lock-fixture build/test_settings_models build/test_panel_system build/test_uidrawing build/test_textedit build/test_fileindex build/test_appindex build/test_placementhabits build/test_clipboard_live build/x11_test_client build/test_bsptree build/test_launcherscoring build/test_windowrule build/test_windowruledraft build/test_windowrulestore build/test_autostartplan build/test_choosewindowmodel build/test_dbusvalue build/test_sessionstore build/test_configmigration build/test_recoverymode build/test_lockrecovery build/test_appdirwatcher build/test_autologinconfigurator build/test_consoleautologinconfigurator build/test_wallpapermanager build/test_desktopentry build/test_iconresolver build/test_eventloop build/test_windowplacementnotice build/test_rect_clamping build/test_notificationlayout build/test_devicenotificationdiff build/test_barlayout build/test_operationworker build/x11_input build/x11_probe build/lock_probe_app build/launch_or_raise_probe $(TEST_NETWORKMANAGERCLIENT) $(TEST_SCROLLHITTEST) $(TEST_NETWORKWINDOW) $(TEST_NETWORKMANAGER_LIVE_HARNESS) $(TEST_BLUETOOTHWINDOW) $(TEST_AUDIO_LIVE_DEPS) $(TEST_TRAY_REDRAW)
 	./build/test_bsptree
 	./build/test_launcherscoring
 	./build/test_windowrule
@@ -307,6 +313,7 @@ test: all build/test_settings_models build/test_panel_system build/test_uidrawin
 	./build/test_notificationlayout
 ifeq ($(KOHIKO_HAVE_DBUS_PKG),yes)
 	sh tests/test_notifications_live.sh
+	sh tests/test_lock_privacy_live.sh
 endif
 	./build/test_devicenotificationdiff
 	./build/test_barlayout

@@ -128,6 +128,7 @@ void WindowManager::Initialize()
     m_powerMenu.Configure(m_config);
     m_lockScreen.Configure(m_config);
     InitializeNotificationCenter();
+    m_connection.SetRootMarker(kKohikoToastRelay, 1);
     m_notificationServer.Start(m_notifications, [this] { return FocusedMonitor().Geometry(); });
     m_idleWatcher.Initialize(m_connection.GetDisplay());
     m_sleepInhibitor.Initialize();
@@ -154,7 +155,21 @@ void WindowManager::Initialize()
     m_lockScreen.SetLockStateChangedCallback(
         [this](bool locked)
         {
-            m_notificationServer.SetLocked(locked);
+            if (locked)
+            {
+                m_notifications.SetLocked(true);
+                CloseLauncher(false);
+                CloseNotepad();
+                m_powerMenu.Close();
+            }
+            else
+            {
+                std::vector<Rect> outputs;
+                for (const auto& monitor : m_monitors.All())
+                    outputs.push_back(monitor->Geometry());
+                m_notifications.SetLocked(false, FocusedMonitor().Geometry(), outputs);
+                FocusNextAvailableOn(FocusedMonitor(), true);
+            }
             m_sessionLockBridge.NotifyLocked(locked);
 
             if (locked)
@@ -350,6 +365,7 @@ void WindowManager::Shutdown()
     m_session.Save(m_repository.All(), m_monitors, m_workspaces);
 
     m_ipc.Stop();
+    m_connection.SetRootMarker(kKohikoToastRelay, 0);
     m_tray.Shutdown();
 
     for (auto& [monitor, bar] : m_bars)
@@ -884,6 +900,18 @@ void WindowManager::SyncFocusToPointer()
         Focus(window->Id(), false);
 }
 
+bool WindowManager::ProtectPointerFocusFrom(ManagedWindow* window)
+{
+    if (window->FocusSerial() || window->Parent() || window->Hints().modal ||
+        !m_config.GetBool("general.focus_follows_mouse", true))
+        return false;
+
+    ::Window child = None;
+    m_connection.QueryPointer(&child);
+    auto* under = FocusTarget(m_repository.Get(child));
+    return under && under != window;
+}
+
 void WindowManager::HandleFocusIn(const XFocusChangeEvent& event)
 {
     if (event.mode != NotifyNormal || m_lockScreen.IsLocked())
@@ -903,7 +931,14 @@ void WindowManager::HandleFocusIn(const XFocusChangeEvent& event)
     // request. Never bounce focus between clients on stale notifications.
     if (m_connection.CurrentFocus() != event.window)
         return;
-    if (auto* target = FocusTarget(client))
+    if (ProtectPointerFocusFrom(client))
+    {
+        if (auto* previous = FocusTarget(m_repository.Focused()))
+            Focus(previous->Id(), false);
+        else
+            SyncFocusToPointer();
+    }
+    else if (auto* target = FocusTarget(client))
         Focus(target->Id());
     else
         FocusNextAvailable();
@@ -1080,6 +1115,13 @@ void WindowManager::HandleClientMessage(const XClientMessageEvent& event)
         ChangeState(window, 1, m_atoms.NET_WM_STATE_HIDDEN);
     else if (event.message_type == m_atoms.NET_ACTIVE_WINDOW)
     {
+        if (m_lockScreen.IsLocked())
+            return;
+        // A launch-time request without a user timestamp or an active
+        // requester is distinct from explicit pager or keyboard selection.
+        if (event.data.l[0] != 2 && event.data.l[1] == CurrentTime &&
+            event.data.l[2] == None && ProtectPointerFocusFrom(window))
+            return;
         if (window->Hints().minimized)
             ChangeState(window, 0, m_atoms.NET_WM_STATE_HIDDEN);
         if (!IsWorkspaceVisible(window->Workspace()))
@@ -1095,6 +1137,9 @@ bool WindowManager::IsMonitorEvent(const XEvent& event) const
 
 void WindowManager::HandleMonitorEvent(const XEvent& event)
 {
+    if (m_lockScreen.IsLocked())
+        m_lockScreen.ResizeCover();
+
     // Re-enumerates outputs and reconciles the monitor list - see
     // MonitorManager::Detect(). Always followed by
     // HandleMonitorTopologyChanged() below, whether or not the
@@ -1612,11 +1657,19 @@ std::string WindowManager::HandleIpcCommand(const std::string& request)
     // "Headphones connected"` is the reusable native-notification
     // mechanism's own live-verification/exercise path, the same way
     // "dispatch" above is Command::Parse()'s.
-    if (verb == "notify")
+    if (verb == "notify" || verb == "notify-audio")
     {
         std::string rest;
         std::getline(stream, rest);
-        ShowPopupNotification(Utils::Trim(rest));
+        if (verb == "notify")
+            ShowPopupNotification(Utils::Trim(rest));
+        else if (m_notificationServer.Allows("name:audio"))
+        {
+            const auto override = m_notificationServer.TimeoutOverride();
+            m_notifications.Post(NotificationText(Utils::Trim(rest), 384), FocusedMonitor().Geometry(),
+                override ? std::chrono::milliseconds(override) : NotificationLayout::kDefaultLifetime,
+                "Audio", "audio-volume-high");
+        }
         return "ok";
     }
 
@@ -3655,6 +3708,8 @@ void WindowManager::ChooseWindowRuleForFocused(const std::string& scope)
 
 void WindowManager::ToggleLauncher()
 {
+    if (m_lockScreen.IsLocked())
+        return;
     if (m_launcher.IsOpen())
     {
         CloseLauncher(false);
@@ -3687,11 +3742,10 @@ void WindowManager::CloseLauncher(bool run)
         request = m_launcher.TakeLaunchRequest();
 
     m_launcher.Close();
+    RestoreFocusAfterModal();
 
     if (run)
         SubmitLaunch(request);
-
-    RestoreFocusAfterModal();
 }
 
 void WindowManager::SubmitLaunch(const LaunchRequest& request)
@@ -3737,6 +3791,8 @@ void WindowManager::SubmitLaunch(const LaunchRequest& request)
 
 void WindowManager::ToggleNotepad()
 {
+    if (m_lockScreen.IsLocked())
+        return;
     if (m_notepad.IsOpen())
     {
         CloseNotepad();
@@ -4672,30 +4728,10 @@ void WindowManager::LogWindowRuleMatches(
 
 void WindowManager::RaiseModalWindows()
 {
-    // LockScreen first, unconditionally, and returns immediately if
-    // it wins - nothing else is allowed a say in stacking order while
-    // locked, Launcher/Notepad included (nether should even be
-    // reachable while locked in the first place, given LockScreen's
-    // own exclusive XGrabKeyboard/XGrabPointer - see its own header
-    // comment - but this is the actual visual guarantee, independent
-    // of that: whatever else is true, the lock surface itself must be
-    // what's on screen). Concretely fixes a real, confirmed-live
-    // regression: this function used to only ever consider Launcher/
-    // Notepad, so a startup/autostart application mapped *after* the
-    // screen was locked - LockScreen only raises itself once, at the
-    // moment Lock() runs - could end up on top of it, silently and
-    // completely (verified live under Xvfb: an ordinary xterm opening
-    // post-lock covered the entire lock surface, clock/username/
-    // password field included). Input was never actually at risk
-    // either way - the exclusive grab means keystrokes go to
-    // LockScreen regardless of what's stacked where - but a user who
-    // can't *see* the password field they're typing into is exactly
-    // the kind of broken this function exists to prevent.
+    // The X connection places client maps and raises below the lock
+    // cover before they can become visible.
     if (m_lockScreen.IsLocked())
-    {
-        m_connection.Raise(m_lockScreen.WindowId());
         return;
-    }
 
     if (m_launcher.IsOpen())
         m_connection.Raise(m_launcher.WindowId());

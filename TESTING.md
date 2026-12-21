@@ -1,4 +1,4 @@
-# Validation record · 0.23.8 · 2026-12-21
+# Validation record · 0.23.8.1 · 2026-12-21
 
 ## Reproduce
 
@@ -26,6 +26,12 @@ cmake --build build-cmake -j3
 ```
 
 The Make recipe starts individual Xvfb instances for live tests. CTest also uses an outer Xvfb for standalone X clients. For a focused run after Make has built the helpers, use `sh tests/test_mode_switch_live.sh`, `sh tests/test_adaptive_live.sh`, `sh tests/test_window_rules_live.sh`, `sh tests/test_native_startup_live.sh` or `make clipboard-test` in the same isolated environment. Inspect logs for skips even on success. Never point a live test at an existing graphical login.
+
+## Stage 8.1 · 0.23.8.1
+
+- `sh tests/test_workspace_focus_live.sh` exercises Super+Enter and real launcher selection. It checks a delayed application activation request, actual X11 and EWMH focus, stationary pointer placement and keyboard delivery in both modes and output configurations.
+- `sh tests/test_lock_privacy_live.sh` exercises startup lock, managed stacking, root pixel samples, RandR changes, paused and queued notifications, replacement, closure, queued actions, native Audio and overflow. Build the private executable first with `make build/kohiko-lock-fixture`. The equivalent CTest case is `LockPrivacyLive`. Its test authenticator is linked into the fixture alone. Its runner uses a dedicated Xvfb and D-Bus session.
+- `sh tests/test_notifications_live.sh` covers standard notification and live preference behavior with the production WM. `bash tests/test_install_arch.sh` runs the installer against mocks. See the [Stage 8.1 report](docs/STAGE-8.1.md) for evidence and the physical checklist.
 
 ## Stage 8 · 0.23.8
 
