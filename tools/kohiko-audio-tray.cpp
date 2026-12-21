@@ -67,7 +67,7 @@ std::map<std::uint32_t, std::string> NodeLabels(const PipeWireClient& pw)
 int main()
 {
     TrayIconClient tray;
-    if (!tray.Create(22))
+    if (!tray.Create(22, PanelTrayRole::Audio))
         return 1;
 
     PipeWireClient pipewire;

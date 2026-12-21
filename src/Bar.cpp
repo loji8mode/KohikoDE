@@ -267,19 +267,21 @@ void Bar::Redraw(bool forceFullRepaint)
     const int power = std::min(width, std::max(22, icon + 8));
     const int kbd = std::max(30, m_font.TextWidth(m_keyboard) + 12);
     const int badge = std::max(62, m_font.TextWidth("100 °C") + 25);
-    const int trayEnd = std::max(0, width - power - gap);
-    const int freeRight = std::max(0, trayEnd - (middle + clockWidth) - gap);
-    const int requestedTray = m_tray ? m_tray->Width() : 0;
-    const int trayGap = requestedTray ? gap : 0;
-    const int showKbd = m_showKeyboard && !m_keyboard.empty() &&
-                        requestedTray + trayGap + kbd <= freeRight ? kbd : 0;
-    const int trayWidth = std::min(requestedTray, std::max(0, freeRight - (showKbd ? showKbd + trayGap : 0)));
-    const int trayStart = trayEnd - trayWidth;
-    m_right[0] = showKbd ? Rect{trayStart - trayGap - showKbd, 0, showKbd, m_height} : Rect{};
-    m_right[1] = {width - power, 0, power, m_height};
+    const int powerStart = width - power;
+    const int rightStart = middle + clockWidth + gap;
+    const int room = std::max(0, powerStart - rightStart);
+    const int nativeWidth = m_tray ? m_tray->NativeWidth(m_height, room) : 0;
+    const int showKbd = m_showKeyboard && !m_keyboard.empty() && kbd <= room - nativeWidth ? kbd : 0;
+    const int nativeStart = powerStart - nativeWidth - showKbd;
+    const int groupStart = std::max(0, nativeStart - gap / 2);
+    const int externalEnd = std::max(0, groupStart - gap);
+    const int externalWidth = m_tray ? m_tray->ExternalWidth(m_height, externalEnd - rightStart) : 0;
+    const int externalStart = externalEnd - externalWidth;
+    m_right[0] = showKbd ? Rect{nativeStart, 0, showKbd, m_height} : Rect{};
+    m_right[1] = {powerStart, 0, power, m_height};
+    m_right[2] = {groupStart, 1, width - groupStart, m_height - 2};
     m_center[1] = {middle, 0, clockWidth, m_height};
-    const int tempEnd = showKbd ? m_right[0].x : trayStart;
-    m_center[2] = m_showTemp && middle + clockWidth + badge + 5 <= tempEnd
+    m_center[2] = m_showTemp && middle + clockWidth + badge + 5 <= externalStart
         ? Rect{middle + clockWidth + 2, 0, badge, m_height} : Rect{};
     m_center[0] = m_showCpu && middle >= badge + 82
         ? Rect{middle - badge - 2, 0, badge, m_height} : Rect{};
@@ -301,7 +303,14 @@ void Bar::Redraw(bool forceFullRepaint)
     const bool layout = m_invalid || m_lastCenter != m_center || m_lastRight != m_right || m_leftWidth != leftWidth;
     const bool left = layout || leftKey != m_drawnLeft;
     const bool right = layout || m_drawnKeyboard != m_keyboard;
-    if (m_tray) m_tray->Reposition(trayEnd, m_height, trayWidth);
+    const unsigned nativeBackground = UiTheme::Mix(m_theme.background, m_theme.foreground, 6);
+    if (m_tray)
+    {
+        const int size = std::clamp(m_height - 6, 12, 24);
+        const int y = std::max(0, (m_height - size) / 2);
+        m_tray->Reposition(m_height, {externalStart, y, externalWidth, size},
+                           {powerStart - nativeWidth, y, nativeWidth, size}, nativeBackground);
+    }
     if (forceFullRepaint && !layout)
         XCopyArea(display, m_backing, m_window, m_gc, 0, 0, width, m_height, 0, 0);
     if (!left && !right && centerText == m_centerText)
@@ -381,12 +390,12 @@ void Bar::Redraw(bool forceFullRepaint)
     }
     if (right)
     {
-        fill(m_right[0], m_theme.background);
-        fill(m_right[1], m_theme.background);
+        // Replace the base pixels before blending the rounded edge again.
+        fill(m_right[2], m_theme.background);
+        fill(m_right[2], nativeBackground, 6);
         label(m_right[0], m_keyboard, m_theme.foreground);
         symbol({m_right[1].CenterX() - icon / 2, 0, icon, m_height}, "power", m_theme.foreground);
-        copy(m_right[0]);
-        copy(m_right[1]);
+        copy(m_right[2]);
     }
     if (layout) XCopyArea(display, m_backing, m_window, m_gc, 0, 0, width, m_height, 0, 0);
     XFlush(display);

@@ -9,7 +9,7 @@ import tempfile
 import time
 
 from PIL import Image, ImageDraw
-from Xlib import X, XK, display, error, protocol
+from Xlib import X, Xatom, XK, display, error, protocol
 from Xlib.ext import xtest
 
 WM, CTL = sys.argv[1:3]
@@ -117,13 +117,13 @@ def main(profile):
     lib.XOpenDisplay.restype = c_void_p
     lib.XkbLockGroup.argtypes = [c_void_p, c_uint, c_uint]
     lib.XkbLockGroup.restype = c_int
-    lib.XFlush.argtypes = [c_void_p]
+    lib.XSync.argtypes = [c_void_p, c_int]
     lib.XCloseDisplay.argtypes = [c_void_p]
 
     def layout(n):
         connection = lib.XOpenDisplay(None)
         assert connection and lib.XkbLockGroup(connection, 0x100, n)
-        lib.XFlush(connection)
+        lib.XSync(connection, False)
         lib.XCloseDisplay(connection)
 
     proc = start()
@@ -155,31 +155,54 @@ def main(profile):
         if not narrow:
             atom = dc.intern_atom
             owner = dc.get_selection_owner(atom('_NET_SYSTEM_TRAY_S0'))
-            icons = []
-            for _ in range(3):
+            def dock(role=None):
                 icon = root.create_window(0, 0, 16, 16, 0, X.CopyFromParent, X.InputOutput,
                                           background_pixel=0x275a75)
+                if role is not None:
+                    icon.change_property(atom('_KOHIKO_PANEL_TRAY_ROLE'), Xatom.CARDINAL, 32, [role])
                 owner.send_event(protocol.event.ClientMessage(window=owner, client_type=atom('_NET_SYSTEM_TRAY_OPCODE'),
                                  data=(32, [0, 0, icon.id, 0, 0])))
-                icons.append(icon)
-            dc.sync()
-            wait(lambda: all(icon.query_tree().parent != root for icon in icons), 'tray icons were not embedded')
+                dc.sync()
+                wait(lambda: icon.query_tree().parent != root, 'tray icon was not embedded')
+                return icon
+
+            icons = [dock()]
+            audio = dock(3)
+            icons.append(dock())
+            bluetooth = dock(2)
+            network = dock(1)
+            native = [network, bluetooth, audio]
             tray = icons[0].query_tree().parent
+            native_tray = audio.query_tree().parent
+            assert tray == owner and tray != native_tray and native_tray.query_tree().parent == bar
+            assert all(icon.query_tree().parent == native_tray for icon in native)
+            native_start = native_tray.get_geometry()
+            assert native_start.x + native_start.width == width - 26
+            icons.append(dock())
+            for group in (icons, native):
+                for a, b in zip(group, group[1:]):
+                    left, right = a.get_geometry(), b.get_geometry()
+                    assert 2 <= right.x - left.x - left.width <= 4, (left, right)
             bounds = tray.get_geometry()
-            assert bounds.x + bounds.width == width - 30, bounds
-            for a, b in zip(icons, icons[1:]):
-                left, right = a.get_geometry(), b.get_geometry()
-                assert 2 <= right.x - left.x - left.width <= 4, (left, right)
-            for i, icon in enumerate(icons):
-                ink = icon.create_gc(foreground=(0xffa774, 0x75d6af, 0xa18ff7)[i])
+            assert bounds.x + bounds.width < native_start.x
+            for i, icon in enumerate(icons + native):
+                ink = icon.create_gc(foreground=(0xffa774, 0x75d6af, 0xa18ff7)[i % 3])
                 icon.fill_rectangle(ink, 4, 4, 12, 12)
                 ink.free()
             dc.sync()
-            shot('panel-tray-spacing', bar)
-            for icon in icons:
+            shot('panel-tray-spacing', root)
+            crowded = [dock(99) for _ in range(width // 24)]
+            wait(lambda: tray.get_geometry().width > bounds.width, 'external tray did not expand')
+            actual = native_tray.get_geometry()
+            assert (actual.x, actual.width) == (native_start.x, native_start.width)
+            assert all(icon.query_tree().parent == tray for icon in crowded)
+            assert tray.get_geometry().x >= mid + 32, 'crowded tray overlapped the clock'
+            assert grab(bar, mid - 32, 2, 64, 21).tobytes() == clock
+            for icon in icons + native + crowded:
                 icon.destroy()
             dc.sync()
-            wait(lambda: not tray.query_tree().children, 'tray icons remained embedded')
+            wait(lambda: not tray.query_tree().children and not native_tray.query_tree().children,
+                 'tray icons remained embedded')
         for option, name, offset in [('bar.show_cpu', 'panel-no-cpu', -98),
                                      ('bar.show_cpu_temperature', 'panel-no-temperature', 43)]:
             span = (mid + offset, 2, 52, 21)

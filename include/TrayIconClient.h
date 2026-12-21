@@ -1,5 +1,7 @@
 #pragma once
 
+#include "PanelTrayRole.h"
+
 #include "Font.h"
 #include "UiTheme.h"
 
@@ -39,7 +41,7 @@ public:
     TrayIconClient(const TrayIconClient&) = delete;
     TrayIconClient& operator=(const TrayIconClient&) = delete;
 
-    bool Create(int iconSize = 22);
+    bool Create(int iconSize = 22, PanelTrayRole role = PanelTrayRole::External);
 
     // Called on every redraw (after any RequestRedraw()) with the
     // window this widget owns, already sized iconSize x iconSize -

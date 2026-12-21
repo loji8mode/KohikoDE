@@ -28,7 +28,7 @@ std::string CurrentIcon(const BluezClient& bluez)
 int main()
 {
     TrayIconClient tray;
-    if (!tray.Create(22))
+    if (!tray.Create(22, PanelTrayRole::Bluetooth))
         return 1;
 
     BluezClient bluez;

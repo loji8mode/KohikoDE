@@ -70,7 +70,7 @@ private:
     SystemTray* m_tray = nullptr;
     UiTheme m_theme;
     std::array<Rect, 3> m_center{}, m_lastCenter{};
-    std::array<Rect, 2> m_right{}, m_lastRight{};
+    std::array<Rect, 3> m_right{}, m_lastRight{};
     std::array<std::string, 3> m_centerText{};
     std::string m_drawnLeft, m_drawnKeyboard;
     int m_leftWidth = 0;

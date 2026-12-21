@@ -1,9 +1,11 @@
 #pragma once
 
+#include "PanelTrayRole.h"
 #include "Types.h"
 
 #include <X11/Xlib.h>
 
+#include <optional>
 #include <vector>
 
 namespace Kohiko
@@ -42,19 +44,10 @@ public:
     void Shutdown();
     void AttachTo(::Window bar);
 
-    // Called by Bar::Redraw() every time it redraws: repositions the
-    // container at the given trailing edge, and resizes docked icons if the bar's height
-    // changed (e.g. after a config reload).
-    void Reposition(
-        int rightEdge,
-        int barHeight,
-        int maxWidth = 32767
-    );
-
-    // Current pixel width of the docked-icons area (0 with no icons
-    // docked), so Bar knows how much space to leave for it when it
-    // positions the clock.
-    int Width() const;
+    // Use whole slots, with the native controls reserved before external icons.
+    int ExternalWidth(int barHeight, int limit) const;
+    int NativeWidth(int barHeight, int limit) const;
+    void Reposition(int barHeight, const Rect& external, const Rect& native, unsigned long nativeBackground);
 
     // Routes SYSTEM_TRAY_REQUEST_DOCK messages sent to the tray
     // window. Safe to call with any ClientMessage - messages not
@@ -102,14 +95,27 @@ private:
         ::Window icon
     );
 
-    void ReflowIcons();
+    struct Icon
+    {
+        ::Window window;
+        PanelTrayRole role;
+    };
 
-private:
+    struct Group
+    {
+        ::Window window = None;
+        Rect geometry;
+        std::vector<Icon> icons;
+    };
+
+    void ReflowIcons(const Group& group);
+    void PlaceGroup(Group& group, const Rect& geometry);
+    PanelTrayRole ReadRole(::Window icon) const;
 
     XConnection* m_connection = nullptr;
-
-    ::Window m_container = 0;
-    ::Window m_barWindow = 0;
+    ::Window m_barWindow = None;
+    Group m_external, m_native;
+    std::optional<unsigned long> m_nativeBackground;
 
     // _NET_SYSTEM_TRAY_S<screen> - who owns this selection *is* who
     // the tray is, per spec.
@@ -118,24 +124,10 @@ private:
     Atom m_managerAtom = 0;
     Atom m_orientationAtom = 0;
     Atom m_xembedAtom = 0;
-    Atom m_xembedInfoAtom = 0;
+    Atom m_roleAtom = None;
 
     bool m_ownsSelection = false;
-
-    std::vector<::Window> m_icons;
-
     int m_iconSize = 20;
-    int m_iconSpacing = 4;
-    int m_barHeight = 26;
-
-    // What the container was last actually positioned/sized to (see
-    // Reposition()'s own comment) - -1 so the very first call, however
-    // it computes out, is always treated as a real change.
-    int m_lastContainerX = -1;
-    int m_lastContainerY = -1;
-    int m_lastContainerWidth = -1;
-    int m_lastContainerHeight = -1;
-
 };
 
 }

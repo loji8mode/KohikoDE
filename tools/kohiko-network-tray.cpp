@@ -54,7 +54,7 @@ std::string CurrentIcon(const NetworkManagerClient& nm)
 int main()
 {
     TrayIconClient tray;
-    if (!tray.Create(22))
+    if (!tray.Create(22, PanelTrayRole::Network))
         return 1;
 
     NetworkManagerClient networkManager;

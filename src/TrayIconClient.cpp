@@ -51,7 +51,7 @@ TrayIconClient::~TrayIconClient()
     if (m_display) XCloseDisplay(m_display);
 }
 
-bool TrayIconClient::Create(int iconSize)
+bool TrayIconClient::Create(int iconSize, PanelTrayRole role)
 {
     m_iconSize = iconSize;
 
@@ -80,10 +80,7 @@ bool TrayIconClient::Create(int iconSize)
     // that resolves correctly whether this window is (briefly, before
     // TryDock() succeeds) still a direct child of the root window, or
     // (after docking) a child of SystemTray's own container, which is
-    // itself ParentRelative all the way up to the Bar window's real
-    // background_pixel - and keeps tracking it automatically even
-    // across a config reload that changes bar.background, with no
-    // extra work here. See Redraw()'s own comment for the other half
+    // supplies the shared native panel tint and updates on theme changes. See Redraw()'s own comment for the other half
     // of this: painting the background attribute alone isn't enough,
     // since this window is also unconditionally redrawn from
     // RequestRedraw() with no real Expose behind it at all.
@@ -107,6 +104,14 @@ bool TrayIconClient::Create(int iconSize)
     long xembedInfo[2] = { 0, kXembedMapped };
     XChangeProperty(m_display, m_window, xembedInfoAtom, xembedInfoAtom, 32,
         PropModeReplace, reinterpret_cast<unsigned char*>(xembedInfo), 2);
+
+    if (role != PanelTrayRole::External)
+    {
+        Atom roleAtom = XInternAtom(m_display, PANEL_TRAY_ROLE_PROPERTY, False);
+        auto value = static_cast<unsigned long>(role);
+        XChangeProperty(m_display, m_window, roleAtom, XA_CARDINAL, 32, PropModeReplace,
+                        reinterpret_cast<unsigned char*>(&value), 1);
+    }
 
     LoadTheme();
     const std::filesystem::path path = ConfigPath();

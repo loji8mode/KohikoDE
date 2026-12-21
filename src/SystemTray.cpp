@@ -24,6 +24,22 @@ namespace
     // The XEMBED protocol version Kohiko speaks - just enough of the
     // handshake for an icon to map itself and start drawing.
     constexpr long kXEmbedProtocolVersion = 0;
+
+    constexpr int kIconSpacing = 4;
+
+    int IconSize(int barHeight)
+    {
+        return std::clamp(barHeight - 6, 12, 24);
+    }
+
+    int FitWidth(size_t count, int barHeight, int limit)
+    {
+        const int size = IconSize(barHeight);
+        const int stride = size + kIconSpacing;
+        const int slots = std::min(static_cast<int>(count), (std::max(0, limit) + kIconSpacing) / stride);
+        return slots ? slots * stride - kIconSpacing : 0;
+    }
+
 }
 
 void SystemTray::Initialize(
@@ -44,7 +60,7 @@ void SystemTray::Initialize(
     m_managerAtom     = XInternAtom(display, "MANAGER", False);
     m_orientationAtom = XInternAtom(display, "_NET_SYSTEM_TRAY_ORIENTATION", False);
     m_xembedAtom      = XInternAtom(display, "_XEMBED", False);
-    m_xembedInfoAtom  = XInternAtom(display, "_XEMBED_INFO", False);
+    m_roleAtom        = XInternAtom(display, PANEL_TRAY_ROLE_PROPERTY, False);
 
     // Launcher.cpp gets per-pixel icon transparency by asking Imlib2
     // for a 1-bit shape mask and clipping XCopyArea with it - that
@@ -65,28 +81,19 @@ void SystemTray::Initialize(
     attrs.background_pixmap = ParentRelative;
     attrs.event_mask = 0; // icons paint themselves - we don't need Expose here
 
-    m_container = XCreateWindow(
-        display,
-        barWindow,
-        0, 0,
-        1, 1, // real size comes from Reposition()/ReflowIcons() once icons dock
-        0,
-        DefaultDepth(display, screen),
-        InputOutput,
-        DefaultVisual(display, screen),
-        CWBackPixmap | CWEventMask,
-        &attrs);
+    m_external.window = XCreateWindow(display, barWindow, 0, 0, 1, 1, 0, DefaultDepth(display, screen),
+                                      InputOutput, DefaultVisual(display, screen), CWBackPixmap, &attrs);
+    m_native.window = XCreateWindow(display, barWindow, 0, 0, 1, 1, 0, DefaultDepth(display, screen),
+                                    InputOutput, DefaultVisual(display, screen), CWBackPixmap, &attrs);
 
-    XMapWindow(display, m_container);
-
-    XSetSelectionOwner(display, m_selectionAtom, m_container, CurrentTime);
+    XSetSelectionOwner(display, m_selectionAtom, m_external.window, CurrentTime);
 
     // If another tray (a leftover Kohiko instance, a separate status
     // bar, ...) already owns this selection, back off entirely rather
     // than fight over it - two embedders racing for the same icons
     // would just bounce them back and forth.
     m_ownsSelection =
-        (XGetSelectionOwner(display, m_selectionAtom) == m_container);
+        (XGetSelectionOwner(display, m_selectionAtom) == m_external.window);
 
     if (!m_ownsSelection)
         return;
@@ -95,7 +102,7 @@ void SystemTray::Initialize(
 
     XChangeProperty(
         display,
-        m_container,
+        m_external.window,
         m_orientationAtom,
         XA_CARDINAL,
         32,
@@ -113,7 +120,7 @@ void SystemTray::Initialize(
     manager.format = 32;
     manager.data.l[0] = CurrentTime;
     manager.data.l[1] = static_cast<long>(m_selectionAtom);
-    manager.data.l[2] = static_cast<long>(m_container);
+    manager.data.l[2] = static_cast<long>(m_external.window);
 
     XSendEvent(
         display,
@@ -138,82 +145,106 @@ void SystemTray::Shutdown()
     if (m_ownsSelection)
         XSetSelectionOwner(display, m_selectionAtom, None, CurrentTime);
 
-    if (m_container)
-        XDestroyWindow(display, m_container);
-
-    m_container = 0;
-    m_icons.clear();
+    for (auto* group : {&m_external, &m_native})
+    {
+        if (group->window)
+            XDestroyWindow(display, group->window);
+        *group = {};
+    }
+    m_nativeBackground.reset();
 }
 
 void SystemTray::AttachTo(::Window bar)
 {
-    if (!m_connection || !m_container || m_barWindow == bar) return;
+    if (!m_connection || !m_external.window || m_barWindow == bar)
+        return;
     m_barWindow = bar;
     auto* display = m_connection->GetDisplay();
-    XReparentWindow(display, m_container, bar, 0, 0);
-    XMapWindow(display, m_container);
-    m_lastContainerX = -1;
+    for (const auto* group : {&m_external, &m_native})
+        XReparentWindow(display, group->window, bar, group->geometry.x, group->geometry.y);
 }
 
-void SystemTray::Reposition(
-    int rightEdge,
-    int barHeight,
-    int maxWidth)
+void SystemTray::Reposition(int barHeight, const Rect& external, const Rect& native,
+                            unsigned long nativeBackground)
 {
-    if (!m_ownsSelection || !m_connection || m_container == 0)
+    if (!m_ownsSelection)
         return;
-
-    if (barHeight != m_barHeight)
+    const int size = IconSize(barHeight);
+    if (size != m_iconSize)
     {
-        m_barHeight = barHeight;
-        m_iconSize = std::max(12, std::min(barHeight - 6, 24));
-        ReflowIcons();
+        m_iconSize = size;
+        ReflowIcons(m_external);
+        ReflowIcons(m_native);
     }
 
-    int width = std::min(Width(), std::max(0, maxWidth));
-    int x = std::max(0, rightEdge - std::max(1, width));
-    int y = std::max(0, (barHeight - m_iconSize) / 2);
-    int clampedWidth = std::max(width, 1);
-
-    // Only actually touch the X server if the geometry really changed
-    // - the same pattern Bar::Redraw() itself already uses for its own
-    // fast path. Reposition() runs on every single Bar redraw (any
-    // Expose the Bar gets forces one - see WindowManager::HandleExpose()),
-    // so without this an idle desktop reissues an identical
-    // XMoveResizeWindow() on every such redraw for no reason.
-    if (x == m_lastContainerX && y == m_lastContainerY &&
-        clampedWidth == m_lastContainerWidth && m_iconSize == m_lastContainerHeight)
-        return;
-
-    m_lastContainerX = x;
-    m_lastContainerY = y;
-    m_lastContainerWidth = clampedWidth;
-    m_lastContainerHeight = m_iconSize;
-
-    Display* display = m_connection->GetDisplay();
-
-    XMoveResizeWindow(
-        display,
-        m_container,
-        x,
-        y,
-        static_cast<unsigned int>(clampedWidth),
-        static_cast<unsigned int>(m_iconSize));
+    if (m_nativeBackground != nativeBackground)
+    {
+        m_nativeBackground = nativeBackground;
+        auto* display = m_connection->GetDisplay();
+        XSetWindowBackground(display, m_native.window, nativeBackground);
+        XClearWindow(display, m_native.window);
+        for (const auto& icon : m_native.icons)
+            XClearArea(display, icon.window, 0, 0, 0, 0, True);
+    }
+    PlaceGroup(m_external, external);
+    PlaceGroup(m_native, native);
 }
 
-int SystemTray::Width() const
+void SystemTray::PlaceGroup(Group& group, const Rect& geometry)
 {
-    if (m_icons.empty())
-        return 0;
+    if (geometry == group.geometry)
+        return;
+    auto* display = m_connection->GetDisplay();
+    if (geometry.width > 0)
+    {
+        XMoveResizeWindow(display, group.window, geometry.x, geometry.y, geometry.width, geometry.height);
+        if (group.geometry.width == 0)
+            XMapWindow(display, group.window);
+    }
+    else if (group.geometry.width > 0)
+    {
+        XUnmapWindow(display, group.window);
+    }
+    group.geometry = geometry;
+}
 
-    return static_cast<int>(m_icons.size()) * m_iconSize +
-           static_cast<int>(m_icons.size() - 1) * m_iconSpacing;
+int SystemTray::ExternalWidth(int barHeight, int limit) const
+{
+    return FitWidth(m_external.icons.size(), barHeight, limit);
+}
+
+int SystemTray::NativeWidth(int barHeight, int limit) const
+{
+    return FitWidth(m_native.icons.size(), barHeight, limit);
+}
+
+PanelTrayRole SystemTray::ReadRole(::Window icon) const
+{
+    Atom type = None;
+    int format = 0;
+    unsigned long count = 0, remaining = 0;
+    unsigned char* data = nullptr;
+    XGetWindowProperty(m_connection->GetDisplay(), icon, m_roleAtom, 0, 1, False, XA_CARDINAL,
+                       &type, &format, &count, &remaining, &data);
+    auto role = PanelTrayRole::External;
+    if (data)
+    {
+        if (type == XA_CARDINAL && format == 32 && count == 1 && remaining == 0)
+        {
+            auto value = *reinterpret_cast<unsigned long*>(data);
+            if (value >= static_cast<unsigned long>(PanelTrayRole::Network) &&
+                value <= static_cast<unsigned long>(PanelTrayRole::Audio))
+                role = static_cast<PanelTrayRole>(value);
+        }
+        XFree(data);
+    }
+    return role;
 }
 
 ::Window SystemTray::HandleClientMessage(
     const XClientMessageEvent& event)
 {
-    if (!m_ownsSelection || event.window != m_container)
+    if (!m_ownsSelection || event.window != m_external.window)
         return 0;
 
     if (event.message_type != m_trayOpcodeAtom || event.format != 32)
@@ -223,8 +254,7 @@ int SystemTray::Width() const
     {
         ::Window icon = static_cast<::Window>(event.data.l[2]);
 
-        if (icon != 0 &&
-            std::find(m_icons.begin(), m_icons.end(), icon) == m_icons.end())
+        if (icon && !IsDocked(icon))
         {
             DockIcon(icon);
             return icon;
@@ -245,12 +275,16 @@ void SystemTray::HandleWindowDestroyed(
 
 ::Window SystemTray::ContainerWindow() const
 {
-    return m_container;
+    return m_external.window;
 }
 
 bool SystemTray::IsDocked(::Window icon) const
 {
-    return std::find(m_icons.begin(), m_icons.end(), icon) != m_icons.end();
+    auto hasIcon = [icon](const Group& group) {
+        return std::any_of(group.icons.begin(), group.icons.end(),
+                           [icon](const Icon& item) { return item.window == icon; });
+    };
+    return hasIcon(m_external) || hasIcon(m_native);
 }
 
 void SystemTray::DockIcon(
@@ -276,10 +310,14 @@ void SystemTray::DockIcon(
     iconAttrs.background_pixmap = ParentRelative;
     XChangeWindowAttributes(display, icon, CWBackPixmap, &iconAttrs);
 
-    XReparentWindow(display, icon, m_container, 0, 0);
+    const auto role = ReadRole(icon);
+    auto& group = role == PanelTrayRole::External ? m_external : m_native;
+    XReparentWindow(display, icon, group.window, 0, 0);
 
-    m_icons.push_back(icon);
-    ReflowIcons();
+    auto where = std::upper_bound(group.icons.begin(), group.icons.end(), role,
+                                  [](PanelTrayRole value, const Icon& item) { return value < item.role; });
+    group.icons.insert(where, {icon, role});
+    ReflowIcons(group);
 
     XMapWindow(display, icon);
 
@@ -294,7 +332,7 @@ void SystemTray::DockIcon(
     notify.data.l[0] = CurrentTime;
     notify.data.l[1] = kXEmbedEmbeddedNotify;
     notify.data.l[2] = 0;
-    notify.data.l[3] = static_cast<long>(m_container);
+    notify.data.l[3] = static_cast<long>(group.window);
     notify.data.l[4] = kXEmbedProtocolVersion;
 
     XSendEvent(display, icon, False, NoEventMask, reinterpret_cast<XEvent*>(&notify));
@@ -304,35 +342,22 @@ void SystemTray::DockIcon(
 void SystemTray::UndockIcon(
     ::Window icon)
 {
-    auto it = std::find(m_icons.begin(), m_icons.end(), icon);
-
-    if (it == m_icons.end())
-        return;
-
-    m_icons.erase(it);
-    ReflowIcons();
+    for (auto* group : {&m_external, &m_native})
+        if (std::erase_if(group->icons, [icon](const Icon& item) { return item.window == icon; }))
+        {
+            ReflowIcons(*group);
+            return;
+        }
 }
 
-void SystemTray::ReflowIcons()
+void SystemTray::ReflowIcons(const Group& group)
 {
-    if (!m_connection)
-        return;
-
-    Display* display = m_connection->GetDisplay();
-
+    auto* display = m_connection->GetDisplay();
     int x = 0;
-
-    for (::Window icon : m_icons)
+    for (const auto& icon : group.icons)
     {
-        XMoveResizeWindow(
-            display,
-            icon,
-            x,
-            0,
-            static_cast<unsigned int>(m_iconSize),
-            static_cast<unsigned int>(m_iconSize));
-
-        x += m_iconSize + m_iconSpacing;
+        XMoveResizeWindow(display, icon.window, x, 0, m_iconSize, m_iconSize);
+        x += m_iconSize + kIconSpacing;
     }
 }
 
