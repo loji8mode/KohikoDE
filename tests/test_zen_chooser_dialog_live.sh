@@ -32,7 +32,7 @@ SETTINGS="${6:-$REPO_ROOT/kohiko-settings}"
 
 . "$SCRIPT_DIR/live/common.sh"
 
-live_require Xvfb
+live_require Xvfb xdotool
 [ -x "$CHOOSER" ] && [ -x "$INPUT" ] || { echo "SKIP: kohiko-choose-window / x11_input not built."; exit 0; }
 
 live_init 240
@@ -74,9 +74,16 @@ close_windows()
     while { inst_listed Navigator || inst_listed Toolkit; } && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
 }
 
-# SUPER+SHIFT+W: the choose_window binding, pressed for real.
+# Select the client intentionally before pressing the real shortcut.
+focused_window() { [ "$(xdotool getwindowfocus)" = "$1" ]; }
+
 open_chooser()
 {
+    selected=$(win_field "$1" id)
+    [ -n "$selected" ] && xdotool windowactivate "$selected" ||
+        { echo "FAIL: could not activate $1"; return 1; }
+    live_wait_for 60 focused_window "$selected" ||
+        { echo "FAIL: X11 did not focus $1"; return 1; }
     "$INPUT" key w super shift
     live_wait_for 80 dialog_listed || echo "  (note: the dialog never appeared)"
     sleep 0.4
@@ -101,12 +108,12 @@ windowrule=app:zen horizontal:left'
 live_start_wm
 
 open_browser
-open_pip                      # newest, so it holds focus
+open_pip
 check "$(win_field Toolkit role)" "PictureInPicture" "kohikoctl clients reports the PiP window's role as Kohiko read it from X11"
 check "$(win_field Toolkit type)" "utility" "...and its window type"
 check "$(win_field Navigator role)/$(win_field Navigator type)" "browser/normal" "the normal window: role browser, type normal"
 
-open_chooser
+open_chooser Toolkit || exit 1
 check_true "the dialog opened" dialog_listed
 
 # The dialog opens on 'Applies to' (this app has only a generic rule, so
@@ -132,7 +139,7 @@ open_browser                  # stays here, holds focus
 check "$(win_field Toolkit workspace)/$(win_field Toolkit floating)" "4/true" "a NEW PiP window follows the saved PiP rule (workspace 4, floating)"
 
 BEFORE_PIP=$(grep '^windowrule=app:zen role:PictureInPicture' "$CONF")
-open_chooser
+open_chooser Navigator || exit 1
 # This app now has a role-scoped rule, so the dialog opens on THIS
 # window's own role (no kind was picked by the test): 3, Down, Right.
 key 3 Down Right Return
@@ -161,13 +168,13 @@ echo "== 4. Reopening loads the saved rule; saving unchanged preserves role/type
 "$KOHIKOCTL" dispatch workspace 4 >/dev/null; sleep 0.3
 open_pip                      # on workspace 4 now: visible and focused
 CONF_BEFORE=$(cksum < "$CONF")
-open_chooser
+open_chooser Toolkit || exit 1
 check_true "the dialog opened for the PiP window" dialog_listed
 key Return                    # no change at all
 finish_dialog
 check "$(cksum < "$CONF")" "$CONF_BEFORE" "reopen + Enter without changing anything: the config is byte-identical (the PiP rule kept its role and values)"
 
-open_chooser
+open_chooser Toolkit || exit 1
 key Escape
 finish_dialog
 check "$(cksum < "$CONF")" "$CONF_BEFORE" "Escape: nothing written"
@@ -177,7 +184,7 @@ close_windows
 echo "== 5. Reset acts on one kind only =="
 
 open_pip
-open_chooser
+open_chooser Toolkit || exit 1
 key Delete
 finish_dialog
 check "$(grep -c 'role:PictureInPicture' "$CONF")" "0" "Reset on the PiP dialog deletes the PiP rule"
@@ -189,7 +196,7 @@ close_windows
 echo "== 6. Choosing 'All windows' for a PiP window edits the generic rule, not a role rule =="
 
 open_pip
-open_chooser
+open_chooser Toolkit || exit 1
 # Opens on role PictureInPicture (per-kind rules exist, none for PiP now).
 # Left -> All windows; 2 -> workspace 2 for THAT kind; Enter.
 key Left 2 Return
