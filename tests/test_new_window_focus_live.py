@@ -125,6 +125,16 @@ def run(folder):
             assert pointer() == (115, 130)
             keys(first)
 
+            move(640, 360)
+            focused(floats[-1], 'mouse crossing did not focus the visible floater')
+            hovered = client('FloatProbe')
+            wait(lambda: mapped(hovered), 'float under the pointer did not map')
+            assert root.query_pointer().child == hovered
+            focused(hovered, 'new ordinary float under a stationary pointer did not receive focus')
+            keys(hovered)
+            move(115, 130)
+            focused(first, 'pointer return did not focus the underlying tile')
+
             second = client('SecondTile')
             wait(lambda: mapped(second), 'second tile did not map')
             assert root.query_pointer().child == first, 'fixture must leave the pointer over the first tile'
