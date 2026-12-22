@@ -1,6 +1,6 @@
 # KohikoDE Unified
 
-**Current version: 1.0.0**
+**Current version: 1.0.0** · [Official Website & Live Demo](https://loji8mode.github.io/kohikode-website/) · [Latest Release (`v1.0.0`)](https://github.com/loji8mode/KohikoDE/releases/tag/v1.0.0) · [Documentation](https://loji8mode.github.io/kohikode-website/#/docs)
 
 KohikoDE is a lightweight X11 desktop environment for Arch Linux built around a single C++20 BSP window manager with two placement modes (**Rules** and **Adaptive**). It includes a panel, XEmbed system tray, application launcher, file search, notepad, lock screen, clipboard keeper, compact desktop notifications, and native Settings, Audio, Network and Bluetooth applications.
 
