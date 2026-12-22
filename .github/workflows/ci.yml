@@ -75,8 +75,37 @@ jobs:
             echo "/tmp/ci-bin" >> "$GITHUB_PATH"
           fi
 
+      - name: Configure glycin container fallback for XPM decoding (if needed)
+        run: |
+          mkdir -p /tmp/ci-bin
+          probe_xpm() {
+            python3 - <<'EOF'
+          import tempfile, gi
+          gi.require_version('GdkPixbuf', '2.0')
+          from gi.repository import GdkPixbuf
+          with tempfile.NamedTemporaryFile('w', suffix='.xpm') as f:
+              f.write('/* XPM */\nstatic char * icon[] = {\n"2 2 1 1",\n"a c #e31b95",\n"aa",\n"aa"};\n')
+              f.flush()
+              pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(f.name, 24, 24, True)
+              px = pb.get_pixels()
+              assert pb.get_width() == 24 and pb.get_height() == 24
+              print(f"XPM probe OK: {pb.get_width()}x{pb.get_height()} rgb=({px[0]},{px[1]},{px[2]})")
+          EOF
+          }
+          if ! probe_xpm; then
+            echo "Default bwrap sandbox failed inside container; installing /tmp/ci-bin/bwrap fallback for glycin"
+            cat <<'EOF' > /tmp/ci-bin/bwrap
+          #!/bin/sh
+          echo 'bwrap: No permissions to create a new namespace' >&2
+          exit 1
+          EOF
+            chmod +x /tmp/ci-bin/bwrap
+            echo "/tmp/ci-bin" >> "$GITHUB_PATH"
+            PATH="/tmp/ci-bin:$PATH" probe_xpm
+          fi
+
       - name: Run unit tests via CTest (non-hardware subset)
         run: |
           fc-match sans-serif
-          GLYCIN_DISABLE_SANDBOX=1 PATH="/tmp/ci-bin:$PATH" xvfb-run -a ctest --test-dir build-cmake --output-on-failure --timeout 120 \
+          PATH="/tmp/ci-bin:$PATH" xvfb-run -a ctest --test-dir build-cmake --output-on-failure --timeout 120 \
             -E 'PipeWire|NetworkManager|BlueZ'
