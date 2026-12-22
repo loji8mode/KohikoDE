@@ -22,7 +22,7 @@ jobs:
             git make cmake ninja pkgconf gcc \
             libx11 libxext libxft fontconfig imlib2 pam libxrandr libxss \
             dbus glib2 gdk-pixbuf2 sqlite shared-mime-info xdg-utils \
-            libpipewire pipewire librsvg cairo ttf-dejavu \
+            libpipewire pipewire librsvg cairo ttf-dejavu noto-fonts \
             xorg-server-xvfb xorg-xauth xorg-xprop xorg-xwininfo xorg-xrandr xorg-setxkbmap xdotool \
             python python-xlib python-pillow python-dbus python-gobject
 
@@ -77,5 +77,6 @@ jobs:
 
       - name: Run unit tests via CTest (non-hardware subset)
         run: |
-          PATH="/tmp/ci-bin:$PATH" xvfb-run -a ctest --test-dir build-cmake --output-on-failure --timeout 120 \
+          fc-match sans-serif
+          GLYCIN_DISABLE_SANDBOX=1 PATH="/tmp/ci-bin:$PATH" xvfb-run -a ctest --test-dir build-cmake --output-on-failure --timeout 120 \
             -E 'PipeWire|NetworkManager|BlueZ'
