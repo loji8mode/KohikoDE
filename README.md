@@ -166,9 +166,37 @@ A complete build includes 12 binaries plus the session script and private opener
 
 **Do not run the 0.23.0 Arch installer.** It could upgrade Xorg in isolation. See the [input failure investigation](docs/INSTALLATION-INCIDENT.md). A working desktop needs no reinstall for this correction.
 
-### Native Arch package & migration
+### Native Arch package & signed Pacman repository
 
-Packaging files for `kohikode-1.0.0-1-x86_64.pkg.tar.zst`, AUR (`kohikode` / `kohikode-bin`), and a signed Pacman repository are prepared under [`packaging/arch/`](packaging/arch/). If migrating from a manual `/usr/local` installation, read [packaging/arch/MIGRATION.md](packaging/arch/MIGRATION.md) first so stale `/usr/local/bin/kohiko*` binaries do not shadow `/usr/bin/kohiko*`. Existing wallpaper paths under `/usr/local/share/kohiko/wallpapers/` automatically fall back to `/usr/share/kohiko/wallpapers/` when the manual directory is removed.
+Install `kohikode` directly from the official signed Pacman repository (Arch Linux `x86_64`, `SigLevel = Required DatabaseRequired`):
+
+```sh
+# 1. Download and verify the public signing key fingerprint
+curl -fsSL https://loji8mode.github.io/kohikode-repo/kohikode-repo.asc -o /tmp/kohikode-repo.asc
+gpg --show-keys --with-fingerprint /tmp/kohikode-repo.asc
+# Expected: F217 28F8 D5F8 E040 5F07  BCF2 4DD3 1BD3 2B75 B10B
+
+# 2. Trust the key in Pacman's keyring
+sudo pacman-key --add /tmp/kohikode-repo.asc
+sudo pacman-key --lsign-key F21728F8D5F8E0405F07BCF24DD31BD32B75B10B
+rm -f /tmp/kohikode-repo.asc
+
+# 3. Add the repository to /etc/pacman.conf
+sudo tee -a /etc/pacman.conf <<'EOF'
+
+[kohikode]
+SigLevel = Required DatabaseRequired
+Server = https://loji8mode.github.io/kohikode-repo/$arch
+EOF
+
+# 4. Sync with a full system upgrade and install
+sudo pacman -Syu
+sudo pacman -S kohikode
+```
+
+Direct `.pkg.tar.zst` downloads and `SHA256SUMS` are also available on the [`v1.0.0` release page](https://github.com/loji8mode/KohikoDE/releases/tag/v1.0.0) (`sudo pacman -U ./kohikode-1.0.0-1-x86_64.pkg.tar.zst`). Packaging files live under [`packaging/arch/`](packaging/arch/); AUR publication (`kohikode` / `kohikode-bin`) is temporarily postponed while new AUR account registration is closed.
+
+If migrating from a manual `/usr/local` installation, read [packaging/arch/MIGRATION.md](packaging/arch/MIGRATION.md) first so stale `/usr/local/bin/kohiko*` binaries do not shadow `/usr/bin/kohiko*`. Existing wallpaper paths under `/usr/local/share/kohiko/wallpapers/` automatically fall back to `/usr/share/kohiko/wallpapers/` when the manual directory is removed.
 
 ### Arch preflight
 

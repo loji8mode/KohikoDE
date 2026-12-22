@@ -23,7 +23,7 @@ jobs:
             libx11 libxext libxft fontconfig imlib2 pam libxrandr libxss \
             dbus glib2 gdk-pixbuf2 sqlite shared-mime-info xdg-utils \
             libpipewire pipewire librsvg cairo ttf-dejavu \
-            xorg-server-xvfb xorg-xauth xorg-xprop xorg-xwininfo xdotool \
+            xorg-server-xvfb xorg-xauth xorg-xprop xorg-xwininfo xorg-xrandr xorg-setxkbmap xdotool \
             python python-xlib python-pillow python-dbus python-gobject
 
       - uses: actions/checkout@v4
@@ -54,7 +54,28 @@ jobs:
           cmake -S . -B build-cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build-cmake -j"$(nproc)"
 
+      - name: Configure Xvfb CRTC geometry wrapper (Xvfb 26.1+)
+        run: |
+          if /usr/bin/Xvfb -help 2>&1 | grep -q -- '-crtcs'; then
+            mkdir -p /tmp/ci-bin
+            cat <<'EOF' > /tmp/ci-bin/Xvfb
+          #!/usr/bin/python3
+          import os, sys
+          args = sys.argv[1:]
+          if "-screen" in args and "-crtcs" not in args:
+              idx = args.index("-screen")
+              if idx + 2 < len(args):
+                  parts = args[idx + 2].split("x")
+                  if len(parts) == 3:
+                      width, height, _ = parts
+                      args.extend(["-crtcs", f"1@{width}x{height}"])
+          os.execv("/usr/bin/Xvfb", ["/usr/bin/Xvfb", *args])
+          EOF
+            chmod +x /tmp/ci-bin/Xvfb
+            echo "/tmp/ci-bin" >> "$GITHUB_PATH"
+          fi
+
       - name: Run unit tests via CTest (non-hardware subset)
         run: |
-          xvfb-run -a ctest --test-dir build-cmake --output-on-failure --timeout 120 \
+          PATH="/tmp/ci-bin:$PATH" xvfb-run -a ctest --test-dir build-cmake --output-on-failure --timeout 120 \
             -E 'PipeWire|NetworkManager|BlueZ'
