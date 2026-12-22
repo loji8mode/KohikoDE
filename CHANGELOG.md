@@ -1,4 +1,579 @@
-# Changelog
+# KohikoDE Unified changelog
+
+## Version 1.0.0
+
+Release date: 2026-12-21
+
+KohikoDE Unified 1.0.0 promotes the physically accepted 0.23.8.3 desktop to the first stable release without changing core window-management behavior, visual design, or configuration compatibility.
+
+- Promote accepted 0.23.8.3 (unified focus policy, Rules & Adaptive modes, smart-border preservation, lock-screen privacy, compact notifications, grouped panel & tray recovery, non-blocking IPC, and Telegram X11 enumeration compatibility) to stable 1.0.0.
+- Parameterize `Makefile` and `CMakeLists.txt` with `PREFIX` (default `/usr/local`) and `LIBEXECDIR` / `KOHIKO_LIBEXECDIR` to support native Arch Linux `/usr` packaging while keeping `/usr/local` installs byte-identical.
+- Install KohikoDE's MIT license and bundled Lucide/Feather notices to `<prefix>/share/licenses/kohikode/` in both Make and CMake builds.
+- Update `scripts/kohiko-session` to locate the private `xdg-open` bridge under either `../lib/kohiko` (Arch package) or `../libexec/kohiko` (`/usr/local` install).
+- Add a seamless wallpaper path fallback in `WallpaperManager::ResolveFor()` between `/usr/local/share/kohiko/wallpapers/` and `/usr/share/kohiko/wallpapers/` so existing user configs keep working across manual-to-package migration.
+- Exclude repository-maintenance files (`AGENTS.md`, `.gitattributes`) from release source archives via `.gitattributes`.
+- Add native Arch Linux packaging definitions (`packaging/arch/`), manual-to-package migration documentation, third-party license notices (`THIRD_PARTY_NOTICES.md`), and GitHub Actions workflows (`.github/workflows/`, with package and release workflows strictly manual).
+- Verify against the full Make, CTest, Clang ASan/UBSan, version-consistency, mocked Arch installer, paired benchmark, and isolated disposable-root Pacman installation/upgrade/removal suites.
+
+## Version 0.23.8.3
+
+Release date: 2026-12-21
+
+- Unify focus policy behind shared helpers (`FocusFollowsMouse()`, `ActiveModalWindow()`, `PointerFocusTarget()`) across `Manage`, `Focus`, `FocusNextAvailableOn`, `HandleEnterNotify`, `HandlePointerMotion`, `UpdateFocusedMonitorFromPointer`, `SyncFocusToPointer`, `ProtectPointerFocusFrom`, `HandleFocusIn`, `FocusMonitor`, `FocusMonitorCommand`, `EndFloatingDrag`, `EndFloatingResize`, `ApplyState`, `BeginPointerAction`, and lock-screen unlock.
+- Fix the workspace-switching focus regression under `focus_follows_mouse=true`: `FocusNextAvailableOn` now resolves focus against the current pointer position after mapping and arranging the destination workspace, using workspace focus history as the fallback when no eligible client is under the pointer (and always in click-to-focus mode).
+- Warp pointer before resolving destination focus in `FocusMonitorCommand`, preserve lock-screen and modal focus guards consistently, keep `m_lastPointerX`/`m_lastPointerY` synchronized across motion/map/sync/focus transitions, and reconcile pointer focus after floating drag/resize and un-fullscreen/un-maximize state changes.
+- Expand live X11 regression coverage across `test_new_window_focus_live.py`, `test_workspace_focus_live.py`, and `test_notifications_live.py` covering the full Stage 8.3 matrix including workspace pointer moves, history fallback, keyboard directional focus, minimize/restore, move-to-workspace, close, dual-output `focusmonitor`, click-to-focus borders, inactive-workspace Discord notifications/urgency, and blocked unsolicited source-1 activation.
+
+## Version 0.23.8.2
+
+Release date: 2026-12-21
+
+- Set the focused window's border color even when smart borders hide it, so the active color appears when a second tile opens.
+- Apply focus-follows-mouse to timestamped startup activation after launcher selection, including application requests from FeatherPad.
+
+## Version 0.23.8.1
+
+Release date: 2026-12-21
+
+- Keep keyboard focus under the stationary pointer when a newly launched application sends an untimestamped startup activation request. Restore focus before dispatching launcher selections.
+- Stack managed windows below the lock cover before mapping or raising them, including when autostart runs while locked.
+- Pause visible notification timeouts, queue incoming notifications and native Audio toasts while the desktop is locked, and resume delivery after unlocking.
+
+## Version 0.23.8
+
+Release date: 2026-12-21
+
+- Resolve focus for newly opened windows from the actual X11 pointer when focus follows the mouse. Preserve dialogs, explicit activation and workspace focus history.
+- Give the keyboard-driven window rule chooser modal focus on its target client.
+- Group native panel controls at the right of third-party tray icons and keep power at the far edge.
+- Preserve embedded tray windows across window manager restarts.
+- Keep X11 events and other commands responsive while an IPC client is still writing its request or reading its reply.
+
+## Version 0.23.7.2
+
+Release date: 2026-12-21
+
+- Publish the standard NORMAL type first for managed X11 windows with Qt's KDE frameless hint and NORMAL fallback. The change restores Telegram enumeration in the tested Discord Electron 44.13.2 runtime in both Rules and Adaptive modes while preserving both atoms.
+- Expand live X11 and unit regression coverage (`test_windowclassification`, `test_native_capture_live`) verifying dialogs, utilities, notifications, docks, 3-atom lists and override-redirect helpers remain untouched and properly classified.
+- Complete isolated off-screen parking and native workspace-sharing investigations (including real Telegram, Zen Browser, Electron, `ShapeInput`, `XGrabKeyboard`/`XGrabPointer`, `HandleFocusIn` child-subwindow focus escape, dual-output coordinates and XRandR screen enumeration), retain workspace unmapping, and benchmark against `0.23.7.1`. See `docs/STAGE-7.2.md`.
+
+## Version 0.23.7.1
+
+Release date: 2026-12-21
+
+- Centered the lock password mask and placeholder by their rendered glyph bounds.
+- Removed the 0.23.7 capture relay and added cleanup for its two known install files.
+- Publish current EWMH desktop membership and clear stale ICCCM/EWMH properties when a client withdraws.
+- Documented the observed Telegram metadata, X11 capture lifecycle and remaining Discord verification gaps.
+
+## Version 0.23.7
+
+Release date: 2026-12-20
+
+- Added opt-in X11 monitor, window and visible-workspace previews with the active cursor theme and cooperative lock-screen exclusion.
+- Redesigned the clock’s date popup, removed CPU and keyboard hover details, and adjusted right-hand panel spacing.
+- Redesigned the lock screen’s typography and rounded password field, with contrast measured behind the larger clock and date.
+- Sized desktop notifications from their actual message, icons and actions, with compact avatars and cached visuals.
+- Synchronized X11 and EWMH focus during workspace changes, restored per-workspace focus and preserved focus on unaffected outputs.
+- Added dual-output X11 capture and focus tests. Discord preview and receiver verification remain pending.
+
+## Version 0.23.6.1
+
+Release date: 2026-12-20
+
+- Added live clock and date format selectors and a custom format editor.
+- Added XKB layout and variant selection, structured keyboard and mouse bindings, shortcut recording and conflict checks.
+- Added startup application and workspace selection, with verified tray launch support and process-tracked minimization.
+- Added wallpaper previews, a local image browser and graphical monitor and workspace overrides.
+
+## Version 0.23.6
+
+Release date: 2026-12-20
+
+- Center the panel clock on each output and add configurable CPU, temperature and keyboard indicators.
+- Render workspace, system tray and power controls with Cairo and Lucide.
+- Keep Audio, Bluetooth and Network tray popups live and preserve per-stream Audio controls.
+- Select lock-clock and date colors from the rendered wallpaper behind them.
+
+## Version 0.23.5.2
+
+Release date: 2026-12-20
+
+- Render native controls and popup surfaces with Cairo coverage and use cached Lucide icons.
+- Serve desktop notifications over the session bus with rounded cards, application icons, images, actions and dismissal.
+- Add live global and per-application notification preferences, timeout override, preview and defaults.
+
+## Version 0.23.5.1
+
+Release date: 2026-12-19
+
+- Add proportional native typography, theme-derived controls and outline device icons.
+- Redesign Settings pages and add a native chooser for search locations and exclusions.
+- Refine the compact launcher and group device controls in Audio, Bluetooth and Network.
+- Anchor keyboard-accessible device popups to their corresponding tray icons.
+- Refresh native chooser, password and notification presentation.
+
+## Version 0.23.5
+
+Release date: 2026-12-19
+
+- Restore the compact launcher and keep explicit dimensions. Separate application ranking from cancellable local filename queries.
+- Index personal storage asynchronously with SQLite, inotify and mount notifications. Configure locations, exclusions and rebuilding in Settings.
+- Add an immediate **Search files and folders** switch in **Launcher & Search**. Applications-only mode stops file work and preserves the index for resume.
+- Share Unicode editing, clipboard handling, keyboard navigation and colors. Add the native HEX, RGB and HSV picker.
+- Add a native Open With dialog for explicit requests, with Just Once and Always.
+- Update audio sliders in place, show playback streams, defer device snapshots and confirm Bluetooth pairing and removal.
+- Validate SQLite in the existing read-only installer preflight.
+
+## Version 0.23.4
+
+Release date: 2026-12-19
+
+- Publish launcher results independently from the file scan and refresh open views after app changes.
+- Search localized and original names, desktop IDs and keywords with Unicode folding and stronger exact-match priority.
+- Resolve layered icon themes and physical sizes. Rasterize visible icons off the X11 thread with bounded caching and live invalidation.
+- Reuse a backing pixmap, clip text, preserve icon aspect and restore only the blinking caret. Keep navigation within visible rows.
+- Exercise one-time and remembered file choices through the existing Open With interface.
+
+## Version 0.23.3
+
+Release date: 2026-12-18
+
+- Share desktop ID discovery, localized metadata, Flatpak exports, icons and incremental cache refresh between the launcher, Settings and Open With.
+- Add Default Applications and `kohiko-open` for MIME types, external links, explicit handler selection, registered actions and D-Bus activation.
+- Publish the X11 session environment to activation services and route ordinary session calls to xdg-open through a private bridge. Preserve explicit user defaults and custom openers.
+- Keep Arch dependency checks local and test the separation of build and install targets.
+
+## Version 0.23.2
+
+Release date: 2026-12-18
+
+- Order overlapping floating clients by their geometry and stable focus history. Keep dialogs above their parents across workspace and mode changes.
+- Handle maximization, fullscreen, activation and iconification through shared X11 state and input routing. Restore the original floating rectangle or BSP slot.
+- Remember manual floating sizes across sessions in both modes. Match application, instance, role and type. Use `kohikoctl preferences` to inspect, edit and reset stored preferences.
+- Learn workspace, monitor, mode, size, floating alignment and relative tiled placement independently from recent manual choices. Keep the existing class data compatible and manual rules separate.
+- Added Xvfb tests for real focus, stacking, geometry and input delivery. Retained the local-only Arch installer checks.
+
+## Version 0.23.1
+
+Release date: 2026-12-18
+
+- Removed package transactions from the Arch installer after a server-only Xorg upgrade disrupted graphical input. Dependencies are provisioned separately. Run `scripts/install-arch.sh --check` for a read-only report.
+- Added local dependency, Xorg and build checks before installation, plus mocked installer tests in Make and CTest. See [the incident report](docs/INSTALLATION-INCIDENT.md).
+
+## Version 0.23.0
+
+Release date: 2026-12-18
+
+- Combined Rules 0.22.1 with the clipboard keeper and Adaptive 0.21.13. Settings now selects Rules or Adaptive live. The mode persists in the existing config.
+- Kept window rules and the workspace, monitor, session and BSP machinery shared. Preserved per-client Adaptive votes across switches and cleared them on unmanage.
+- Replaced the old deletion of Adaptive settings and data with backed-up migration. Added bounded numeric validation and private atomic writes.
+- Preserved the candidate config and state path overrides. Retained the standalone clipboard keeper and removed duplicate owner polling on XFixes.
+- Fixed native UI font teardown and missing test link dependencies. Added mode switching, migration, lifecycle and native app regressions. Removed the obsolete prohibition on Adaptive code.
+- Excluded nested sessions, transfer bridges and private input experiments. See ARCHITECTURE.md and TESTING.md for scope and limitations.
+
+## Earlier Rules history
+
+## Clipboard keeper patch (based on Rules 0.22.1)
+
+- Added standalone `kohiko-clipboard` X11 session manager: clipboard retention
+  after the copying application exits; common text/image/file-reference MIME
+  targets, XFixes notifications, INCR, CLIPBOARD_MANAGER SAVE_TARGETS.
+- Added 20-item RAM-only clipboard history with `--history`, `--pick`,
+  `--status` and `--clear` commands; no disk persistence of copied contents.
+- Added XDG autostart and Make/CMake install support without modifying WM
+  input handling. Added controlled Xvfb owner-exit and INCR regression tests.
+
+## Version 0.22.1
+
+Release date: 2026-10-29
+
+Kohiko Rules - the 0.22.0 line (explicit Window Rules; nothing learns
+from where you put windows). A fix-and-polish release: independent rules
+for a browser and its Picture-in-Picture window, the Launcher and
+workspace switching, the native tray apps, and floating-window stacking.
+No setting was added or removed, existing `windowrule=` lines behave as
+before, and no adaptive placement came back.
+
+### Fixed
+- **A browser and its Picture-in-Picture window can now have independent
+  Window Rules - through the normal dialog and Settings, not only by
+  hand-editing.** The matching engine was already correct (a role/type
+  rule only matches a window that really has that role/type; the more
+  specific rule wins whatever the file order). The two windows collided
+  in the *user-facing* layer: the shipped `Super+Shift+W choose_window`
+  binding opened the dialog with no way to say *which windows* the rule
+  was for, so it always edited the single application-wide
+  `app:zen` rule - from the normal window and from the
+  Picture-in-Picture window alike, each overwriting the other. Choosing
+  a kind existed only as a `--scope` command-line option / a
+  `choose_window role` binding that no default config had; the dialog
+  showed neither the window's role/type nor the selectors it was about
+  to write; and Settings had no role/type cells at all. Now:
+  - The dialog has an **Applies to** row - `All windows`, `role <R>`,
+    `type <T>`, `role <R> + type <T>`, offered according to what the
+    window actually declared - and shows the window's class, instance,
+    role and type plus the exact selectors being written
+    (`Rule matches: app:zen role:PictureInPicture ...`), updating as you
+    change the kind. Each kind keeps its own saved values; **Save and
+    Reset act on the selected kind only** and never touch another kind's
+    rule or the application-wide one. It opens on the rule that applies
+    to the window (the most specific saved one); if the application
+    already has role/type rules and this window's kind has none, on that
+    window's own role rather than on the application-wide rule;
+    otherwise on `All windows`, as before.
+  - **Settings > Window Rules** has a `role:` cell and a `Type:` button
+    per rule (and a `Window kind:` caption), so a normal-window rule, a
+    Picture-in-Picture rule and an application-wide rule can be created,
+    edited and deleted there. Editing any other cell keeps the rule's
+    role and type; deleting one rule leaves the others.
+  - Kohiko now re-reads a window's `WM_CLASS`, `WM_WINDOW_ROLE` and
+    `_NET_WM_WINDOW_TYPE` when the client changes them, and again when
+    the dialog is opened for it. It used to keep the values it saw when
+    the window first appeared, so a dialog could be opened with a stale
+    role. (Rules themselves are still decided once, when a window is
+    first managed - a window is not moved because its role changed
+    later.)
+  - `WM_WINDOW_ROLE` written with a trailing NUL byte (some toolkits do)
+    no longer yields a role that differs invisibly from the one in a
+    rule.
+  - Diagnosis: `kohikoctl clients` and `kohikoctl activewindow` now
+    report each window's `role` and `type` (what Kohiko read from X11),
+    and the log says which rules matched a newly managed window and
+    which rules written for the same application did *not* (a role/type
+    mismatch is the usual reason), e.g. `window 123 (class "zen",
+    instance "Toolkit", role "PictureInPicture", type "utility") matched
+    2 window rule(s), least specific first: ...`.
+- **Floating windows no longer vanish under a tile you carried across
+  them.** Dragging a tiled window (Super+drag) raises it above everything
+  so it can be carried; when it was dropped with no swap target - on its
+  own slot, on a gap, on a floating window - the snap-back never restacked
+  it, so it stayed above every floating window it overlapped. The floating
+  window's geometry had not changed and it came back the moment anything
+  else triggered a layout (a workspace switch, another window opening),
+  which looked like a repaint bug. It was stacking: the tile is now put
+  back under the floating tier at the drop (one `ConfigureWindow`, no
+  round trip, no floating window touched). Along the way the floating
+  windows now keep a stable order of their own (most recently raised on
+  top) instead of being re-raised in repository order on every layout -
+  two overlapping floating windows used to swap places on a workspace
+  round trip - and Super+drag grabs the floating window that is actually
+  on top.
+- **Global shortcuts work while the Launcher is open.** SUPER+3 typed a
+  "3" into the Launcher instead of switching workspace: every key press
+  was offered to the Launcher first, including the shortcuts Kohiko had
+  grabbed. A key that is one of your configured `bind=` shortcuts now goes
+  to Kohiko; everything else - digits, letters, Enter, Escape, arrows -
+  is still the Launcher's.
+- **The Launcher follows a workspace switch.** Switching workspace with it
+  open keeps its query, selection and keyboard focus, moves it to the
+  monitor that is focused now, and - this was the stale state - gives
+  focus back, when it closes, to a window on the workspace you are on, not
+  to the (now hidden) window from where it was opened. A window started
+  from the Launcher opens on the workspace you are on when the window
+  appears (never on the Launcher's original one); an explicit
+  `workspace:` Window Rule still wins.
+- **The Launcher launches exactly what Enter accepted.** The selection is
+  captured once as an immutable `LaunchRequest` (command/path as values)
+  and submitted exactly once; nothing typed afterwards can change it.
+- **Taskbar workspace numbers are clickable.** Left-click number N =
+  workspace N, through the same transition as SUPER+N (an open Launcher
+  follows). Hit boxes tile the strip exactly (`BarLayout.h`, shared by
+  drawing and hit testing); right/middle clicks and clicks beside the
+  numbers do nothing.
+- **Native tray icons share one mouse contract**: left click opens or
+  raises the main window, right click opens the quick-action menu
+  (`TrayInteraction`). Network and Bluetooth had the two swapped relative
+  to audio. Also: a tray menu action no longer runs while the menu still
+  holds the pointer and keyboard grabs (a slow action froze the whole
+  desktop's input with the menu on screen); the menu is kept on screen and
+  is not shown if it cannot take the pointer; a quick second click on the
+  icon no longer runs the menu's first item; the single-instance lock is
+  atomic (`flock`) - eight simultaneous starts used to occasionally leave
+  two instances, and three quick clicks on a tray icon started three
+  processes; the tray no longer leaves its icon blank for up to a timer
+  interval after a menu closes (events parked in Xlib's queue by an X
+  round trip in a timer callback were only noticed after the next
+  `poll()` wake-up).
+- **Native control windows stay usable during slow operations.**
+  Bluetooth pair/connect/forget/trust/power/scan and NetworkManager
+  connect/disconnect/VPN/radio/scan ran as synchronous D-Bus calls on the
+  window's event loop (a Bluetooth connect can take 15 s, pairing 30 s;
+  connecting to a Wi-Fi network reads every saved profile and may wait on
+  a keyring prompt) and swallowed every error. They now run on worker
+  threads with private D-Bus connections (`OperationWorker`,
+  `DBusOperationQueue`), complete through an eventfd the loop already
+  polls (no timer), show "Working..." and disable the control meanwhile,
+  refuse a duplicate of an operation already running, and report failures
+  on the device/network and as a desktop notification. The adapter/radio
+  controls run on their own lane so a connect never delays them. Closing
+  the window never waits for a running operation. PipeWire (audio) was
+  not the problem: its operations are already asynchronous and
+  fd-driven.
+- `UiWindow::Run()` only looked at Xlib's event queue after `poll()`
+  reported new socket data, so a close request (or move/resize) parked
+  there by an X round trip inside a timer/fd callback was ignored until
+  some unrelated event arrived. It now drains the queue before blocking
+  as well, and timer waits are rounded up to a whole millisecond (they
+  were truncated, so the loop spun for up to 1 ms before every timer).
+- The audio window's notification ticker (100 ms) now runs only while a
+  toast is on screen instead of for the life of the window; Bluetooth and
+  Network windows' 300 ms rebuild timers likewise exist only while a
+  rebuild is pending.
+
+### Added
+- **Window Rules can target one kind of window of an application**: new
+  `role:` (exact `WM_WINDOW_ROLE`, case-insensitive) and `type:` (primary
+  `_NET_WM_WINDOW_TYPE`) selectors, e.g.
+  `windowrule=app:zen role:PictureInPicture mode:floating`. A rule asking
+  for a role/type the window lacks never matches (it is not widened into
+  an application-wide rule). Matching rules apply least specific first
+  (by number of selectors; equally specific ones in file order) and each
+  property comes from the most specific rule that sets it, so the order of
+  the lines never decides between a role rule and the plain `app:` rule,
+  and a specific rule that leaves a property at Default inherits it from
+  the less specific one. `kohiko-choose-window` also takes `--role R
+  --type T --scope app|role|type|role+type` for scripting. Existing rules
+  are unaffected. (A `role:` selector used to be rejected as unsupported,
+  so a line using one was skipped; it now takes effect.)
+- `kohikoctl launcher` (read-only): whether the Launcher is open, its
+  query, selection, position and the workspace you are on.
+- Tests: the real chooser dialog driven with real (XTEST) key events under
+  Xvfb for the two Zen window kinds (`tests/test_zen_chooser_dialog_live.sh`),
+  the Settings editing model (`tests/test_windowruledraft.cpp`), kind
+  selection and per-kind save/reset in the chooser model, precedence and
+  mismatched-metadata cases in `tests/test_windowrule.cpp`, a late role
+  change and the rule-match log in `tests/test_zen_window_rules_live.sh`,
+  and `tests/test_version_consistency.sh` (the version in `Version.h`,
+  the newest changelog heading, the README's current-version line and the
+  startup banner must agree). Earlier in this release: real XTEST input
+  and an X-server-side probe (stacking order, pixels, grabs) for the
+  live tests, a scripted fake D-Bus for the native apps, and regression
+  tests for the fixes above.
+
+### Known limitations and how this release was verified
+- **Not verified against a real Zen Browser.** The two window kinds are
+  reproduced by synthetic X11 clients carrying exactly the properties
+  collected from a real Zen on Arch/KohikoDE (`WM_CLASS` `Navigator`/`zen`
+  with role `browser`, type normal; `Toolkit`/`zen` with role
+  `PictureInPicture`, type utility). That shows Kohiko handles windows
+  with those properties correctly; it does not show that Zen presents
+  them to the window manager at the moment of mapping. To check a real
+  window: `xprop WM_CLASS WM_WINDOW_ROLE _NET_WM_WINDOW_TYPE` (click it),
+  or `kohikoctl clients` / the log lines above for what Kohiko read.
+- Everything was tested under Xvfb with synthetic clients and mock
+  services (a scripted fake D-Bus, no real BlueZ/NetworkManager/PipeWire),
+  on a single virtual screen. Real Bluetooth hardware, a real
+  NetworkManager, a real PipeWire graph and multi-monitor behaviour were
+  not exercised. In the build environment used (no Xft/Imlib2/PAM
+  development files, no network) the font and image libraries were
+  replaced by stubs that draw nothing, so how the dialog and Settings
+  *look*, and the eight pixel checks of the taskbar workspace-number
+  test, were not verified there; the same eight checks fail identically
+  on the unmodified 0.22.0 source in that environment.
+- The Settings editor's behaviour is covered at the editing-model level
+  (`WindowRuleDraft`); its window is not driven by an automated test, only
+  started and left running under Xvfb. The chooser dialog's key handling
+  is driven end to end; its drawing is not checked.
+- Rules are decided when a window is first mapped; changing a rule does
+  not move windows that are already open, and a window that changes its
+  role afterwards is not re-placed.
+- Equally specific rules that both match (say `role:` and `type:` alone)
+  are ordered by file position, the later line winning per property.
+  The legacy `nofullscreen` word is cumulative across matching rules: a
+  more specific rule cannot lift it.
+- Clearing the `role:` cell of a rule in Settings is an explicit edit and
+  turns it into a rule for every window of the application (the
+  `Window kind:` caption says so as you do it).
+
+## Version 0.22.0
+
+### Changed (behaviour change - please read)
+- **Adaptive placement has been removed and replaced by explicit
+  Window Rules.** Kohiko no longer learns anything from where you put
+  windows. The old system counted how often you moved an application to
+  a workspace or side by hand (3 votes at a 70% share was enough) and
+  then placed its windows there automatically - which could turn a
+  temporary, one-off move into a permanent placement, with no way to
+  see or change why. `PlacementHabitStore` and everything that fed it
+  or read it are deleted (`include/PlacementHabitStore.h`,
+  `src/PlacementHabitStore.cpp`, `tests/test_placementhabits.cpp`, the
+  `general.adaptive_placement` setting, the vote calls in
+  `SwapWindows()`/`MoveFocusedToWorkspace()`, the prediction in
+  `Manage()`).
+  - Moving, dragging, resizing, swapping a window or sending it to
+    another workspace is now always just that one action. It never
+    creates, changes or removes a rule.
+  - **Migration.** On the first start Kohiko deletes the old
+    `$XDG_DATA_HOME/kohiko/placement_habits` file and removes
+    `general.adaptive_placement` from `kohiko.conf` (the previous config
+    is saved to `kohiko.conf.bak` first; each removal is logged). The old
+    data is deliberately **not** converted into rules: it recorded
+    accidents as much as intentions. Nothing replaces it automatically;
+    write the rules you want (below).
+  - A `bind=SUPER+SHIFT+W choose_window` line is in `config/default.conf`.
+    The config migration only adds missing *settings*, never
+    keybindings, so an existing config needs that line added by hand.
+
+### Added
+- **Explicit window rules** - `windowrule=` was extended, not
+  duplicated. A rule is whitespace-separated `key:value` tokens in any
+  order, with at least one selector and one property:
+  - selectors: `app:<key>` (exact, case-insensitive match on the
+    window's `WM_CLASS` class, falling back to its instance only if the
+    class is empty - what the dialog writes), and the existing
+    `class:`/`instance:`/`title:` substring selectors;
+  - properties, each optional and independent: `workspace:<N>`,
+    `horizontal:left|right`, `vertical:top|bottom`,
+    `mode:tiled|floating|fullscreen`.
+  - Every legacy form still parses (`tile`, `float`, `fullscreen`,
+    `nofullscreen`, `workspace:N`, selectors in any order, a trailing
+    `# comment`).
+  - Several matching rules are applied least- to most-specific (number
+    of selectors), ties in file order, later overriding earlier per
+    property - so a general app rule plus a `class:`+`title:` rule for
+    one window of it compose. Matching/resolution is a pure function,
+    `ResolveWindowRules()` in `WindowRule.cpp`.
+  - Parsing is strict: an unknown key, a bad value, no selector or no
+    property is skipped with a logged warning instead of being applied
+    in part. (A bare `windowrule=tile` used to be accepted by nothing in
+    particular; one with an unsupported selector such as `role:` used to
+    silently apply to *every* window of the class.)
+  - Position: `horizontal:`/`vertical:` walk a newly opened tiled window
+    toward that edge by swapping with its neighbours (the mechanism the
+    old nudge used); a floating window is placed flush to that edge of
+    the screen. Fixed along the way: that walk read neighbours before
+    the layout had been computed, so for a freshly opened window it
+    found none and silently did nothing - the old adaptive nudge's
+    position half could never actually have moved a new window.
+- **`kohiko-choose-window`** and the `choose_window` command
+  (`Super+Shift+W`, or `kohikoctl dispatch choose_window`): a small
+  keyboard- and mouse-driven dialog for the focused window's
+  application - Workspace, Horizontal, Vertical, Mode, each with an
+  explicit Default - that opens on the saved rule and can Save, Cancel
+  or Reset (delete) it. A plain X11/Xft program like `kohiko-settings`
+  (not the D-Bus/PipeWire `Ui*` toolkit), so it exists on every
+  install. Also `--list`, `--show`, `--set "..."`, `--delete` for
+  scripting, built on the same `WindowRuleStore` code. It never creates
+  a config (one fabricated from scratch has no `bind=` lines and would
+  remove every keybinding) and edits only its own `app:` line, leaving
+  every other line byte-for-byte alone.
+- **Settings reorganised** so each tab has one responsibility:
+  - **Autostart** (new tab): everything that launches programs -
+    `auto_start_programs` (moved out of General) and the per-workspace
+    `workspace<N>=` fields (moved out of Workspaces).
+  - **Workspaces**: just `workspace.count`.
+  - **Window Rules**: the rules, now a two-line row per rule
+    (application/instance/title, then Workspace and click-to-cycle
+    Horizontal/Vertical/Mode buttons), plus `session.restore_priority`
+    (moved out of General). A rule Kohiko would refuse to load is
+    flagged with the parser's own error message (the editor validates
+    with `WindowRule::Parse()`, so the two can never disagree).
+  - Removed: `general.adaptive_placement`. Help texts rewritten to say
+    what each setting does and does not do.
+
+### Fixed
+- **Qt applications (FeatherPad, Telegram, ...) appeared 2-3 seconds
+  after launch.** Measured with a real FeatherPad (Qt 5.15) under a real
+  `kohiko`: window creation to map was **2273, 2378, 2374 ms**; now
+  **104, 105, 104 ms**. Root cause: `Manage()` holds back any window
+  carrying `_XEMBED_INFO` for a possible tray-dock request (added in
+  0.20.4, correctly, to stop genuine tray icons flashing as a full tile).
+  But every Qt top-level window carries that property (a FeatherPad main
+  window does) and none of them dock, so every Qt window paid the full
+  deadline - a fixed 2 s that was only checked on the ~1 Hz `Tick()`,
+  i.e. 2-3 s. Not an X11 round trip, `XIfEvent`, polling or retry loop:
+  a plain deadline plus tick quantization.
+  - The deadline is now `kXEmbedDockGrace` = 100 ms and is serviced by
+    `EventLoop::Run()` itself (`NextXEmbedDeadline()` folded into the
+    `select()` timeout via `TickSchedule::EarliestWake()`), not by
+    `Tick()`. A one-shot wakeup that exists only while such a window is
+    pending - no new timer, idle wake-ups unchanged (measured 1.6-1.7/s
+    for `kohiko`, 0.5/s for `kohiko-audio-tray`, identical to 0.21.4).
+  - The tray fix is not reverted: real GTK3 (`GtkStatusIcon`) and Qt tray
+    icons dock without ever reaching this branch (dock-before-map, or
+    override-redirect), and a client that maps first and docks a moment
+    later is still docked with no root-level map ("flash"), including one
+    40 ms late; one arriving 400 ms late is still docked and visible
+    (it may flash once - the reverse-race path in `HandleClientMessage()`).
+- **Tray icons redrew up to ~2 s late, or never.** `TrayIconClient::
+  Redraw()` queued its drawing in Xlib's output buffer and `Run()` then
+  blocked in `poll()` on the raw socket, which does not flush Xlib; the
+  redraw reached the X server only at the next unrelated wake-up
+  (`XPending()` flushes as a side effect). For `kohiko-audio-tray` that
+  was its 2 s PipeWire-reconnect timer. The detection side was fine
+  (`PipeWireClient::Iterate()` is non-blocking and notifies
+  synchronously); the 100 ms ticker removed in 0.21.4 had been masking
+  this. Measured with the real `TrayIconClient` docked in a real tray,
+  state change to visible pixels: **31-1851 ms (median 590 ms)** with a
+  2 s timer registered and **never** with no other wake-up; now
+  **0.1-1.4 ms** both ways. Fix: one `XFlush()` at the end of
+  `Redraw()`. No polling, no timer.
+- **Duplicate launches at startup.** The same program could start
+  twice. Reproduced: the shipped config launches `zen-browser`,
+  `discord Telegram` and `steam` from `workspace<N>=` lines, while the
+  config migration appended the *schema default* for a missing
+  `auto_start_programs` - `Telegram discord zen-browser flameshot` - so
+  Telegram, discord and zen-browser each started twice. Three
+  mechanisms (`workspace<N>=`, `auto_start_programs`, XDG autostart) ran
+  as three unrelated loops with no knowledge of each other. Now
+  `PlanAutostart()` (`AutostartPlan.cpp`) merges them: one launch per
+  program across mechanisms, the most explicit wins (`workspace<N>=` >
+  `auto_start_programs` > XDG), each skipped duplicate is logged;
+  duplicates *within* one mechanism are honoured (no global dedup by
+  name). The schema default is now `flameshot`, matching
+  `config/default.conf`, and a test compares the two.
+- **Restarting Kohiko relaunched every autostart program.**
+  `kohiko-session` restarts `kohiko` after a crash inside the same X
+  session, and each start ran the whole list again on top of the running
+  applications. Autostart now runs once per login session (a marker on
+  the X root window, keyed on `$XDG_SESSION_ID`).
+- **A new window could inherit a dead window's placement.** Session
+  Restore matched saved records by the bare X11 window id, which X11
+  recycles (the same client got window `0x200001` on three launches in a
+  row) and which were never expired - so after one restart any new
+  window landing on a recycled id inherited a dead window's workspace/
+  floating/fullscreen state, and with `session.restore_priority=session`
+  even overrode its window rules. A record now applies only to a window
+  that existed when Kohiko started, and only once.
+- `config/default.conf` shipped `session.restore_priority=session`
+  although the setting's own default and recommendation is `config`, so
+  a fresh install let a saved session outrank an explicit rule. It now
+  ships `config` (existing configs keep their value).
+- **`kohikoctl dispatch exec ...` did not return until the launched
+  program exited** (measured 6013 ms for a 6 s program): `IPCServer`
+  created its sockets without `SOCK_CLOEXEC`, so every program Kohiko
+  spawned inherited the IPC listener and the live client connection.
+  Now 12 ms. (Needed for `kohikoctl dispatch choose_window`.)
+- A newly opened floating window now comes to the top, and the focused
+  floating window is raised last in each arrange pass - stacking among
+  floating windows had been decided by hash-table iteration order, so
+  the rule dialog could open hidden behind the very window it was for.
+
+### Tests
+- New: `test_windowrule` (86), `test_windowrulestore` (42),
+  `test_autostartplan` (28), `test_choosewindowmodel` (40),
+  `test_no_adaptive_placement.sh` (structural guard), live end-to-end
+  `test_window_rules_live.sh` (63), `test_autostart_live.sh` (21),
+  `test_session_restore_live.sh` (6), `test_tray_redraw_latency.sh` (2),
+  plus new checks in `test_configmigration` and `test_eventloop`.
+- Replaced: `test_placementhabits` (deleted with the feature);
+  `test_xembed_dock_timeout.sh` is now `test_xembed_dock_grace.sh` - the
+  old script asserted the 2 s hold as correct behaviour.
+- Each regression test was run against the 0.21.4 binaries and fails
+  there for the right reason (e.g. FeatherPad-style window mapped after
+  2831 ms vs 103 ms; learned window opens on workspace 3 and writes
+  `placement_habits`; Telegram/discord/zen-browser launched twice).
+
+### Known limitations
+- A position rule only reorders a window among the tiles that already
+  exist (a lone window has nothing to move), and moving it displaces its
+  neighbours, as a manual `Super+Shift+h/j/k/l` would.
+- Two differently named launchers for one application (`Telegram` and
+  `telegram-desktop`) are not recognised as the same program by the
+  autostart plan.
+- Verified under Xvfb and real Qt/GTK clients, not yet on a physical
+  display (see the final report for what to run).
 
 ## Version 0.21.4
 

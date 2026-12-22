@@ -2,6 +2,7 @@
 
 #include "Config.h"
 #include "KeyCombo.h"
+#include "ManagedWindow.h"
 #include "Utils.h"
 #include "WindowManager.h"
 #include "XConnection.h"
@@ -23,7 +24,7 @@ void MouseManager::Configure(
 {
     m_connection.UngrabAllButtonsOnRoot();
 
-    auto parse = [this](const std::string& text)
+    auto parse = [](const std::string& text)
     {
         Binding binding;
         ParsedCombo combo = ParseCombo(text);
@@ -31,7 +32,7 @@ void MouseManager::Configure(
         if (combo.valid)
         {
             binding.modifiers = combo.modifiers;
-            binding.button = ParseButton(combo.token);
+            binding.button = ResolveBindingButton(combo.token);
         }
 
         return binding;
@@ -55,69 +56,42 @@ void MouseManager::Configure(
     }
 }
 
-void MouseManager::HandlePress(
-    const XButtonEvent& event)
+void MouseManager::Cancel(ManagedWindow* window)
 {
+    if (window != m_dragWindow)
+        return;
+    if (m_mode == DragMode::Resize || m_mode == DragMode::FloatingResize)
+        m_windowManager.SetResizingCursor(false);
+    m_mode = DragMode::Idle;
+    m_dragWindow = nullptr;
+}
+
+void MouseManager::HandlePress(const XButtonEvent& event)
+{
+    const bool move = Matches(m_swapBinding, event.state, event.button);
+    if (m_dragWindow || (!move && !Matches(m_resizeBinding, event.state, event.button)))
+        return;
+    m_dragWindow = m_windowManager.BeginPointerAction(event);
+    if (!m_dragWindow)
+        return;
+
     Point point{event.x_root, event.y_root};
-
-    if (Matches(m_swapBinding, event.state, event.button))
+    m_lastX = point.x;
+    m_lastY = point.y;
+    if (move)
     {
-        m_lastX = event.x_root;
-        m_lastY = event.y_root;
-
-        // A floating window sits visually on top of whatever tile
-        // happens to be underneath it - check for one first so
-        // grabbing it picks *it* up (to move it) rather than the tile
-        // beneath (to swap it), which is all WindowAt()'s tree hit-test
-        // alone would ever find.
-        ManagedWindow* floating = m_windowManager.FloatingWindowAt(point);
-
-        if (floating)
-        {
-            m_dragWindow = floating;
-            m_mode = DragMode::Move;
+        m_mode = m_dragWindow->IsFloating() ? DragMode::Move : DragMode::Swap;
+        if (m_mode == DragMode::Move)
             m_windowManager.BeginFloatingDrag(m_dragWindow, point);
-            return;
-        }
-
-        m_dragWindow = m_windowManager.WindowAt(point);
-
-        if (!m_dragWindow)
-            return; // nothing under the cursor to pick up
-
-        m_mode = DragMode::Swap;
-        m_windowManager.BeginSwapDrag(m_dragWindow, point);
-        return;
+        else
+            m_windowManager.BeginSwapDrag(m_dragWindow, point);
     }
-
-    if (Matches(m_resizeBinding, event.state, event.button))
+    else
     {
-        m_lastX = event.x_root;
-        m_lastY = event.y_root;
-
-        // Same "check for a floating window on top first" reasoning as
-        // the swap/move binding above - grabbing near a floating
-        // window's edge should resize *it*, not the tile sitting
-        // underneath it.
-        ManagedWindow* floating = m_windowManager.FloatingWindowAt(point);
-
-        if (floating)
-        {
-            m_dragWindow = floating;
-            m_mode = DragMode::FloatingResize;
-            m_windowManager.SetResizingCursor(true);
-            m_windowManager.BeginFloatingResize(m_dragWindow, point);
-            return;
-        }
-
-        m_dragWindow = m_windowManager.WindowAt(point);
-
-        if (!m_dragWindow)
-            return;
-
-        m_mode = DragMode::Resize;
         m_windowManager.SetResizingCursor(true);
-        return;
+        m_mode = m_dragWindow->IsFloating() ? DragMode::FloatingResize : DragMode::Resize;
+        if (m_mode == DragMode::FloatingResize)
+            m_windowManager.BeginFloatingResize(m_dragWindow, point);
     }
 }
 
@@ -216,7 +190,8 @@ bool WindowManager::HandleBarOrPowerMenuButtonPress(
         if (bar->WindowId() != event.window)
             continue;
 
-        if (bar->PowerButtonRect().Contains(Point{event.x, event.y}))
+        if (m_lockScreen.IsLocked()) return true;
+        if (event.button == Button1 && bar->PowerButtonRect().Contains(Point{event.x, event.y}))
         {
             if (m_powerMenu.IsOpen())
             {
@@ -227,7 +202,7 @@ bool WindowManager::HandleBarOrPowerMenuButtonPress(
                 Rect button = bar->PowerButtonRect();
 
                 Point anchor{
-                    bar->Geometry().x + button.x,
+                    bar->Geometry().x + button.Right(),
                     bar->Geometry().y + button.Bottom()
                 };
 
@@ -244,6 +219,21 @@ bool WindowManager::HandleBarOrPowerMenuButtonPress(
             // reads the same as clicking any other background window
             // while a modal is open: dismiss it without acting.
             ClosePowerMenu();
+        }
+        else if (event.button == Button1)
+        {
+            // Left-click on a workspace number: go to that workspace, on
+            // THIS bar's monitor, through exactly the function every
+            // keyboard shortcut and `kohikoctl dispatch workspace N`
+            // ends in - so a click and SUPER+N can never behave
+            // differently (an open Launcher follows, a workspace
+            // already shown on another monitor is refused with the same
+            // notice, the bar's highlight is refreshed by the same
+            // path). Only the left button; a click that lands between or
+            // beside the numbers does nothing.
+            if (bar->KeyboardRect().Contains({event.x, event.y})) m_panelKeyboard.Cycle();
+            else if (int workspace = bar->WorkspaceAt(event.x, event.y))
+                SwitchWorkspaceOnMonitor(*monitor, workspace);
         }
 
         return true;
@@ -275,30 +265,5 @@ bool MouseManager::Matches(
     return (state & kRelevantMask) == binding.modifiers;
 }
 
-unsigned int MouseManager::ParseButton(
-    const std::string& token) const
-{
-    std::string lower = Utils::Lower(token);
-
-    if (lower.rfind("btn", 0) != 0 || lower.size() <= 3)
-        return 0;
-
-    try
-    {
-        switch (std::stoi(lower.substr(3)))
-        {
-            case 1: return Button1;
-            case 2: return Button2;
-            case 3: return Button3;
-            case 4: return Button4;
-            case 5: return Button5;
-            default: return 0;
-        }
-    }
-    catch (...)
-    {
-        return 0;
-    }
-}
 
 }

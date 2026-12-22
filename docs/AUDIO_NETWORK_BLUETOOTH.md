@@ -45,7 +45,7 @@ they just never ran.
 `Xdg::AutostartDirs()` (`$XDG_CONFIG_HOME/autostart` then
 `$XDG_CONFIG_DIRS/autostart`, `/etc/xdg/autostart` by default) and
 spawns whatever `ShouldAutostart()` (`DesktopEntry.h`/`.cpp`) accepts -
-see the [Autostart](../README.md#xdg-autostart-desktop-entries)
+see the [Autostart](USER_GUIDE.md#xdg-autostart-desktop-entries)
 section of the README for the user-facing behavior. Also: Kohiko now
 sets `$XDG_CURRENT_DESKTOP=Kohiko` at startup if nothing already has
 (`Application::Run()`), so `OnlyShowIn=`/`NotShowIn=` on any autostart
@@ -720,8 +720,66 @@ layer underneath them are exactly as they were.
    Imlib2 SVG-loading risk, actually fixed this time](#the-imlib2-svg-loading-risk-actually-fixed-this-time):
    `.svg`/`.svgz` icons no longer go through Imlib2 at all, so the
    question of whether that specific crash reproduces on Arch's own
-   `imlib2` package is now moot for this path. It is **not** moot for
-   `Launcher.cpp`'s own, separate Imlib2 usage for app icons
-   (`DrawIcon()`), which still goes through Imlib2 for SVGs and was
-   deliberately left untouched (unrelated WM functionality, not part
-   of what was reported) - checking that one is still open.
+   `imlib2` package is now moot for this path. Since 0.23.4 the launcher also uses
+   librsvg and Cairo for SVG images. See the [launcher report](STAGE-4.md).
+
+## Tray mouse contract and slow operations
+
+**One contract for every native tray icon** (`include/TrayInteraction.h`):
+left click opens - or raises, with its state unchanged - the application's
+main window; right click opens the compact quick-action menu, whose last
+item is "Open ...". The three tray tools each describe only their own menu
+and install the same pair of handlers, so they cannot drift apart again.
+Third-party tray icons are plain XEmbed clients and receive their clicks
+straight from the X server; nothing in this contract is in their path.
+Opening the window goes through `AppInstanceLock::LaunchOrRaise()`: the
+instance lock is an `flock()`, a running window is raised, and an
+application that is still starting is not started a second time.
+
+**Nothing slow runs on a window's event loop.** `DBusClient::Call()` and
+friends block the calling thread until the reply or the timeout (a BlueZ
+`Connect` is allowed 15 s, `Pair` 30 s; NetworkManager's connect reads
+every saved profile one call at a time and may wait on a keyring prompt).
+That is fine for a handful of reads at startup and wrong anywhere a user is
+waiting on a window, so the Bluetooth and NetworkManager clients have
+`*Async` operations that:
+
+- run on an `OperationWorker` thread ("lane"), each lane with its own
+  *private* D-Bus connection (`DBusOperationQueue`) - the window's own
+  connection, whose fd the event loop watches for signals, is never used
+  from another thread;
+- return immediately and deliver `OperationResult{ok, message}` to a
+  completion callback on the window's thread, from `DispatchOperations()`,
+  woken by an `eventfd` the loop polls - there is no timer and no polling;
+- refuse a second copy of an operation that is still pending (keyed by
+  device / connection / "radio" / "scan");
+- keep independent work on separate lanes (a device connect does not delay
+  the adapter's power toggle, and the secrets lookup - which can wait on
+  the user - never blocks a connect);
+- cannot be cancelled once running (it is a blocking call in another
+  thread), only while still queued (`CancelQueued()`); closing the window
+  never waits for a running operation.
+
+A job body may touch only its own D-Bus connection and the values it was
+given by copy; X11, the widget tree and the window's members stay on the
+window's thread. The UI shows "Working..." and disables the control while
+an operation is pending and reports a failure on the device/network and as
+a desktop notification. PipeWire needs none of this: its operations are
+asynchronous protocol messages dispatched from the loop's fd.
+
+**Errors and what was verified (0.22.1).** A failed operation is never
+silent: the completion callback receives `OperationResult{ok, message}`,
+the window shows the message on the affected device/network, and a desktop
+notification is posted. The pieces are tested with scripted stand-ins -
+`OperationWorker`'s queueing, lanes, duplicate refusal and cancellation
+(`tests/test_operationworker.cpp`, pure), and the windows against a fake
+D-Bus (`kohiko-bluetooth-fakebus`) with synthetic X11 input
+(`tests/test_native_responsive_live.sh`, `test_tray_contract_live.sh`,
+`test_ui_event_queue_live.sh`). **No real BlueZ adapter, NetworkManager
+with real networks or PipeWire graph was involved**, so real timings (a
+15 s connect, a keyring prompt), real error strings and multi-monitor
+placement of the windows and toasts are unverified. Those live tests are
+built only where the D-Bus, librsvg and PipeWire development files exist;
+in the environment used to finalize 0.22.1 they were not available, so
+`make test` skipped them there - run `make test` on a machine that has
+them (and read its output for skips) before relying on this section.

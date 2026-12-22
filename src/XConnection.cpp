@@ -1,5 +1,7 @@
 #include "XConnection.h"
 
+#include <cctype>
+
 #include "XAtoms.h"
 
 #include <X11/Xatom.h>
@@ -108,7 +110,7 @@ Display* XConnection::GetDisplay() const
     return m_root;
 }
 
-Point XConnection::QueryPointer() const
+Point XConnection::QueryPointer(::Window* childUnderPointer) const
 {
     ::Window root = None;
     ::Window child = None;
@@ -123,11 +125,10 @@ Point XConnection::QueryPointer() const
     // leaves the result at the origin - callers already treat "no
     // monitor claims this point" as a safe no-op (see
     // WindowManager::UpdateFocusedMonitorFromPointer()).
-    XQueryPointer(
-        m_display, m_root,
-        &root, &child,
-        &rootX, &rootY, &winX, &winY,
-        &mask);
+    const bool sameScreen = XQueryPointer(m_display, m_root, &root, &child,
+                                          &rootX, &rootY, &winX, &winY, &mask);
+    if (childUnderPointer)
+        *childUnderPointer = sameScreen ? child : None;
 
     return Point{rootX, rootY};
 }
@@ -175,7 +176,16 @@ void XConnection::Sync()
 
 void XConnection::MapWindow(::Window window)
 {
+    if (m_lockCover && window != m_lockCover)
+        Raise(window);
     XMapWindow(m_display, window);
+}
+
+void XConnection::SetLockCover(::Window window)
+{
+    m_lockCover = window;
+    if (window)
+        Raise(window);
 }
 
 void XConnection::UnmapWindow(::Window window)
@@ -256,12 +266,44 @@ void XConnection::SetBorderColor(::Window window, unsigned long pixel)
 
 void XConnection::Raise(::Window window)
 {
+    if (m_lockCover && window != m_lockCover)
+    {
+        // Keep the window below the cover in the configure request itself.
+        XWindowChanges changes{};
+        changes.sibling = m_lockCover;
+        changes.stack_mode = Below;
+        XConfigureWindow(m_display, window, CWSibling | CWStackMode, &changes);
+        return;
+    }
     XRaiseWindow(m_display, window);
 }
 
 void XConnection::Lower(::Window window)
 {
     XLowerWindow(m_display, window);
+}
+
+void XConnection::Restack(const std::vector<::Window>& bottomToTop)
+{
+    if (bottomToTop.empty())
+        return;
+    std::vector<::Window> order(bottomToTop.rbegin(), bottomToTop.rend());
+    Raise(order.front());
+    if (order.size() > 1)
+        XRestackWindows(m_display, order.data(), static_cast<int>(order.size()));
+}
+
+::Window XConnection::CurrentFocus() const
+{
+    ::Window id;
+    int revert;
+    XGetInputFocus(m_display, &id, &revert);
+    return id;
+}
+
+void XConnection::DiscardPointerPress()
+{
+    XAllowEvents(m_display, AsyncPointer, CurrentTime);
 }
 
 void XConnection::SetInputFocus(::Window window)
@@ -303,10 +345,49 @@ void XConnection::ClearArea(::Window window)
 
 void XConnection::ConfigureWindowRaw(::Window window, XWindowChanges changes, unsigned int valueMask)
 {
-    XConfigureWindow(m_display, window, valueMask, &changes);
+    if (m_lockCover && window != m_lockCover)
+        valueMask &= ~(CWSibling | CWStackMode);
+    if (valueMask)
+        XConfigureWindow(m_display, window, valueMask, &changes);
 }
 
 // --- EWMH --------------------------------------------------------------------
+
+bool XConnection::RootMarkerEquals(const char* name, unsigned long value)
+{
+    Atom atom = XInternAtom(m_display, name, False);
+
+    Atom type = None;
+    int format = 0;
+    unsigned long count = 0, remaining = 0;
+    unsigned char* data = nullptr;
+
+    bool equal = false;
+
+    if (XGetWindowProperty(
+            m_display, m_root, atom, 0, 1, False, XA_CARDINAL,
+            &type, &format, &count, &remaining, &data) == Success &&
+        type == XA_CARDINAL && format == 32 && count == 1 && data)
+    {
+        equal = (*reinterpret_cast<unsigned long*>(data) == value);
+    }
+
+    if (data)
+        XFree(data);
+
+    return equal;
+}
+
+void XConnection::SetRootMarker(const char* name, unsigned long value)
+{
+    Atom atom = XInternAtom(m_display, name, False);
+
+    XChangeProperty(
+        m_display, m_root, atom, XA_CARDINAL, 32,
+        PropModeReplace, reinterpret_cast<unsigned char*>(&value), 1);
+
+    XFlush(m_display);
+}
 
 ::Window XConnection::InitializeEwmhSupport(const XAtoms& atoms, const std::string& wmName)
 {
@@ -344,7 +425,14 @@ void XConnection::ConfigureWindowRaw(::Window window, XWindowChanges changes, un
         atoms.NET_WM_NAME,
         atoms.NET_WM_STATE,
         atoms.NET_WM_STATE_FULLSCREEN,
+        atoms.NET_WM_STATE_MAXIMIZED_VERT,
+        atoms.NET_WM_STATE_MAXIMIZED_HORZ,
+        atoms.NET_WM_STATE_MODAL,
+        atoms.NET_WM_STATE_ABOVE,
+        atoms.NET_WM_STATE_HIDDEN,
+
         atoms.NET_CURRENT_DESKTOP,
+        atoms.NET_NUMBER_OF_DESKTOPS,
         atoms.NET_WM_DESKTOP,
         atoms.NET_WM_WINDOW_TYPE,
         atoms.NET_WM_WINDOW_TYPE_NORMAL,
@@ -395,57 +483,53 @@ void XConnection::SetActiveWindow(const XAtoms& atoms, ::Window window)
         reinterpret_cast<unsigned char*>(&window), 1);
 }
 
-bool XConnection::HasNetWmStateFullscreen(::Window window, const XAtoms& atoms)
+void XConnection::SetCardinal(::Window window, Atom property, unsigned long value)
 {
-    Atom actualType;
-    int actualFormat = 0;
-    unsigned long itemCount = 0;
-    unsigned long bytesLeft = 0;
-    unsigned char* data = nullptr;
-
-    bool fullscreen = false;
-
-    if (XGetWindowProperty(
-            m_display, window, atoms.NET_WM_STATE, 0, 16, False,
-            XA_ATOM, &actualType, &actualFormat, &itemCount, &bytesLeft, &data
-        ) == Success && data)
-    {
-        Atom* states = reinterpret_cast<Atom*>(data);
-
-        for (unsigned long i = 0; i < itemCount; ++i)
-        {
-            if (states[i] == atoms.NET_WM_STATE_FULLSCREEN)
-            {
-                fullscreen = true;
-                break;
-            }
-        }
-
-        XFree(data);
-    }
-
-    return fullscreen;
+    XChangeProperty(m_display, window, property, XA_CARDINAL, 32, PropModeReplace,
+                    reinterpret_cast<const unsigned char*>(&value), 1);
 }
 
-void XConnection::SetNetWmState(const XAtoms& atoms, ::Window window, bool fullscreen)
+void XConnection::ClearClientDesktopProperties(const XAtoms& atoms, ::Window window)
 {
-    // Kohiko only ever tracks one EWMH state itself (fullscreen), so
-    // this is a plain replace rather than a read-modify-write against
-    // whatever else a client might have listed there - matching the
-    // same "here's exactly what we implement" scope as the rest of
-    // Kohiko's EWMH support (see InitializeEwmhSupport()).
-    if (fullscreen)
-    {
-        Atom value = atoms.NET_WM_STATE_FULLSCREEN;
+    // A client can destroy the XID before its UnmapNotify is dispatched.
+    XWindowAttributes attributes{};
+    if (!GetWindowAttributes(window, attributes))
+        return;
+    XDeleteProperty(m_display, window, atoms.WM_STATE);
+    XDeleteProperty(m_display, window, atoms.NET_WM_DESKTOP);
+    XDeleteProperty(m_display, window, atoms.NET_WM_STATE);
+}
 
-        XChangeProperty(
-            m_display, window, atoms.NET_WM_STATE, XA_ATOM, 32,
-            PropModeReplace, reinterpret_cast<unsigned char*>(&value), 1);
-    }
-    else
+std::vector<Atom> XConnection::ReadStates(const XAtoms& atoms, ::Window window)
+{
+    Atom type;
+    int format;
+    unsigned long count, remaining;
+    unsigned char* data = nullptr;
+    std::vector<Atom> result;
+    if (XGetWindowProperty(m_display, window, atoms.NET_WM_STATE, 0, 4096, False,
+            XA_ATOM, &type, &format, &count, &remaining, &data) == Success &&
+        data && type == XA_ATOM && format == 32)
     {
-        XDeleteProperty(m_display, window, atoms.NET_WM_STATE);
+        auto* first = reinterpret_cast<Atom*>(data);
+        result.assign(first, first + count);
     }
+    if (data)
+        XFree(data);
+    return result;
+}
+
+void XConnection::WriteStates(const XAtoms& atoms, ::Window window, const std::vector<Atom>& states)
+{
+    XChangeProperty(m_display, window, atoms.NET_WM_STATE, XA_ATOM, 32, PropModeReplace,
+                    reinterpret_cast<const unsigned char*>(states.data()), states.size());
+}
+
+void XConnection::SetIconic(const XAtoms& atoms, ::Window window, bool iconic)
+{
+    const long values[] = {iconic ? IconicState : NormalState, None};
+    XChangeProperty(m_display, window, atoms.WM_STATE, atoms.WM_STATE, 32, PropModeReplace,
+                    reinterpret_cast<const unsigned char*>(values), 2);
 }
 
 bool XConnection::GetPreferredSize(::Window window, int& width, int& height)
@@ -471,6 +555,48 @@ bool XConnection::GetPreferredSize(::Window window, int& width, int& height)
     }
 
     return false;
+}
+
+Rect XConnection::ConstrainSize(::Window window, Rect rect, const Rect& bounds, int border)
+{
+    XSizeHints hints{};
+    long supplied = 0;
+    if (!XGetWMNormalHints(m_display, window, &hints, &supplied))
+        return rect.ClampedTo(bounds, border);
+    auto axis = [&](int size, int room, int minimum, int maximum, int base, int step) {
+        int limit = std::max(1, room - 2 * border);
+        if ((hints.flags & PMaxSize) && maximum > 0)
+            limit = std::min(limit, maximum);
+        int lower = hints.flags & PMinSize ? minimum : hints.flags & PBaseSize ? base : 1;
+        lower = std::clamp(lower, 1, limit);
+        size = std::clamp(size, lower, limit);
+        if ((hints.flags & PResizeInc) && step > 1)
+        {
+            int origin = hints.flags & PBaseSize ? std::clamp(base, 0, limit) :
+                         hints.flags & PMinSize ? lower : 0;
+            size = std::clamp(origin + (size - origin) / step * step, lower, limit);
+        }
+        return size;
+    };
+    auto width = [&](int size) {
+        return axis(size, bounds.width, hints.min_width, hints.max_width, hints.base_width, hints.width_inc);
+    };
+    auto height = [&](int size) {
+        return axis(size, bounds.height, hints.min_height, hints.max_height, hints.base_height, hints.height_inc);
+    };
+    rect.width = width(rect.width);
+    rect.height = height(rect.height);
+    if ((hints.flags & PAspect) && hints.min_aspect.x > 0 && hints.min_aspect.y > 0 &&
+        hints.max_aspect.x > 0 && hints.max_aspect.y > 0)
+    {
+        const auto& lo = hints.min_aspect;
+        const auto& hi = hints.max_aspect;
+        if (int64_t(rect.width) * lo.y < int64_t(rect.height) * lo.x)
+            rect.height = height(int64_t(rect.width) * lo.y / lo.x);
+        if (int64_t(rect.width) * hi.y > int64_t(rect.height) * hi.x)
+            rect.width = width(int64_t(rect.height) * hi.x / hi.y);
+    }
+    return rect.ClampedTo(bounds, border);
 }
 
 bool XConnection::GetMinSize(::Window window, int& width, int& height)
@@ -674,11 +800,132 @@ std::string XConnection::GetWindowRole(::Window window, const XAtoms& atoms)
             AnyPropertyType, &actualType, &actualFormat, &itemCount, &bytesLeft, &data
         ) == Success && data)
     {
-        role.assign(reinterpret_cast<char*>(data), itemCount);
+        // A text property: 8-bit items (STRING or UTF8_STRING - both are
+        // seen in the wild). Anything else is not a role. A client that
+        // writes the terminating NUL into the property (some toolkits
+        // do) must not get a role that differs from the one a rule says
+        // by an invisible trailing byte.
+        if (actualFormat == 8)
+        {
+            role.assign(reinterpret_cast<char*>(data), itemCount);
+
+            while (!role.empty() && role.back() == '\0')
+                role.pop_back();
+        }
+
         XFree(data);
     }
 
     return role;
+}
+
+std::string XConnection::ReadManagedWindowTypeName(::Window window, const XAtoms& atoms)
+{
+    Atom actualType;
+    int actualFormat = 0;
+    unsigned long itemCount = 0;
+    unsigned long bytesLeft = 0;
+    unsigned char* data = nullptr;
+
+    std::string name;
+
+    if (XGetWindowProperty(
+            m_display, window, atoms.NET_WM_WINDOW_TYPE, 0, 16, False,
+            XA_ATOM, &actualType, &actualFormat, &itemCount, &bytesLeft, &data
+        ) == Success && data)
+    {
+        auto isFramelessNormal = [&](Atom type, int format, unsigned long count,
+                                     unsigned long remaining, const unsigned char* value) {
+            if (type != XA_ATOM || format != 32 || count != 2 || remaining != 0 || !value)
+                return false;
+            const auto* types = reinterpret_cast<const Atom*>(value);
+            return types[0] == atoms.KDE_NET_WM_WINDOW_TYPE_OVERRIDE &&
+                   types[1] == atoms.NET_WM_WINDOW_TYPE_NORMAL;
+        };
+
+        if (isFramelessNormal(actualType, actualFormat, itemCount, bytesLeft, data))
+        {
+            // The KDE extension is a decoration hint. First-type-only
+            // consumers miss these normal windows. Keep both atoms, and
+            // recheck under a short grab so a newer client hint wins.
+            unsigned char* current = nullptr;
+            XGrabServer(m_display);
+            if (XGetWindowProperty(m_display, window, atoms.NET_WM_WINDOW_TYPE, 0, 2, False,
+                                   XA_ATOM, &actualType, &actualFormat, &itemCount, &bytesLeft,
+                                   &current) == Success &&
+                isFramelessNormal(actualType, actualFormat, itemCount, bytesLeft, current))
+            {
+                auto* types = reinterpret_cast<Atom*>(current);
+                types[0] = atoms.NET_WM_WINDOW_TYPE_NORMAL;
+                types[1] = atoms.KDE_NET_WM_WINDOW_TYPE_OVERRIDE;
+                XChangeProperty(m_display, window, atoms.NET_WM_WINDOW_TYPE, XA_ATOM, 32,
+                                PropModeReplace, current, 2);
+            }
+            XUngrabServer(m_display);
+            XFlush(m_display);
+            XFree(data);
+            data = current;
+        }
+
+        // For other lists EWMH uses the client's primary type.
+        if (data && actualType == XA_ATOM && actualFormat == 32 && itemCount > 0)
+        {
+            Atom first = reinterpret_cast<Atom*>(data)[0];
+            struct Known { Atom atom; const char* name; };
+            const Known known[] =
+            {
+                { atoms.NET_WM_WINDOW_TYPE_NORMAL,        "normal" },
+                { atoms.NET_WM_WINDOW_TYPE_DIALOG,        "dialog" },
+                { atoms.NET_WM_WINDOW_TYPE_UTILITY,       "utility" },
+                { atoms.NET_WM_WINDOW_TYPE_SPLASH,        "splash" },
+                { atoms.NET_WM_WINDOW_TYPE_TOOLBAR,       "toolbar" },
+                { atoms.NET_WM_WINDOW_TYPE_POPUP_MENU,    "popup_menu" },
+                { atoms.NET_WM_WINDOW_TYPE_DROPDOWN_MENU, "dropdown_menu" },
+                { atoms.NET_WM_WINDOW_TYPE_MENU,          "menu" },
+                { atoms.NET_WM_WINDOW_TYPE_DOCK,          "dock" },
+                { atoms.NET_WM_WINDOW_TYPE_NOTIFICATION,  "notification" },
+            };
+
+            for (const Known& k : known)
+            {
+                if (first == k.atom)
+                {
+                    name = k.name;
+                    break;
+                }
+            }
+
+            // The remaining standard types (desktop, tooltip, combo, dnd)
+            // have no cached atom; asking the server for the name costs a
+            // round trip, so it is only done for those.
+            if (name.empty() && first != None)
+            {
+                if (char* atomName = XGetAtomName(m_display, first))
+                {
+                    std::string lower;
+                    for (const char* c = atomName; *c; ++c)
+                        lower += static_cast<char>(std::tolower(static_cast<unsigned char>(*c)));
+
+                    static const std::string kPrefix = "_net_wm_window_type_";
+
+                    if (lower.rfind(kPrefix, 0) == 0)
+                    {
+                        std::string tail = lower.substr(kPrefix.size());
+
+                        if (tail == "desktop" || tail == "tooltip" || tail == "combo" || tail == "dnd")
+                            name = tail;
+                    }
+
+                    XFree(atomName);
+                }
+            }
+        }
+
+        if (data)
+            XFree(data);
+    }
+
+    return name;
 }
 
 long XConnection::GetWindowPid(::Window window, const XAtoms& atoms)

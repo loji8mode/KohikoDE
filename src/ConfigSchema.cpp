@@ -1,4 +1,5 @@
 #include "ConfigSchema.h"
+#include "ManagementMode.h"
 
 #include <algorithm>
 
@@ -12,6 +13,13 @@ const std::vector<ConfigOption>& ConfigSchema::All()
         // ==================================================================
         // General
         // ==================================================================
+        {
+            "General", "", ModeKey, ConfigValueType::Enum, "Rules",
+            "Click to choose Rules or Adaptive, then Save. Rules uses explicit "
+            "window rules. Adaptive also learns workspace and tile preferences "
+            "from manual moves. Switching leaves open windows in place.",
+            {"Rules", "Adaptive"}
+        },
         {
             "General", "", "general.focus_follows_mouse", ConfigValueType::Boolean, "true",
             "Moving the mouse onto a window focuses it automatically, without "
@@ -52,41 +60,46 @@ const std::vector<ConfigOption>& ConfigSchema::All()
             "Same floor as general.min_tile_width, for height.",
             {}
         },
+        // ==================================================================
+        // Autostart - the ONE place that controls launching programs.
+        // (Per-workspace launch lines workspace<N>= are built by
+        // SettingsWindow::BuildWorkspaceFields() into this same tab.)
+        // ==================================================================
         {
-            "General", "Autostart", "auto_start_programs", ConfigValueType::String, "Telegram discord zen-browser flameshot",
-            "Space-separated programs launched once, automatically, right "
-            "after Kohiko finishes starting up - no keybind needed. Each runs "
-            "exactly like an exec.<name>= command (through /bin/sh -c, on "
-            "this session's DISPLAY). Leave empty to autostart nothing. Want "
-            "one of these on a specific workspace instead of wherever's "
-            "current? Use the Workspaces category's per-workspace autostart "
-            "fields instead of (not in addition to) this one.",
+            "Autostart", "Programs", "auto_start_programs", ConfigValueType::String, "flameshot",
+            "Space-separated programs launched once per login session, right "
+            "after Kohiko starts - no keybind needed. Each runs exactly like "
+            "an exec.<n>= command (through /bin/sh -c, on this session's "
+            "DISPLAY). Leave empty to launch nothing. This only LAUNCHES "
+            "programs: where their windows go is decided by Window Rules (or "
+            "by a \"Launch on workspace\" line below). A program that is "
+            "also listed on a workspace line below, or that has its own "
+            "~/.config/autostart entry, is still started only once - the "
+            "workspace line wins, then this list, then the autostart entry - "
+            "and Kohiko logs which duplicate it skipped. Restarting Kohiko "
+            "inside the same login session does not launch these again.",
             {}
         },
+
+        // ==================================================================
+        // Window Rules - where specific applications' windows are managed.
+        // (The rules themselves are the windowrule= lines, edited by the
+        // structured editor SettingsWindow::BuildRawBlocks() adds to this
+        // same tab, or with kohiko-choose-window.)
+        // ==================================================================
         {
-            "General", "Session Restore", "session.restore_priority", ConfigValueType::Enum, "config",
-            "When a window's saved session state and a matching windowrule= "
-            "disagree (e.g. it was on workspace 1 last time Kohiko exited, "
-            "but a windowrule now pins it to workspace 3), which one wins. "
-            "'config' keeps your windowrule=s authoritative; 'session' prefers "
-            "whatever was actually true last time you used it. Recommended: "
-            "config, unless you're actively relying on session restore to "
-            "remember placements you're not ready to write permanent rules "
-            "for yet.",
+            "Window Rules", "Session restore", "session.restore_priority", ConfigValueType::Enum, "config",
+            "What happens when a window was restored from the previous "
+            "session (it was already open when Kohiko started) and one of "
+            "your Window Rules above disagrees with where it was - say it "
+            "was on workspace 1 when Kohiko last exited, but a rule now puts "
+            "that application on workspace 3. 'config' keeps your rules "
+            "authoritative, so the same rule always gives the same "
+            "placement (recommended). 'session' puts the window back exactly "
+            "where it was instead. Only affects windows that were already "
+            "open when Kohiko started; every window opened afterwards just "
+            "uses the active placement mode.",
             {"config", "session"}
-        },
-        {
-            "General", "Session Restore", "general.adaptive_placement", ConfigValueType::Boolean, "true",
-            "Learns, per application, which workspace and which side of the "
-            "tiling layout you repeatedly move its windows to by hand, and "
-            "starts placing new windows of that application there "
-            "automatically once the pattern is clear and consistent - during "
-            "an ordinary session, not just after a restart. Never overrides "
-            "an explicit windowrule= or a precise Session Restore match; only "
-            "fills in when neither has an opinion. Turn off to open every "
-            "new window using only the ordinary placement rules, with no "
-            "learned habits at all.",
-            {}
         },
 
         // ==================================================================
@@ -162,19 +175,53 @@ const std::vector<ConfigOption>& ConfigSchema::All()
         // ==================================================================
         // Launcher
         // ==================================================================
+        {"Appearance", "Typography", "ui.font", ConfigValueType::String, "auto",
+         "Automatic system sans-serif or an explicit fontconfig pattern for native interfaces.", {}},
+
+        {"Bar", "Status indicators", "bar.show_cpu", ConfigValueType::Boolean, "true",
+            "Show total CPU utilization beside the clock.", {}},
+        {"Bar", "Status indicators", "bar.show_cpu_temperature", ConfigValueType::Boolean, "true",
+            "Show CPU temperature when a supported sensor is available.", {}},
+        {"Bar", "Status indicators", "bar.show_keyboard_layout", ConfigValueType::Boolean, "true",
+            "Display the active XKB group and click to cycle through layouts.", {}},
+        {"Bar", "Clock", "bar.clock_format", ConfigValueType::String, "%H:%M:%S",
+            "Clock format using strftime directives.", {}},
+        {"Bar", "Clock", "bar.date_format", ConfigValueType::String, "%A, %d %B %Y",
+            "Date format shown when hovering over the clock.", {}},
+
+        {"Notifications", "", "notifications.enabled", ConfigValueType::Boolean, "true",
+            "Show desktop notifications and Kohiko alerts.", {}},
+        {"Notifications", "", "notifications.timeout_ms", ConfigValueType::Int, "0",
+            "Override the requested timeout in milliseconds. Zero uses each application's timeout.", {}},
+        {"Notifications", "Applications", "notifications.disabled_apps", ConfigValueType::String, "",
+            "Stable application identifiers blocked by the Notifications page.", {}},
+
+        {"Launcher & Search", "", "launcher.file_search", ConfigValueType::Boolean, "true",
+            "Applies immediately. Turn off to search installed apps only and pause indexing.", {}},
+        {"Launcher & Search", "", "launcher.default_exclusions", ConfigValueType::Boolean, "true",
+            "Skip caches, trash, build output and dependencies.", {}},
+        {"Launcher & Search", "", "launcher.search_directories", ConfigValueType::String, "",
+            "Extra local folders. Separate absolute paths with semicolons.", {}},
+        {"Launcher & Search", "", "launcher.excluded_directories", ConfigValueType::String, "",
+            "Skip these folders and descendants. Separate absolute paths with semicolons.", {}},
+        {"Launcher & Search", "", "launcher.disabled_volumes", ConfigValueType::String, "",
+            "Storage to leave out of searches. Separate absolute paths with semicolons.", {}},
+        {"Launcher & Search", "Dimensions", "launcher.width", ConfigValueType::Int, "0",
+            "Width in pixels. Zero uses the compact monitor size.", {}},
+        {"Launcher & Search", "Dimensions", "launcher.height", ConfigValueType::Int, "0",
+            "Height in pixels. Zero uses the compact default.", {}},
         {
-            "Launcher", "", "launcher.file_manager", ConfigValueType::String, "pcmanfm",
-            "File manager command the launcher opens a folder result with.",
+            "Launcher & Search", "", "launcher.file_manager", ConfigValueType::String, "default",
+            "Use default for the directory handler, or specify a file manager command.",
             {}
         },
         {
-            "Launcher", "", "launcher.show_hidden", ConfigValueType::Boolean, "false",
-            "Show .desktop entries marked Hidden=true/NoDisplay=true too, "
-            "instead of skipping them.",
+            "Launcher & Search", "", "launcher.show_hidden", ConfigValueType::Boolean, "false",
+            "Include NoDisplay applications. Hidden desktop entries remain disabled.",
             {}
         },
         {
-            "Launcher", "", "launcher.strict_filtering", ConfigValueType::Boolean, "true",
+            "Launcher & Search", "", "launcher.strict_filtering", ConfigValueType::Boolean, "true",
             "On top of Hidden=/NoDisplay=, skips a handful of well-known "
             "non-app helper entries (MIME handlers, updater UIs, "
             "uninstallers, ...) that don't set either. Turn off if it ever "
@@ -182,29 +229,29 @@ const std::vector<ConfigOption>& ConfigSchema::All()
             {}
         },
         {
-            "Launcher", "Web search", "launcher.internet_search", ConfigValueType::Boolean, "true",
+            "Launcher & Search", "Web search", "launcher.internet_search", ConfigValueType::Boolean, "true",
             "Offer web-search suggestions from the launcher at all.",
             {}
         },
         {
-            "Launcher", "Web search", "launcher.search_when_no_results", ConfigValueType::Boolean, "true",
+            "Launcher & Search", "Web search", "launcher.search_when_no_results", ConfigValueType::Boolean, "true",
             "Only actually show a web-search suggestion once nothing local "
             "matches what's typed, rather than alongside every result.",
             {}
         },
         {
-            "Launcher", "Web search", "launcher.default_search_engine", ConfigValueType::Enum, "duckduckgo",
+            "Launcher & Search", "Web search", "launcher.default_search_engine", ConfigValueType::Enum, "duckduckgo",
             "Which engine an unprefixed web search uses.",
             {"google", "duckduckgo", "brave", "wikipedia", "archwiki", "github", "youtube", "custom"}
         },
         {
-            "Launcher", "Web search", "launcher.fallback_search_engine", ConfigValueType::Enum, "google",
+            "Launcher & Search", "Web search", "launcher.fallback_search_engine", ConfigValueType::Enum, "google",
             "Backup engine, used if the default one above is 'custom' but "
             "launcher.custom_search_url is empty.",
             {"google", "duckduckgo", "brave", "wikipedia", "archwiki", "github", "youtube", "custom"}
         },
         {
-            "Launcher", "Web search", "launcher.custom_search_url", ConfigValueType::String, "",
+            "Launcher & Search", "Web search", "launcher.custom_search_url", ConfigValueType::String, "",
             "Only used when default/fallback_search_engine=custom. \"{query}\" "
             "is replaced with the URL-encoded search text, or appended to the "
             "end if no \"{query}\" placeholder is present.",
@@ -247,6 +294,11 @@ const std::vector<ConfigOption>& ConfigSchema::All()
             {}
         },
         {
+            "Input", "Keyboard", "keyboard.variants", ConfigValueType::String, "",
+            "XKB variants in layout order. An empty position uses the standard layout.",
+            {}
+        },
+        {
             "Input", "Keyboard", "keyboard.layout_toggle", ConfigValueType::String, "grp:alt_shift_toggle",
             "How to switch between the layouts listed above, once more than "
             "one is listed - any setxkbmap \"grp:\" option works. Ignored "
@@ -259,9 +311,8 @@ const std::vector<ConfigOption>& ConfigSchema::All()
         // ==================================================================
         {
             "Workspaces", "", "workspace.count", ConfigValueType::Int, "4",
-            "How many workspaces Kohiko creates. Changing this and applying "
-            "adds or removes the corresponding per-workspace autostart fields "
-            "further down this page.",
+            "Choose 1 to 64 workspaces. Save to update the fields in Autostart. "
+            "The workspace count takes effect at the next WM start.",
             {}
         },
 
@@ -412,6 +463,16 @@ const std::vector<ConfigOption>& ConfigSchema::All()
             "Lock Screen", "Appearance", "lockscreen.font", ConfigValueType::String, "",
             "Fontconfig pattern used for every label on the lock screen. "
             "Leave empty to fall back to general.font.",
+            {}
+        },
+        {
+            "Lock Screen", "Clock", "lockscreen.clock_size", ConfigValueType::Int, "52",
+            "Clock size in pixels. Small outputs use a smaller size.",
+            {}
+        },
+        {
+            "Lock Screen", "Clock", "lockscreen.date_size", ConfigValueType::Int, "17",
+            "Date size in pixels. Small outputs use a smaller size.",
             {}
         },
         {

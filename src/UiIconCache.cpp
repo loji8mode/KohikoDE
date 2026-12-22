@@ -3,6 +3,7 @@
 #include "SvgRenderer.h"
 
 #include <Imlib2.h>
+#include <algorithm>
 
 namespace Kohiko
 {
@@ -36,7 +37,17 @@ UiIconCache::UiIconCache(Display* display, Visual* visual, Colormap colormap, Wi
 
 UiIconCache::~UiIconCache()
 {
-    for (auto& [key, icon] : m_cache)
+    for (auto& [key, icon] : m_cache) FreeIcon(icon);
+}
+
+void UiIconCache::FreeIcon(CachedIcon& icon)
+{
+    if (icon.fromImlib)
+    {
+        imlib_context_set_display(m_display);
+        if (icon.pixmap != None) imlib_free_pixmap_and_mask(icon.pixmap);
+    }
+    else
     {
         if (icon.pixmap != None) XFreePixmap(m_display, icon.pixmap);
         if (icon.mask != None) XFreePixmap(m_display, icon.mask);
@@ -50,21 +61,30 @@ bool UiIconCache::Get(const std::string& iconName, int size, Pixmap& outPixmap, 
     auto it = m_cache.find(key);
     if (it != m_cache.end())
     {
+        it->second.used = ++m_used;
         outPixmap = it->second.pixmap;
         outMask = it->second.mask;
         return outPixmap != None;
     }
 
-    std::string path = m_resolver.Resolve(iconName);
+    if (m_cache.size() >= 96)
+    {
+        auto oldest = std::min_element(m_cache.begin(), m_cache.end(),
+            [](const auto& first, const auto& second) { return first.second.used < second.second.used; });
+        FreeIcon(oldest->second);
+        m_cache.erase(oldest);
+    }
+    std::string path = m_resolver.Resolve(iconName, size);
     if (path.empty())
     {
-        m_cache[key] = {}; // negative-cache: don't re-hit the resolver/filesystem for this name+size again
+        m_cache[key] = {None, None, false, ++m_used};
         return false;
     }
 
     Pixmap pixmap = None, mask = None;
 
-    if (SvgRenderer::CanHandle(path))
+    const bool viaSvg = SvgRenderer::CanHandle(path);
+    if (viaSvg)
     {
         // See SvgRenderer.h's own comment for why .svg/.svgz is
         // rendered through librsvg/Cairo directly rather than through
@@ -89,7 +109,7 @@ bool UiIconCache::Get(const std::string& iconName, int size, Pixmap& outPixmap, 
         }
     }
 
-    m_cache[key] = { pixmap, mask };
+    m_cache[key] = {pixmap, mask, !viaSvg, ++m_used};
     outPixmap = pixmap;
     outMask = mask;
     return pixmap != None;

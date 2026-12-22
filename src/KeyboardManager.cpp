@@ -42,7 +42,7 @@ void KeyboardManager::Configure(
         if (!combo.valid)
             continue;
 
-        KeySym keysym = ResolveKeysym(combo.token);
+        KeySym keysym = ResolveBindingKeysym(combo.token);
 
         if (keysym == NoSymbol)
             continue;
@@ -64,8 +64,8 @@ void KeyboardManager::Configure(
     }
 }
 
-void KeyboardManager::HandleKeyPress(
-    const XKeyEvent& event)
+const KeyboardManager::Binding* KeyboardManager::FindBinding(
+    const XKeyEvent& event) const
 {
     static constexpr unsigned int kRelevantMask =
         ShiftMask | ControlMask | Mod1Mask | Mod4Mask;
@@ -75,33 +75,24 @@ void KeyboardManager::HandleKeyPress(
     for (const Binding& binding : m_bindings)
     {
         if (binding.keycode == event.keycode && binding.modifiers == modifiers)
-        {
-            m_windowManager.Execute(binding.command);
-            return;
-        }
+            return &binding;
     }
+
+    return nullptr;
 }
 
-KeySym KeyboardManager::ResolveKeysym(
-    const std::string& token) const
+bool KeyboardManager::IsGlobalShortcut(
+    const XKeyEvent& event) const
 {
-    KeySym sym = XStringToKeysym(token.c_str());
-
-    if (sym != NoSymbol)
-        return sym;
-
-    std::string lower = Utils::Lower(token);
-    sym = XStringToKeysym(lower.c_str());
-
-    if (sym != NoSymbol)
-        return sym;
-
-    std::string title = lower;
-
-    if (!title.empty())
-        title[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(title[0])));
-
-    return XStringToKeysym(title.c_str());
+    return FindBinding(event) != nullptr;
 }
+
+void KeyboardManager::HandleKeyPress(
+    const XKeyEvent& event)
+{
+    if (const Binding* binding = FindBinding(event))
+        m_windowManager.Execute(binding->command);
+}
+
 
 }

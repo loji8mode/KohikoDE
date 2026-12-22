@@ -3,6 +3,8 @@
 #include "Animator.h"
 #include "AppDirWatcher.h"
 #include "Bar.h"
+#include "PanelKeyboard.h"
+#include "KeyboardLayoutConfig.h"
 #include "CursorManager.h"
 #include "EventDispatcher.h"
 #include "IPCServer.h"
@@ -14,8 +16,8 @@
 #include "MonitorManager.h"
 #include "MouseManager.h"
 #include "NotificationCenter.h"
+#include "NotificationServer.h"
 #include "Notepad.h"
-#include "PlacementHabitStore.h"
 #include "PowerMenu.h"
 #include "Scratchpad.h"
 #include "ScreenSaverInhibitor.h"
@@ -25,13 +27,17 @@
 #include "Types.h"
 #include "WallpaperManager.h"
 #include "WindowRepository.h"
+#include "AutostartPlan.h"
 #include "WindowRule.h"
+#include "PlacementStrategy.h"
 #include "WorkspaceManager.h"
 #include "XAtoms.h"
 
 #include <X11/Xlib.h>
 
 #include <chrono>
+#include <optional>
+#include <unordered_set>
 #include <map>
 #include <memory>
 #include <string>
@@ -96,6 +102,8 @@ public:
     // this method instead of something EventLoop calls directly on
     // the watcher object itself.
     AppDirWatcher& AppWatcher();
+    Notepad& NotepadView() { return m_notepad; }
+    Launcher& LauncherView() { return m_launcher; }
 
     // Called by EventLoop once AppWatcher().Fd() is readable - drains
     // the pending events and, if anything actually changed, re-scans
@@ -139,7 +147,23 @@ public:
     // ~125Hz (an expiring toast needs to be caught promptly, not
     // played back smoothly frame-by-frame - see EventLoop.cpp's own
     // comment for the exact rate chosen and why).
-    bool HasActiveNotification() const;
+    auto NotificationDeadline() const { return m_notifications.NextExpiry(); }
+    void ExpireNotifications() { m_notifications.Tick(); }
+
+    // The earliest deadline among windows Manage() is still holding
+    // back as possible tray icons (see m_pendingXEmbedWindows), or
+    // nullopt when there are none. EventLoop::Run() folds this into
+    // its select() timeout so the hold ends at the deadline itself
+    // rather than at the next ~1 Hz Tick() after it - a one-shot,
+    // bounded wakeup that exists only while such a window is
+    // actually pending, not a polling loop.
+    std::optional<std::chrono::steady_clock::time_point> NextXEmbedDeadline() const;
+
+    // Manages every pending _XEMBED_INFO window whose deadline has
+    // passed (and forgets any that were docked in the meantime).
+    // Cheap no-op when nothing is pending - EventLoop::Run() calls it
+    // every iteration.
+    void CheckPendingXEmbedWindows();
 
     // Posts a native toast notification (see NotificationCenter.h) on
     // FocusedMonitor(), bottom-right, for the spec's default 2.5s
@@ -190,6 +214,9 @@ public:
     // Mod4Mask/client handling exactly as before this existed. See
     // EventDispatcher.cpp's ButtonPress case for where this sits in
     // that priority chain.
+    bool HandleNotificationClick(const XButtonEvent& event) { return m_notifications.HandleClick(event); }
+    NotificationServer& Notifications() { return m_notificationServer; }
+    bool HandlePanelEvent(const XEvent&);
     bool HandleBarOrPowerMenuButtonPress(const XButtonEvent& event);
 
     void ClosePowerMenu();
@@ -221,16 +248,7 @@ public:
 
     ManagedWindow* WindowAt(const Point& point);
 
-    // The topmost *floating* window whose rect contains `point`, if
-    // any - checked by MouseManager before WindowAt() (which only ever
-    // hit-tests the tiled BSP tree) so a Super+LMB press actually picks
-    // up a floating window sitting visually on top of a tile, instead
-    // of grabbing the tile underneath it. Prefers the currently-focused
-    // window if it's a match (the most likely thing the user meant to
-    // grab); otherwise approximates "topmost" by the same iteration
-    // order ArrangeMonitor() raises floating windows in, since nothing
-    // here tracks real X11 stacking order beyond that.
-    ManagedWindow* FloatingWindowAt(const Point& point) const;
+    ManagedWindow* BeginPointerAction(const XButtonEvent& event);
 
     void SwapWindows(ManagedWindow* first, ManagedWindow* second);
     void ResizeWindow(ManagedWindow* window, int dx, int dy);
@@ -281,7 +299,7 @@ public:
 
 private:
 
-    void Manage(WindowID id, bool skipXEmbedCheck = false);
+    void Manage(WindowID id, bool skipXEmbedCheck = false, bool adopted = false);
     void Unmanage(WindowID id);
 
     // Startup-only: walks the root window's existing children and
@@ -293,6 +311,12 @@ private:
     // exactly where this needs to run relative to everything else
     // startup does.
     void AdoptExistingWindows();
+
+    // The saved session record for `id`, or nullptr. Returns a record
+    // at most once per window, and only for a window that existed when
+    // Kohiko started (see m_sessionRestoreIds) - never for a window
+    // created later that happens to reuse a dead window's X11 ID.
+    const SessionWindowState* ConsumeSessionRecord(WindowID id);
 
     // Interprets lockscreen.after (never/manual/suspend/always - see
     // ConfigSchema and the README's "Suspend integration" section):
@@ -315,6 +339,9 @@ private:
     // fully disabled (lockscreen.after=never), or the timeout itself
     // is 0 (disabled, the default).
     void CheckIdleTimeoutLock();
+    void LockSession();
+    void PublishCurrentDesktop();
+    void AssignWindowWorkspace(ManagedWindow*, int);
 
     // Display-sleep inhibition (see include/ScreenSaverInhibitor.h) -
     // called once per Tick(). Keeps the display from powering off via
@@ -332,22 +359,27 @@ private:
 
     // Windows Manage() left unmapped because IsXEmbedWindow() found
     // _XEMBED_INFO on them (see Manage()'s own comment, and
-    // CHANGELOG.md's 0.20.4 entry for the full investigation) -
-    // provisionally treated as a soon-to-be-docked tray icon, with a
-    // deadline to actually get claimed via a real
-    // SYSTEM_TRAY_REQUEST_DOCK before CheckPendingXEmbedWindows()
-    // (called once per Tick()) gives up on that and manages the
-    // window normally instead. Removed from this list the instant a
-    // dock request actually arrives too (HandleClientMessage()) - the
-    // Tick()-driven sweep is the fallback for "never arrived", not
-    // the primary way a successful, fast dock gets noticed.
+    // CHANGELOG.md's 0.20.4 and 0.22.0 entries for the investigations)
+    // - provisionally treated as a soon-to-be-docked tray icon, with a
+    // *short* deadline (kXEmbedDockGrace in Manage()) to get claimed by
+    // a real SYSTEM_TRAY_REQUEST_DOCK before CheckPendingXEmbedWindows()
+    // gives up and manages the window normally instead. Removed from
+    // this list the instant a dock request actually arrives too
+    // (HandleClientMessage()) - the deadline sweep is the fallback for
+    // "never arrived", not the primary way a fast dock gets noticed.
+    //
+    // The deadline is serviced by EventLoop::Run() directly (see
+    // NextXEmbedDeadline()), NOT by the ~1 Hz Tick(): every Qt
+    // top-level window carries _XEMBED_INFO whether or not it will
+    // ever dock, so anything that quantizes this deadline to a tick
+    // boundary delays every Qt application's first appearance.
     struct PendingXEmbedWindow
     {
         WindowID id;
         std::chrono::steady_clock::time_point deadline;
+        bool adopted;
     };
     std::vector<PendingXEmbedWindow> m_pendingXEmbedWindows;
-    void CheckPendingXEmbedWindows();
 
     // Whether any window that's actually being displayed right now
     // (not just marked fullscreen on some other, currently-hidden
@@ -355,7 +387,7 @@ private:
     // fallback heuristic.
     bool IsAnyVisibleWindowFullscreen() const;
 
-    void Focus(WindowID id);
+    void Focus(WindowID id, bool record = true);
 
     // Focuses the front visible window on `monitor`'s active
     // workspace, or clears X input focus entirely if it has none -
@@ -369,7 +401,8 @@ private:
     // *that* monitor's focus instead, without stealing real input
     // focus away from whatever the user is actually looking at.
     void FocusNextAvailable();
-    void FocusNextAvailableOn(Monitor& monitor);
+    void FocusNextAvailableOn(Monitor& monitor, bool restoreHistory = false);
+    void ClearClientFocus();
 
     // Lays out and maps/unmaps every monitor's active workspace in
     // one pass - the only place that still needs to think about every
@@ -423,8 +456,8 @@ private:
     // known monitor rect (e.g. mid-hotplug) or already on the focused one.
     void UpdateFocusedMonitorFromPointer(const Point& pointer);
 
-    // Focus/mouse consistency: several transitions - a workspace
-    // switch, a Swap/Rotate/Flip/Resize rearranging the tiled layout,
+    // Focus/mouse consistency: several transitions - a
+    // Swap/Rotate/Flip/Resize rearranging the tiled layout,
     // and adopting whatever session survived a restart - can all leave
     // a *different* window than whatever's now visibly under the
     // pointer still marked focused, because none of them are triggered
@@ -446,6 +479,12 @@ private:
     // policy there, not a bug this should "correct" back onto
     // whatever the pointer happens to be resting on instead.
     void SyncFocusToPointer();
+
+    // Shared focus-policy helpers used across map, workspace switch,
+    // pointer crossing, drag/resize, presentation, monitor and unlock paths.
+    bool FocusFollowsMouse() const;
+    WindowID ActiveModalWindow() const;
+    ManagedWindow* PointerFocusTarget(Monitor* requiredMonitor = nullptr, Point* pointerOut = nullptr);
 
     // `focusmonitor`/`movetomonitor` remain fully functional commands
     // (kohikoctl, or a bind someone adds back themselves) - they're
@@ -513,8 +552,29 @@ private:
     // those resolves to anything.
     Monitor& MonitorForModal() const;
 
+    // Runs kohiko-choose-window for the focused window (the
+    // `choose_window` command): the dialog that creates, edits or
+    // deletes that application's explicit window rule. Takes effect on
+    // windows opened afterwards (after the dialog's own `kohikoctl
+    // reload`); never moves a window that is already open.
+    void ChooseWindowRuleForFocused(const std::string& scope = std::string());
+
     void ToggleLauncher();
     void CloseLauncher(bool run);
+
+    // Runs one LaunchRequest the Launcher produced when Enter was
+    // accepted. Takes it by const reference to the immutable snapshot -
+    // there is no way to reach the Launcher's (mutable) selection from
+    // here - and starts the process exactly once.
+    void SubmitLaunch(const LaunchRequest& request);
+
+    // Called after any workspace/monitor-focus transition, whichever
+    // way it was triggered (keyboard shortcut, taskbar click, IPC):
+    // keeps an open Launcher/Notepad attached to where the user now is
+    // instead of where it was opened. See the definition.
+    void ReconcileModalsAfterWorkspaceChange();
+
+    std::string DumpLauncherJson() const;
     void ToggleNotepad();
     void CloseNotepad();
     void RestoreFocusAfterModal();
@@ -526,18 +586,24 @@ private:
     // on `reload` (setxkbmap is idempotent), unlike RunAutostart().
     void ApplyKeyboardLayouts();
 
-    // Launches every program listed in `auto_start_programs`, plus
-    // every `workspace<N>=` line (N from 1 to workspace.count) - the
-    // same idea, except each program listed there also gets recorded
-    // in m_pendingWorkspaceAutostarts so Manage() can land its
-    // window(s) on workspace N once they actually show up - and every
-    // freedesktop XDG autostart .desktop entry found by
-    // RunXdgAutostartEntries() below, which is how the audio/network/
-    // Bluetooth tray widgets (desktop/kohiko-*-tray.desktop) actually
+    // Launches the startup programs - the ONE place anything is
+    // launched at startup. Three mechanisms can ask for a program:
+    // `auto_start_programs`, every `workspace<N>=` line (N from 1 to
+    // workspace.count), and freedesktop XDG autostart .desktop entries
+    // (CollectXdgAutostartEntries() below - how the audio/network/
+    // Bluetooth tray widgets, desktop/kohiko-*-tray.desktop, actually
     // get started; Kohiko has no session manager of its own to do this
-    // otherwise. All of it runs exactly once, right after startup -
-    // see Initialize(). Deliberately never called from ReloadConfig(),
-    // or `kohikoctl reload` would relaunch every autostart program (a
+    // otherwise). They are merged into a single plan by PlanAutostart()
+    // (AutostartPlan.h) so a program that two of them mention is
+    // launched once, by the more explicit one. Each `workspace<N>=`
+    // program is also recorded in m_pendingWorkspaceAutostarts so
+    // Manage() can land its window(s) on workspace N once they show up.
+    //
+    // Runs at most once per login SESSION, not once per process: a
+    // marker on the root window makes a restarted Kohiko (crash
+    // recovery) leave the already-running programs alone - see the
+    // function body. Deliberately never called from ReloadConfig(), or
+    // `kohikoctl reload` would relaunch every autostart program (a
     // second Telegram, a second Discord, a second tray icon...) every
     // time someone reloads the config.
     void RunAutostart();
@@ -546,19 +612,15 @@ private:
     // every directory Xdg::AutostartDirs() returns, in priority order,
     // parses each ".desktop" file found (skipping any desktop ID
     // already seen in a higher-priority directory, exactly as the spec
-    // requires - see AutostartDirs()'s own comment), and spawns
-    // whichever ones ShouldAutostart() accepts. Broken out on its own
-    // only because RunAutostart() was already doing something
-    // different (config-string parsing) for its other two sources;
-    // never called on its own from anywhere else.
-    void RunXdgAutostartEntries();
+    // requires - see AutostartDirs()'s own comment), and returns
+    // (desktop id, Exec command) for whichever ones ShouldAutostart()
+    // accepts. It only gathers: whether an entry is actually launched
+    // is decided by PlanAutostart(), which knows about the other two
+    // mechanisms.
+    std::vector<std::pair<std::string, std::string>> CollectXdgAutostartEntries();
 
-    // 0 if nothing pending matches `pid` (or it's <= 0); otherwise the
-    // workspace a `workspace<N>=` autostart line asked this window's
-    // process to land on - see RunAutostart() and Manage().
-    int ResolveWorkspaceAutostart(
-        long pid
-    ) const;
+    // Distinguish an untargeted startup launch from a manual opening.
+    std::optional<int> StartupWorkspace(long pid, bool& minimized) const;
 
     // The area actually available for tiling on `monitor` - its own
     // WorkArea() (Geometry() minus the bar, for whichever monitor is
@@ -583,6 +645,8 @@ private:
     // SystemTray.h - so it can only ever live on *one* bar) to
     // whichever bar now corresponds to Primary().
     void RebuildBars();
+    void ConfigurePanel(const Config&);
+    void UpdatePanelStatus();
 
     // (Re)builds m_notifications' font/theme from m_config - same
     // "bar.background/bar.foreground/general.border_color_active,
@@ -657,44 +721,21 @@ private:
         const SessionWindowState* session,
         Monitor& referenceMonitor);
 
-    // Adaptive placement's position half (see PlacementHabitStore's
-    // header comment): if `window`'s app class has a confident,
-    // repeatedly-observed habit of landing on one side of the tiling
-    // layout, walks it toward that edge - one FindNeighbor()/Swap()
-    // trade at a time, exactly what a manual Super+Shift+h/j/k/l move
-    // would do - until it's flush against that edge or there's simply
-    // nothing left to trade with. A no-op for a floating window, or
-    // one whose class has no confident habit on either axis yet.
-    // Never called for a window TryRestoreSessionPosition() already
-    // placed precisely - see Manage()'s call site.
-    void ApplyAdaptivePlacementNudge(ManagedWindow* window);
+    // Both strategies use the same bounded BSP walk.
+    void ApplyRelativeSlot(ManagedWindow* window, const PlacementRequest& request, Monitor& monitor);
+    Rect PreferredFloat(ManagedWindow* window, Rect base, Monitor& monitor, const WindowRuleEffect& rules);
+    void ApplyTileDirections(ManagedWindow* window, const std::vector<Direction>& directions);
 
-    // The identity a habit is learned/predicted against: `window`'s
-    // WM_CLASS class string, falling back to its instance string if
-    // the class is blank, or "" (meaning "can't learn anything about
-    // this window") if both are - mirrors windowrule='s own class:/
-    // instance: fallback preference.
-    static std::string AppClassKey(ManagedWindow* window);
-
-    // The workspace half of Manage()'s adaptive-placement fallback
-    // (see PlacementHabitStore's header comment): general.
-    // adaptive_placement's own value, and PlacementHabitStore::
-    // PredictWorkspace() otherwise - 0 either way means "no opinion",
-    // matching every other entry in that same if/else-if chain.
-    int AdaptiveWorkspaceHabit(const std::string& appClass) const;
-
-    // Records one manual "sent to workspace `workspace`" observation
-    // for `window`'s app class - called from MoveFocusedToWorkspace().
-    // A no-op (never even touches PlacementHabitStore) if adaptive
-    // placement is turned off or `window` has no usable class/
-    // instance identity.
-    void RecordAdaptiveWorkspaceHabit(ManagedWindow* window, int workspace);
-
-    // Records one manual reposition observation for `window`'s app
-    // class from its current (post-Arrange()) geometry - called from
-    // SwapWindows() for both windows involved in a swap. Same no-op
-    // conditions as RecordAdaptiveWorkspaceHabit() above.
-    void RecordAdaptivePositionHabit(ManagedWindow* window);
+    // The same rule fields for a FLOATING window: moves `rect` flush
+    // to the requested edge(s) of `monitor`'s work area (inset by
+    // general.outer_gap) on the axis each names, leaving the other
+    // axis exactly as given. Returns `rect` unchanged when both are
+    // Default.
+    Rect FloatingRectAtRuleEdges(
+        Rect rect,
+        const Monitor& monitor,
+        WindowRule::Horizontal horizontal,
+        WindowRule::Vertical vertical) const;
 
     // `new_workspace` fallback destination: whichever *other*
     // workspace currently has the fewest windows on it (ties broken
@@ -839,9 +880,31 @@ private:
     // Every `windowrule=` line whose selector matches this window,
     // collapsed into one effect - see WindowRule.h.
     WindowRuleEffect ResolveWindowRules(
-        const std::string& className,
-        const std::string& instanceName,
-        const std::string& title) const;
+        const WindowIdentity& window) const;
+
+    // Everything a rule can select on, read off a managed window.
+    static WindowIdentity RuleIdentityOf(
+        const ManagedWindow& window);
+
+    // Re-reads WM_CLASS, WM_WINDOW_ROLE and _NET_WM_WINDOW_TYPE from X11
+    // into the managed window. Called when the client changes one of
+    // them (HandlePropertyNotify) and right before the chooser is
+    // handed the focused window's identity, so a rule is never written
+    // for what the window said when it first appeared if it has said
+    // something else since. It never re-applies rules to a window that
+    // is already open - rules are decided once, when a window is
+    // first managed.
+    void RefreshWindowIdentity(
+        ManagedWindow& window);
+
+    // One log line saying which `windowrule=` lines matched a window
+    // being managed (least specific first), and - separately - which
+    // rules written for the same application did NOT match it (a role
+    // or type mismatch is the usual reason), so "my rule isn't being
+    // applied" can be answered from the log. Silent for a window no
+    // rule is written for.
+    void LogWindowRuleMatches(
+        const ManagedWindow& window) const;
 
     // Re-raises the Launcher/Notepad above whatever Arrange() (or a
     // manual Raise() elsewhere, e.g. the Scratchpad or a Swap drag)
@@ -852,7 +915,17 @@ private:
     // on the modal the entire time; the two falling out of sync like
     // that is exactly what made it look "stuck behind" the new window.
     // A no-op when neither is open.
+    bool ProtectPointerFocusFrom(ManagedWindow* window);
     void RaiseModalWindows();
+
+    void Restack();
+    ManagedWindow* FocusTarget(ManagedWindow* requested);
+    void ReconcileFocus();
+    void SetTransientParent(ManagedWindow* window, WindowID parent);
+    void ApplyState(ManagedWindow* window, const std::vector<Atom>& states, bool initial = false);
+    void ChangeState(ManagedWindow* window, long action, Atom first, Atom second = None);
+    void CancelInteraction(ManagedWindow* window);
+    std::vector<WindowID> m_stack; // visible clients, bottom to top
 
     std::string DumpClientsJson() const;
     std::string DumpMonitorsJson() const;
@@ -861,6 +934,7 @@ private:
 private:
 
     XConnection& m_connection;
+    PlacementStrategies m_placement;
     Config& m_config;
     std::string m_configPath;
 
@@ -871,7 +945,7 @@ private:
     // both Initialize() and ReloadConfig() - see WindowRule.h.
     std::vector<WindowRule> m_windowRules;
 
-    // One program launched via `workspace<N>=` (see RunAutostart()).
+    // One autostart process. Workspace zero means no explicit destination.
     // `pid` is whatever Process::Spawn() actually returned for it -
     // the `/bin/sh -c` process's own pid, not the launched program's
     // (see Process::Spawn()'s comment for why those two are normally
@@ -888,8 +962,10 @@ private:
         long pid = -1;
         int workspace = 0;
         std::chrono::steady_clock::time_point expiry;
+        bool minimized = false;
     };
 
+    std::unordered_set<WindowID> m_startupMinimized;
     std::vector<PendingWorkspaceAutostart> m_pendingWorkspaceAutostarts;
 
     // The invisible window WindowManager::Initialize() creates via
@@ -897,7 +973,7 @@ private:
     // see that method's comment for why tools like flameshot check it.
     // Kohiko never touches it again after startup, but keeps it around
     // for the lifetime of the connection rather than letting it dangle.
-    ::Window m_ewmhCheckWindow = 0;
+    int m_publishedDesktop = -1;
 
     WindowRepository m_repository;
     WorkspaceManager m_workspaces;
@@ -905,7 +981,11 @@ private:
     LayoutEngine m_layout;
     Scratchpad m_scratchpad;
     SessionStore m_session;
-    PlacementHabitStore m_placementHabits;
+
+    // IDs of windows that already existed when Kohiko started and have
+    // a saved session record that hasn't been applied yet - the only
+    // windows Session Restore may touch. See ConsumeSessionRecord().
+    std::unordered_set<WindowID> m_sessionRestoreIds;
 
     KeyboardManager m_keyboard;
     MouseManager m_mouse;
@@ -919,6 +999,17 @@ private:
     // rather than flickering through a destroy/recreate. Built/torn
     // down by RebuildBars().
     std::map<Monitor*, std::unique_ptr<Bar>> m_bars;
+    std::optional<Config> m_panelConfig;
+    PanelMetrics m_panelMetrics;
+    PanelKeyboard m_panelKeyboard;
+    Atom m_keyboardRulesAtom = None;
+    struct KeyboardGroupRestore
+    {
+        std::vector<KeyboardLayout> layouts;
+        unsigned group;
+        std::chrono::steady_clock::time_point expires;
+    };
+    std::optional<KeyboardGroupRestore> m_keyboardGroupRestore;
     SystemTray m_tray;
     Launcher m_launcher;
     Notepad m_notepad;
@@ -933,6 +1024,7 @@ private:
     // instance covering every monitor is simpler and exactly as
     // correct.
     NotificationCenter m_notifications;
+    NotificationServer m_notificationServer;
 
     IdleWatcher m_idleWatcher;
     ScreenSaverInhibitor m_sleepInhibitor;
@@ -957,10 +1049,14 @@ private:
     // Arrange() skips repositioning this one window so an unrelated
     // relayout mid-drag can't yank it back to its old tiled slot out
     // from under the cursor.
+    unsigned long m_raiseCounter = 0;
+    unsigned long m_focusCounter = 0;
+
     ManagedWindow* m_activeDragWindow = nullptr;
     ManagedWindow* m_dragHoverTarget = nullptr;
     int m_dragOffsetX = 0;
     int m_dragOffsetY = 0;
+    int m_dragStartMonitor = 0;
     Rect m_dragCurrentRect;
 
     // Whichever floating window is currently being resized by a

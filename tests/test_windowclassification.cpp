@@ -44,6 +44,8 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <string>
+#include <vector>
 
 using namespace Kohiko;
 
@@ -212,6 +214,109 @@ int main()
         Window bogus = 0x7ffffff0;
         Check(!connection.IsNotificationWindowType(bogus, atoms),
               "a nonexistent window ID is treated as \"not a notification\" rather than crashing or throwing");
+    }
+
+    std::printf("\nXConnection::ReadManagedWindowTypeName() tests:\n");
+    {
+        auto readTypes = [&](Window window) {
+            Atom actualType = None;
+            int actualFormat = 0;
+            unsigned long count = 0;
+            unsigned long remaining = 0;
+            unsigned char* data = nullptr;
+            std::vector<Atom> result;
+            if (XGetWindowProperty(display, window, atoms.NET_WM_WINDOW_TYPE, 0, 16, False,
+                    XA_ATOM, &actualType, &actualFormat, &count, &remaining, &data) == Success && data)
+            {
+                if (actualType == XA_ATOM && actualFormat == 32)
+                {
+                    const auto* raw = reinterpret_cast<const Atom*>(data);
+                    result.assign(raw, raw + count);
+                }
+                XFree(data);
+            }
+            return result;
+        };
+
+        auto setTypes = [&](Window window, const std::vector<Atom>& types) {
+            XChangeProperty(display, window, atoms.NET_WM_WINDOW_TYPE, XA_ATOM, 32,
+                PropModeReplace, reinterpret_cast<const unsigned char*>(types.data()),
+                static_cast<int>(types.size()));
+            XSync(display, False);
+        };
+
+        Window probe = XCreateSimpleWindow(display, root, 0, 0, 100, 100, 0, 0, 0);
+
+        const Atom kde = atoms.KDE_NET_WM_WINDOW_TYPE_OVERRIDE;
+        const Atom normal = atoms.NET_WM_WINDOW_TYPE_NORMAL;
+        const Atom dialog = atoms.NET_WM_WINDOW_TYPE_DIALOG;
+        const Atom utility = atoms.NET_WM_WINDOW_TYPE_UTILITY;
+        const Atom notification = atoms.NET_WM_WINDOW_TYPE_NOTIFICATION;
+        const Atom dock = atoms.NET_WM_WINDOW_TYPE_DOCK;
+
+        setTypes(probe, {kde, normal});
+        Check(connection.ReadManagedWindowTypeName(probe, atoms) == "normal",
+              "[KDE_OVERRIDE, NORMAL] resolves primary type as \"normal\"");
+        Check(readTypes(probe) == std::vector<Atom>{normal, kde},
+              "[KDE_OVERRIDE, NORMAL] is reordered to [NORMAL, KDE_OVERRIDE] preserving both atoms");
+        Check(!connection.IsFloatingWindowType(probe, atoms) &&
+                  !connection.IsDockWindowType(probe, atoms) &&
+                  !connection.IsNotificationWindowType(probe, atoms),
+              "normalized [NORMAL, KDE_OVERRIDE] is not reclassified as floating, dock, or notification");
+
+        setTypes(probe, {normal, kde});
+        Check(connection.ReadManagedWindowTypeName(probe, atoms) == "normal",
+              "[NORMAL, KDE_OVERRIDE] resolves primary type as \"normal\"");
+        Check(readTypes(probe) == std::vector<Atom>{normal, kde},
+              "[NORMAL, KDE_OVERRIDE] is left unchanged");
+
+        setTypes(probe, {kde, dialog});
+        Check(connection.ReadManagedWindowTypeName(probe, atoms).empty(),
+              "[KDE_OVERRIDE, DIALOG] primary type remains empty");
+        Check(readTypes(probe) == std::vector<Atom>{kde, dialog},
+              "[KDE_OVERRIDE, DIALOG] property is left untouched");
+        Check(connection.IsFloatingWindowType(probe, atoms),
+              "[KDE_OVERRIDE, DIALOG] remains classified as floating");
+
+        setTypes(probe, {kde, utility});
+        Check(connection.ReadManagedWindowTypeName(probe, atoms).empty(),
+              "[KDE_OVERRIDE, UTILITY] primary type remains empty");
+        Check(readTypes(probe) == std::vector<Atom>{kde, utility},
+              "[KDE_OVERRIDE, UTILITY] property is left untouched");
+        Check(connection.IsFloatingWindowType(probe, atoms),
+              "[KDE_OVERRIDE, UTILITY] remains classified as floating");
+
+        setTypes(probe, {kde, notification});
+        Check(connection.ReadManagedWindowTypeName(probe, atoms).empty(),
+              "[KDE_OVERRIDE, NOTIFICATION] primary type remains empty");
+        Check(readTypes(probe) == std::vector<Atom>{kde, notification},
+              "[KDE_OVERRIDE, NOTIFICATION] property is left untouched");
+        Check(connection.IsNotificationWindowType(probe, atoms),
+              "[KDE_OVERRIDE, NOTIFICATION] remains classified as notification");
+
+        setTypes(probe, {kde, dock});
+        Check(connection.ReadManagedWindowTypeName(probe, atoms).empty(),
+              "[KDE_OVERRIDE, DOCK] primary type remains empty");
+        Check(readTypes(probe) == std::vector<Atom>{kde, dock},
+              "[KDE_OVERRIDE, DOCK] property is left untouched");
+        Check(connection.IsDockWindowType(probe, atoms),
+              "[KDE_OVERRIDE, DOCK] remains classified as dock");
+
+        setTypes(probe, {kde});
+        Check(connection.ReadManagedWindowTypeName(probe, atoms).empty(),
+              "[KDE_OVERRIDE] alone resolves primary type as empty");
+        Check(readTypes(probe) == std::vector<Atom>{kde},
+              "[KDE_OVERRIDE] alone is left untouched");
+
+        setTypes(probe, {kde, normal, utility});
+        Check(connection.ReadManagedWindowTypeName(probe, atoms).empty(),
+              "3-atom [KDE_OVERRIDE, NORMAL, UTILITY] primary type remains empty");
+        Check(readTypes(probe) == std::vector<Atom>{kde, normal, utility},
+              "3-atom [KDE_OVERRIDE, NORMAL, UTILITY] property is left untouched");
+        Check(connection.IsFloatingWindowType(probe, atoms),
+              "3-atom [KDE_OVERRIDE, NORMAL, UTILITY] remains classified as floating");
+
+        XDestroyWindow(display, probe);
     }
 
     connection.Disconnect();

@@ -1,107 +1,79 @@
 #include "AppDirWatcher.h"
-
 #include "Xdg.h"
 
 #include <sys/inotify.h>
 #include <unistd.h>
 
-#include <array>
-#include <cerrno>
-#include <cstdint>
-#include <filesystem>
-
 namespace Kohiko
 {
-
-namespace
-{
-
-// Enough for several events to be batched together (a package
-// manager installing/updating several apps at once, say) without
-// needing more than one read() per Poll() call in the common case -
-// read() on inotify never returns a partial event, so any leftover
-// bytes just get picked up by Poll()'s own loop calling read() again.
-constexpr std::size_t kBufferSize = 4096;
-
-// Every way a .desktop file actually changes inside a watched
-// directory - see this class's header comment for why *which* one
-// fired doesn't matter.
-constexpr std::uint32_t kWatchMask =
-    IN_CREATE | IN_DELETE | IN_MODIFY | IN_MOVED_FROM | IN_MOVED_TO | IN_CLOSE_WRITE;
-
-}
-
-AppDirWatcher::AppDirWatcher() = default;
+namespace fs = std::filesystem;
 
 AppDirWatcher::~AppDirWatcher()
 {
-    // Closing the inotify fd itself automatically removes every watch
-    // still associated with it - no need to inotify_rm_watch() each
-    // one individually first.
-    if (m_inotifyFd >= 0)
-        ::close(m_inotifyFd);
+    if (Available()) close(m_inotifyFd);
 }
 
 void AppDirWatcher::Initialize()
 {
-    m_inotifyFd = inotify_init1(IN_NONBLOCK);
-
-    if (m_inotifyFd < 0)
-        return; // see Available()'s comment - not fatal
-
-    for (const std::filesystem::path& dir : Xdg::ApplicationDirs())
+    int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (fd < 0) return;
+    std::map<int, fs::path> watches;
+    auto watch = [&](const fs::path& path) {
+        int wd = inotify_add_watch(fd, path.c_str(), IN_CREATE | IN_DELETE | IN_MOVED_FROM |
+            IN_MOVED_TO | IN_CLOSE_WRITE | IN_DELETE_SELF | IN_MOVE_SELF | IN_ATTRIB | IN_ONLYDIR);
+        if (wd >= 0) watches[wd] = path;
+    };
+    for (auto dir : Xdg::ApplicationDirs())
     {
-        std::error_code error;
-
-        if (!std::filesystem::is_directory(dir, error))
-            continue; // doesn't exist (yet) - nothing to watch here
-
-        int watch = inotify_add_watch(m_inotifyFd, dir.c_str(), kWatchMask);
-
-        if (watch >= 0)
-            m_watchDescriptors.push_back(watch);
+        std::error_code ec;
+        if (!fs::is_directory(dir, ec))
+        {
+            while (dir.has_relative_path() && !fs::is_directory(dir, ec))
+                dir = dir.parent_path();
+            watch(dir);
+            continue;
+        }
+        watch(dir);
+        for (fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
+             !ec && it != end; it.increment(ec))
+            if (it->is_directory(ec)) watch(it->path());
     }
+    if (Available()) close(m_inotifyFd);
+    m_inotifyFd = fd;
+    m_watches = std::move(watches);
 }
 
-bool AppDirWatcher::Available() const
-{
-    return m_inotifyFd >= 0;
-}
-
-int AppDirWatcher::Fd() const
-{
-    return m_inotifyFd;
-}
+bool AppDirWatcher::Available() const { return m_inotifyFd >= 0; }
+int AppDirWatcher::Fd() const { return m_inotifyFd; }
 
 bool AppDirWatcher::Poll()
 {
-    if (m_inotifyFd < 0)
-        return false;
-
-    bool sawEvent = false;
-
-    std::array<char, kBufferSize> buffer;
-
-    while (true)
+    if (!Available()) return false;
+    bool changed = false, rearm = false;
+    alignas(inotify_event) char buffer[8192];
+    auto roots = Xdg::ApplicationDirs();
+    for (;;)
     {
-        ssize_t bytesRead = ::read(m_inotifyFd, buffer.data(), buffer.size());
-
-        if (bytesRead <= 0)
+        auto n = read(m_inotifyFd, buffer, sizeof(buffer));
+        if (n <= 0) break;
+        for (ssize_t pos = 0; pos < n; )
         {
-            // EAGAIN/EWOULDBLOCK just means "nothing left queued right
-            // now" (m_inotifyFd is non-blocking) - the ordinary, expected
-            // way this loop ends, not a real error.
-            break;
+            auto* event = reinterpret_cast<const inotify_event*>(buffer + pos);
+            pos += sizeof(inotify_event) + event->len;
+            if (event->mask & (IN_Q_OVERFLOW | IN_IGNORED | IN_DELETE_SELF | IN_MOVE_SELF))
+                rearm = true;
+            if (!event->len || !m_watches.contains(event->wd)) continue;
+            auto path = m_watches.at(event->wd) / event->name;
+            for (auto& root : roots)
+            {
+                bool inside = path.string().starts_with(root.string() + "/");
+                if ((event->mask & IN_ISDIR) && (inside || path == root ||
+                    root.string().starts_with(path.string() + "/"))) rearm = true;
+                if (inside && path.extension() == ".desktop") changed = true;
+            }
         }
-
-        sawEvent = true;
-
-        // Nothing further to parse out of the buffer - see this
-        // class's header comment on why *which* event/file doesn't
-        // matter here, only that at least one arrived.
     }
-
-    return sawEvent;
+    if (rearm) Initialize();
+    return changed || rearm;
 }
-
 }

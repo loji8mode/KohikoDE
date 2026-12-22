@@ -9,8 +9,9 @@
 # Build & run: see the "test-kohiko-session" target in the Makefile.
 
 set -u
+unset DISPLAY DBUS_SESSION_BUS_ADDRESS XAUTHORITY WAYLAND_DISPLAY
 
-SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WRAPPER="$SCRIPT_DIR/../scripts/kohiko-session"
 
 WORKDIR=$(mktemp -d)

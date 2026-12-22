@@ -31,11 +31,7 @@
 # "leave anything that might be the user's own" philosophy, not an
 # oversight.
 #
-# Only ever removes bluez/bluez-tools themselves if you ask Arch's own
-# package manager to (`sudo pacman -Rns bluez-tools` etc.) - this
-# script doesn't touch either package, since bluetoothd and bt-agent
-# are general system Bluetooth infrastructure Kohiko happens to use,
-# not something Kohiko owns.
+# Arch dependencies belong to the system and are never removed here.
 set -e
 
 if [ "$(id -u)" -eq 0 ]; then
@@ -78,6 +74,4 @@ echo "==> Removing system-wide files (sudo make uninstall)"
 sudo make uninstall
 
 echo
-echo "==> Done. bluez/bluez-tools themselves are untouched - remove them yourself"
-echo "    (sudo pacman -Rns bluez-tools) only if nothing else on this system needs them."
-echo "    ~/.config/kohiko/kohiko.conf and ~/.xinitrc are untouched too."
+echo "==> Done. System packages, ~/.config/kohiko/kohiko.conf and ~/.xinitrc are untouched."

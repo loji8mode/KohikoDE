@@ -5,6 +5,7 @@
 #include <X11/Xlib.h>
 
 #include <map>
+#include <cstdint>
 #include <string>
 
 namespace Kohiko
@@ -56,7 +57,11 @@ private:
     {
         Pixmap pixmap = None;
         Pixmap mask = None;
+        bool fromImlib = false;
+        std::uint64_t used = 0;
     };
+    void FreeIcon(CachedIcon& icon);
+    std::uint64_t m_used = 0;
 
     std::map<std::string, CachedIcon> m_cache; // key: iconName + ":" + size
 };

@@ -444,7 +444,7 @@ ManagedWindow* BSPTree::FindNeighbor(ManagedWindow* window, Direction direction)
 
     for (BSPLeaf* candidate : leaves)
     {
-        if (candidate == leaf)
+        if (candidate == leaf || !candidate->HasVisibleLeaf())
             continue;
 
         const Rect& to = candidate->Geometry();
@@ -508,7 +508,7 @@ ManagedWindow* BSPTree::HitTest(const Point& p) const
 
     for (BSPLeaf* leaf : leaves)
     {
-        if (leaf->Geometry().Contains(p))
+        if (leaf->HasVisibleLeaf() && leaf->Geometry().Contains(p))
             return leaf->Window();
     }
 

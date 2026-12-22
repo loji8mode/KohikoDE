@@ -1,0 +1,65 @@
+# Maintainer: loji8mode
+pkgname=kohikode
+pkgver=1.0.0
+pkgrel=1
+pkgdesc='Lightweight X11 desktop environment built around a C++20 BSP window manager with Rules and Adaptive modes'
+arch=('x86_64')
+url='https://github.com/loji8mode/KohikoDE'
+license=('MIT' 'ISC')
+depends=(
+    'cairo'
+    'dbus'
+    'fontconfig'
+    'gdk-pixbuf2'
+    'glib2'
+    'glibc'
+    'imlib2'
+    'libgcc'
+    'libpipewire'
+    'librsvg'
+    'libstdc++'
+    'libx11'
+    'libxext'
+    'libxft'
+    'libxrandr'
+    'libxss'
+    'pam'
+    'pipewire'
+    'shared-mime-info'
+    'sqlite'
+    'ttf-dejavu'
+    'xdg-utils'
+)
+makedepends=(
+    'gcc'
+    'make'
+    'pkgconf'
+)
+optdepends=(
+    'flameshot: default screenshot shortcut'
+    'bluez: Bluetooth backend support'
+    'bluez-tools: headless bt-agent for kohiko-bt-agent.service'
+    'networkmanager: Wi-Fi, Ethernet, and VPN control'
+    'pipewire-pulse: PulseAudio compatibility for applications'
+    'xdg-desktop-portal-gtk: GTK portal integration'
+)
+install=kohikode.install
+source=("KohikoDE-Unified-${pkgver}.tar.gz::https://github.com/loji8mode/KohikoDE/releases/download/v${pkgver}/KohikoDE-Unified-${pkgver}.tar.gz")
+# Populated with the sealed release archive's SHA-256 in the standalone
+# release / AUR PKGBUILD (avoids a circular hash inside the source tarball).
+sha256sums=('SKIP')
+
+build() {
+    cd "${srcdir}/KohikoDE-Unified-${pkgver}"
+    make -j"$(nproc)" all
+}
+
+check() {
+    cd "${srcdir}/KohikoDE-Unified-${pkgver}"
+    ./kohiko --version | grep -Fx "KohikoDE ${pkgver}"
+}
+
+package() {
+    cd "${srcdir}/KohikoDE-Unified-${pkgver}"
+    make DESTDIR="${pkgdir}" PREFIX=/usr LIBEXECDIR=/usr/lib/kohiko install
+}

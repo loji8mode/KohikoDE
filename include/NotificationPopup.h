@@ -1,6 +1,10 @@
 #pragma once
 
+#include "DesktopNotification.h"
 #include "Font.h"
+#include <memory>
+#include <optional>
+#include <cairo.h>
 #include "Types.h"
 #include "UiTheme.h"
 
@@ -75,7 +79,8 @@ public:
         int screen,
         ::Window root,
         Font& font,
-        const UiTheme& theme
+        const UiTheme& theme,
+        std::string title = "Kohiko", std::string icon = "dialog-information"
     );
 
     // Sizes (auto, to `text` - see NotificationLayout::ComputeWidth/
@@ -107,6 +112,12 @@ public:
     // still active needs to slide down to close the gap it leaves
     // behind, per the spec's "place them without overlap". A no-op if
     // Show() was never called.
+    void PrepareText(const std::string& text, const Point& topLeft);
+    void PrepareDesktop(DesktopNotification content, const Rect& monitor, Font& heading);
+    void ConstrainTo(const Rect& monitor);
+    void Resume(std::chrono::steady_clock::time_point expiresAt);
+    std::optional<std::string> Click(Point point) const;
+    void SetTheme(const UiTheme& theme);
     void MoveTo(
         const Point& topLeft
     );
@@ -145,10 +156,33 @@ private:
     // Not owned - shared across every popup a single NotificationCenter
     // creates (see Create()'s own comment).
     Font* m_font = nullptr;
+    Font* m_heading = nullptr;
 
     UiTheme m_theme;
 
-    std::string m_text;
+    void DrawDesktop();
+    void PaintDesktopBacking();
+    void Present();
+    void LayoutDesktop(int maxWidth, int maxHeight);
+
+    std::string m_text, m_title, m_icon;
+    std::optional<DesktopNotification> m_desktop;
+    std::vector<std::string> m_bodyLines;
+    std::vector<std::pair<Rect, std::size_t>> m_buttons;
+    std::shared_ptr<cairo_surface_t> m_appIcon;
+    std::shared_ptr<cairo_surface_t> m_avatar;
+    Pixmap m_backing = None;
+    bool m_mapped = false;
+    Rect m_iconBox;
+    std::string m_appLabel, m_senderLabel;
+    int m_senderX = 0;
+    int m_textY = 0;
+    int m_bodyY = 0;
+    int m_maxWidth = 0;
+    int m_maxHeight = 0;
+    Rect m_close;
+    Rect m_imageBox;
+    int m_textX = 0;
     Rect m_geometry;
     std::chrono::steady_clock::time_point m_expiresAt{};
 };

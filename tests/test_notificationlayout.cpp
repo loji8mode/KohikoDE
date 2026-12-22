@@ -64,6 +64,15 @@ int main()
               "across the screen (\"text should remain readable for longer device names\", not \"unbounded\")");
     }
 
+    Check(NotificationLayout::DesktopWidth(0, 900) == NotificationLayout::kDeskMinWidth,
+          "a short desktop message uses the compact floor");
+    Check(NotificationLayout::DesktopWidth(172, 900) == 172,
+          "desktop cards take the measured width between the limits");
+    Check(NotificationLayout::DesktopWidth(10000, 900) == NotificationLayout::kDeskMaxWidth,
+          "long desktop messages are bounded before wrapping");
+    Check(NotificationLayout::DesktopWidth(300, 90) == 90,
+          "desktop cards honor small output bounds");
+
     std::printf("\n-- ComputeHeight(): auto-sized to the font's own line height --\n");
     {
         int fontHeight = 16;

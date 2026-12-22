@@ -32,23 +32,25 @@ public:
 
     Atom NET_ACTIVE_WINDOW;
     Atom NET_WM_STATE;
+    Atom NET_WM_STATE_MAXIMIZED_VERT;
+    Atom NET_WM_STATE_MAXIMIZED_HORZ;
+    Atom NET_WM_STATE_MODAL;
+    Atom NET_WM_STATE_ABOVE;
+    Atom NET_WM_STATE_HIDDEN;
+    Atom WM_CHANGE_STATE;
+    Atom WM_STATE;
+
     Atom NET_WM_STATE_FULLSCREEN;
     Atom NET_CURRENT_DESKTOP;
+    Atom NET_NUMBER_OF_DESKTOPS;
     Atom NET_WM_DESKTOP;
     Atom NET_WM_NAME;
     Atom NET_WM_PID;
 
-    // _NET_WM_WINDOW_TYPE and every type value Kohiko treats as
-    // "never tile this, always float it attached to whatever it's
-    // transient for" - see XConnection::IsFloatingWindowType(). NORMAL
-    // is interned too even though it's never checked against directly:
-    // its absence (a window with no recognised type at all) is what
-    // EWMH says to treat as NORMAL anyway, so WindowManager::Manage()
-    // never needs to compare against it - it's here purely so
-    // `kohikoctl`/debugging output and any future rule matching has it
-    // available without a second round of XInternAtom calls.
+    // EWMH window types used for placement, adoption and rule matching.
     Atom NET_WM_WINDOW_TYPE;
     Atom NET_WM_WINDOW_TYPE_NORMAL;
+    Atom KDE_NET_WM_WINDOW_TYPE_OVERRIDE;
     Atom NET_WM_WINDOW_TYPE_DIALOG;
     Atom NET_WM_WINDOW_TYPE_UTILITY;
     Atom NET_WM_WINDOW_TYPE_SPLASH;

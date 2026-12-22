@@ -1,4 +1,6 @@
 #include "TrayIconClient.h"
+#include "UiPopupMenu.h"
+#include "ConfigPath.h"
 
 #include <X11/Xatom.h>
 
@@ -6,6 +8,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <poll.h>
+#include <filesystem>
+#include <sys/inotify.h>
+#include <unistd.h>
 
 namespace Kohiko
 {
@@ -22,6 +27,8 @@ TrayIconClient::TrayIconClient() = default;
 
 TrayIconClient::~TrayIconClient()
 {
+    m_popup.reset();
+    if (m_themeWatch >= 0) close(m_themeWatch);
     if (m_xftDraw) XftDrawDestroy(m_xftDraw);
 
     // Explicit, ahead of XCloseDisplay() below: m_font's own
@@ -44,7 +51,7 @@ TrayIconClient::~TrayIconClient()
     if (m_display) XCloseDisplay(m_display);
 }
 
-bool TrayIconClient::Create(int iconSize)
+bool TrayIconClient::Create(int iconSize, PanelTrayRole role)
 {
     m_iconSize = iconSize;
 
@@ -73,16 +80,13 @@ bool TrayIconClient::Create(int iconSize)
     // that resolves correctly whether this window is (briefly, before
     // TryDock() succeeds) still a direct child of the root window, or
     // (after docking) a child of SystemTray's own container, which is
-    // itself ParentRelative all the way up to the Bar window's real
-    // background_pixel - and keeps tracking it automatically even
-    // across a config reload that changes bar.background, with no
-    // extra work here. See Redraw()'s own comment for the other half
+    // supplies the shared native panel tint and updates on theme changes. See Redraw()'s own comment for the other half
     // of this: painting the background attribute alone isn't enough,
     // since this window is also unconditionally redrawn from
     // RequestRedraw() with no real Expose behind it at all.
     XSetWindowAttributes attrs{};
     attrs.background_pixmap = ParentRelative;
-    attrs.event_mask = ExposureMask | ButtonPressMask | ButtonReleaseMask;
+    attrs.event_mask = ExposureMask | ButtonPressMask | ButtonReleaseMask | StructureNotifyMask;
 
     m_window = XCreateWindow(
         m_display, RootWindow(m_display, m_screen),
@@ -100,6 +104,35 @@ bool TrayIconClient::Create(int iconSize)
     long xembedInfo[2] = { 0, kXembedMapped };
     XChangeProperty(m_display, m_window, xembedInfoAtom, xembedInfoAtom, 32,
         PropModeReplace, reinterpret_cast<unsigned char*>(xembedInfo), 2);
+
+    if (role != PanelTrayRole::External)
+    {
+        Atom roleAtom = XInternAtom(m_display, PANEL_TRAY_ROLE_PROPERTY, False);
+        auto value = static_cast<unsigned long>(role);
+        XChangeProperty(m_display, m_window, roleAtom, XA_CARDINAL, 32, PropModeReplace,
+                        reinterpret_cast<unsigned char*>(&value), 1);
+    }
+
+    LoadTheme();
+    const std::filesystem::path path = ConfigPath();
+    m_themeWatch = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (m_themeWatch >= 0 && inotify_add_watch(m_themeWatch, path.parent_path().c_str(),
+                                              IN_MOVED_TO | IN_CLOSE_WRITE) >= 0)
+    {
+        WatchFd(m_themeWatch, [this, name = path.filename().string()] {
+            alignas(inotify_event) char buffer[4096];
+            bool changed = false;
+            ssize_t count;
+            while ((count = read(m_themeWatch, buffer, sizeof(buffer))) > 0)
+                for (ssize_t i = 0; i < count;)
+                {
+                    const auto& event = *reinterpret_cast<inotify_event*>(buffer + i);
+                    changed |= event.len && name == event.name;
+                    i += sizeof(event) + event.len;
+                }
+            if (changed) LoadTheme();
+        });
+    }
 
     m_font.Load(m_display, m_screen, "monospace:pixelsize=14");
 
@@ -156,8 +189,20 @@ void TrayIconClient::SetScrollHandler(ScrollHandler handler) { m_scroll = std::m
 
 void TrayIconClient::WatchFd(int fd, FdCallback callback)
 {
-    if (fd >= 0)
-        m_fdWatches.push_back({ fd, std::move(callback) });
+    if (fd < 0) return;
+    for (auto& watch : m_fdWatches)
+        if (watch.fd == fd || watch.fd < 0)
+        {
+            watch = {fd, std::move(callback)};
+            return;
+        }
+    m_fdWatches.push_back({fd, std::move(callback)});
+}
+
+void TrayIconClient::UnwatchFd(int fd)
+{
+    for (auto& watch : m_fdWatches)
+        if (watch.fd == fd) watch.fd = -1;
 }
 
 TrayIconClient::TimerId TrayIconClient::SetInterval(int intervalMs, TimerCallback callback)
@@ -212,13 +257,70 @@ void TrayIconClient::Redraw()
     if (m_drawCallback)
         m_drawCallback(m_display, m_window, m_gc, m_visual, m_colormap, m_iconSize);
 
+    // Xlib only *queues* the requests above in its client-side output
+    // buffer; nothing reaches the X server until something flushes
+    // that buffer. Run() goes straight from here into a blocking
+    // poll() on the raw socket - which does not flush Xlib's buffer -
+    // so without this the redraw sat unsent until the next unrelated
+    // wakeup made XPending() flush it as a side effect (for
+    // kohiko-audio-tray, the always-registered 2 s PipeWire
+    // reconnect timer: the "icon stays stale for 1-2+ seconds" bug,
+    // see CHANGELOG.md 0.22.0). Flushing here is the event-driven
+    // fix: real event -> state change -> redraw -> on the wire, no
+    // timer involved. XFlush (not XSync) on purpose - nothing here
+    // needs to wait for the server.
+    XFlush(m_display);
+
     m_dirty = false;
+}
+
+void TrayIconClient::LoadTheme()
+{
+    Config config;
+    config.Load(ConfigPath());
+    m_theme = UiTheme::From(config);
+    if (m_popup) m_popup->SetPalette(m_theme);
+    RequestRedraw();
+}
+
+void TrayIconClient::ShowPopup(std::unique_ptr<PopupMenu> popup)
+{
+    m_popup.reset();
+    Config config;
+    config.Load(ConfigPath());
+    if (popup->Show(m_display, m_screen, m_window, config))
+        m_popup = std::move(popup);
 }
 
 void TrayIconClient::HandleEvent(XEvent& event)
 {
+    if (m_popup && m_popup->Handle(event))
+    {
+        if (!m_popup->IsOpen()) m_popup.reset();
+        return;
+    }
+    if (event.xany.window != m_window) return;
     switch (event.type)
     {
+        case ConfigureNotify:
+        {
+            const int size = std::max(1, std::min(event.xconfigure.width, event.xconfigure.height));
+            if (size != m_iconSize)
+            {
+                m_iconSize = size;
+                RequestRedraw();
+            }
+            break;
+        }
+        case ReparentNotify:
+            if (event.xreparent.parent == RootWindow(m_display, m_screen))
+            {
+                m_popup.reset();
+                m_docked = false;
+                m_nextDockAttempt = std::chrono::steady_clock::now();
+            }
+            break;
+
         case Expose:
             if (event.xexpose.count == 0 && event.xexpose.window == m_window)
                 m_dirty = true;
@@ -252,6 +354,28 @@ void TrayIconClient::Run()
 
     while (m_running)
     {
+        // Drain what Xlib has already queued BEFORE deciding whether to
+        // redraw and before blocking. A timer or fd callback that ran
+        // earlier in this iteration may have made an X round trip
+        // (XQueryPointer, XGetWindowAttributes, ... - the real tray tools
+        // do, and so does anything that reads a pointer position), and
+        // such a call parks every event that arrived meanwhile in Xlib's
+        // own queue, where poll() on the raw socket cannot see it. The
+        // drain after poll() below only helps once poll() has returned;
+        // an Expose parked after it - the icon's repaint right after a
+        // popup menu closed - waited for the NEXT wake-up, up to a whole
+        // timer interval (~100 ms of blank icon). Checking here makes the
+        // order "drain, redraw, sleep" regardless of what ran before.
+        while (XPending(m_display))
+        {
+            XEvent event;
+            XNextEvent(m_display, &event);
+            HandleEvent(event);
+
+            if (m_extraEventHandler)
+                m_extraEventHandler(event);
+        }
+
         if (!m_docked)
         {
             auto now = std::chrono::steady_clock::now();
@@ -262,8 +386,12 @@ void TrayIconClient::Run()
             }
         }
 
+
         if (m_dirty)
+        {
+            if (m_popup) m_popup->Refresh();
             Redraw();
+        }
 
         std::vector<pollfd> pfds;
         pfds.push_back({ x11Fd, POLLIN, 0 });
@@ -292,8 +420,11 @@ void TrayIconClient::Run()
 
         auto considerDeadline = [&](std::chrono::steady_clock::time_point when)
         {
+            // Rounded UP to a whole millisecond: truncating 0.7 ms to 0
+            // made poll() return at once and the loop spin - up to a
+            // millisecond of 100% CPU before every timer.
             int remaining = std::max<int>(0,
-                static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(when - now).count()));
+                static_cast<int>(std::chrono::ceil<std::chrono::milliseconds>(when - now).count()));
 
             timeoutMs = haveDeadline ? std::min(timeoutMs, remaining) : remaining;
             haveDeadline = true;
@@ -338,32 +469,24 @@ void TrayIconClient::Run()
                 m_extraEventHandler(event);
         }
 
-        for (std::size_t i = 0; i < m_fdWatches.size(); ++i)
+        for (std::size_t i = 0; i + 1 < pfds.size(); ++i)
         {
-            if (pfds[i + 1].revents & POLLIN)
-                m_fdWatches[i].callback();
-        }
-
-        now = std::chrono::steady_clock::now();
-        for (auto& timer : m_timers)
-        {
-            if (timer.cancelled)
-                continue;
-
-            if (now >= timer.next)
+            if (m_fdWatches[i].fd >= 0 && (pfds[i + 1].revents & (POLLIN | POLLERR | POLLHUP)))
             {
-                timer.callback();
-                timer.next = now + timer.interval;
+                auto callback = m_fdWatches[i].callback;
+                callback();
             }
         }
 
-        // Actually erased here, after the loop above is done with
-        // m_timers - not inside CancelInterval() itself, which only
-        // sets the flag precisely so it's safe to call from within the
-        // very callback this loop is in the middle of invoking (the
-        // loop above already skips cancelled entries; std::vector::erase
-        // done *during* that same iteration would invalidate its
-        // reference into this vector instead).
+        now = std::chrono::steady_clock::now();
+        for (std::size_t i = 0; i < m_timers.size(); ++i)
+        {
+            if (m_timers[i].cancelled || now < m_timers[i].next) continue;
+            auto callback = m_timers[i].callback;
+            m_timers[i].next = now + m_timers[i].interval;
+            callback();
+        }
+
         m_timers.erase(
             std::remove_if(m_timers.begin(), m_timers.end(), [](const Timer& t) { return t.cancelled; }),
             m_timers.end());

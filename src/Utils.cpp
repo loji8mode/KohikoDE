@@ -47,13 +47,33 @@ float ParsePercent(
 
     try
     {
-        float percent = std::stof(value.substr(0, value.size() - 1));
+        std::size_t end;
+        float percent = std::stof(value.substr(0, value.size() - 1), &end);
+        if (end != value.size() - 1 || !(percent > 0 && percent <= 100))
+            return fallback;
         return percent / 100.0f;
     }
     catch (...)
     {
         return fallback;
     }
+}
+
+std::string ShellQuote(
+    const std::string& text)
+{
+    std::string quoted = "'";
+
+    for (char c : text)
+    {
+        if (c == '\'')
+            quoted += "'\\''";
+        else
+            quoted += c;
+    }
+
+    quoted += "'";
+    return quoted;
 }
 
 std::vector<std::string> SplitWhitespace(

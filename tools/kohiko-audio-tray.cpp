@@ -1,9 +1,13 @@
+#include "NotificationClient.h"
 #include "AppInstanceLock.h"
 #include "DeviceNotificationDiff.h"
 #include "NotificationCenter.h"
+#include "NotificationPreferences.h"
+#include "ConfigPath.h"
 #include "PipeWireClient.h"
 #include "TrayIconClient.h"
-#include "UiIconCache.h"
+#include "TrayInteraction.h"
+#include "UiDrawing.h"
 #include "UiPopupMenu.h"
 
 #include <X11/Xlib.h>
@@ -28,34 +32,12 @@ const AudioNode* FindDefaultOutput(const PipeWireClient& pw)
 std::string IconForOutput(const AudioNode* node)
 {
     if (!node || node->muted || node->volume <= 0.001f)
-        return "audio-volume-muted";
+        return "volume-x";
     if (node->volume < 0.33f)
-        return "audio-volume-low";
+        return "volume-1";
     if (node->volume < 0.66f)
-        return "audio-volume-medium";
-    return "audio-volume-high";
-}
-
-// Drawn instead whenever the installed icon theme doesn't actually
-// have IconForOutput()'s name (UiIconCache::Get() returning false) -
-// see TrayIconClient::DrawText()'s own comment for why this can never
-// itself fail to render something. Block-height characters for the
-// three "has volume" levels read as a simple level meter even at
-// tray-icon size; deliberately its own small switch over the same
-// states above rather than trying to derive one representation from
-// the other, since a filename-shaped string and a one-glyph fallback
-// don't share enough structure for that to simplify anything.
-struct IconFallback { std::string glyph; unsigned long color; };
-
-IconFallback FallbackForOutput(const TrayIconClient& tray, const AudioNode* node)
-{
-    if (!node || node->muted || node->volume <= 0.001f)
-        return { "\u00d7", tray.Theme().muted }; // ×
-    if (node->volume < 0.33f)
-        return { "\u2582", tray.Theme().foreground }; // ▂
-    if (node->volume < 0.66f)
-        return { "\u2585", tray.Theme().foreground }; // ▅
-    return { "\u2587", tray.Theme().foreground }; // ▇
+        return "volume-1";
+    return "volume-2";
 }
 
 // id -> what the toast should call it - node.description when
@@ -86,51 +68,41 @@ std::map<std::uint32_t, std::string> NodeLabels(const PipeWireClient& pw)
 int main()
 {
     TrayIconClient tray;
-    if (!tray.Create(22))
+    if (!tray.Create(22, PanelTrayRole::Audio))
         return 1;
 
     PipeWireClient pipewire;
     pipewire.Connect();
 
-    UiIconCache iconCache(tray.GetDisplay(), tray.GetVisual(), tray.GetColormap(),
-        RootWindow(tray.GetDisplay(), tray.GetScreen()));
 
-    // Native toast notifications for real device connect/disconnect
-    // events - see NotificationCenter.h for the reusable mechanism
-    // itself, and docs/ARCHITECTURE.md's "Native notifications"
-    // section for why this exists instead of relying on an external
-    // freedesktop notification daemon Kohiko doesn't ship (see
-    // NotificationClient.h's own comment on that). Shares this
-    // process's own X connection and tray theme - the exact same
-    // NotificationPopup/NotificationCenter classes WindowManager
-    // itself uses for ShowPopupNotification(), which is what makes
-    // this "a reusable Kohiko notification mechanism... used by other
-    // components" rather than something built specifically for audio.
+
+    // Audio keeps a native toast for PipeWire device transitions, even
+    // in sessions without a desktop notification provider.
+    Config config;
+    config.Load(ConfigPath());
     NotificationCenter notifications;
     notifications.Initialize(
         tray.GetDisplay(), tray.GetScreen(),
         RootWindow(tray.GetDisplay(), tray.GetScreen()),
-        "monospace:pixelsize=14",
-        tray.Theme());
+        NativeFont(config), UiTheme::From(config), "Audio", "audio-volume-high");
 
-    // A 2.5-second-lifetime toast needs to be caught reasonably
-    // promptly, not up to ~2 seconds late - reuses TrayIconClient's
-    // own existing timer mechanism (the same one the PipeWire
-    // reconnect-retry below already uses) rather than a new polling
-    // loop, at a tighter cadence than that one specifically because
-    // this one actually needs it (see EventLoop.cpp's own comment on
-    // kohiko's equivalent choice for the exact same reason).
-    //
-    // Started only once a toast actually exists to tick, and stops
-    // itself the moment NotificationCenter::HasActive() goes false -
-    // not a plain always-on SetInterval(100, ...) registered once here
-    // at startup, which is what this used to be: confirmed live (real
-    // strace on a real machine) to wake this whole process, and drive
-    // a full poll()/XPending() cycle, ~10 times a second for the
-    // entire time this tray tool runs, the other 99%+ of it with no
-    // toast ever showing at all - not anything PipeWire's own protocol
-    // or event loop was doing (PipeWireClient registers no timer of
-    // its own), just this one, unconditionally, the whole time.
+    // Recheck preferences only while a native toast is already active.
+    // The timer is otherwise stopped, including when notifications are disabled.
+    const auto configPath = ConfigPath();
+    std::error_code configError;
+    auto lastConfigWrite = std::filesystem::last_write_time(configPath, configError);
+    auto preferences = NotificationPreferences::From(config);
+    auto reloadPreferences = [&] {
+        const auto changed = std::filesystem::last_write_time(configPath, configError);
+        if (changed == lastConfigWrite) return;
+        lastConfigWrite = changed;
+        Config current;
+        current.Load(configPath);
+        preferences = NotificationPreferences::From(current);
+        notifications.Initialize(tray.GetDisplay(), tray.GetScreen(),
+            RootWindow(tray.GetDisplay(), tray.GetScreen()), NativeFont(current),
+            UiTheme::From(current), "Audio", "audio-volume-high");
+    };
     std::optional<TrayIconClient::TimerId> notificationTickerId;
 
     auto ensureNotificationTicker = [&]
@@ -140,7 +112,9 @@ int main()
 
         notificationTickerId = tray.SetInterval(100, [&]
         {
-            notifications.Tick();
+            reloadPreferences();
+            if (preferences.Allows("name:audio")) notifications.Tick();
+            else notifications.ClearOrdinary();
 
             if (!notifications.HasActive())
             {
@@ -218,66 +192,53 @@ int main()
         for (auto& change : ComputeDeviceChanges(knownNodes, currentNodes))
         {
             const char* verb = change.kind == DeviceChangeKind::Connected ? " connected" : " disconnected";
-            notifications.Post(change.label + verb, rootGeometry());
-            ensureNotificationTicker();
+            reloadPreferences();
+            if (preferences.Allows("name:audio"))
+            {
+                const auto lifetime = preferences.timeoutMs ? std::chrono::milliseconds(preferences.timeoutMs)
+                    : NotificationLayout::kDefaultLifetime;
+                const auto text = change.label + verb;
+                if (!RelayAudioToast(tray.GetDisplay(), text))
+                {
+                    notifications.Post(text, rootGeometry(), lifetime);
+                    ensureNotificationTicker();
+                }
+            }
         }
 
         knownNodes = std::move(currentNodes);
     });
 
-    if (pipewire.Available())
-        tray.WatchFd(pipewire.Fd(), [&] { pipewire.Iterate(); });
-
-    // Retries connecting to PipeWire periodically in case this tray
-    // widget's own autostart entry runs before the audio stack has
-    // finished starting - the same session-startup race
-    // TrayIconClient's own dock-retry timer covers for the system
-    // tray itself.
-    tray.SetInterval(2000, [&]
-    {
-        if (!pipewire.Available() && pipewire.Connect())
-            tray.WatchFd(pipewire.Fd(), [&] { pipewire.Iterate(); });
-    });
-
-    tray.SetDrawCallback([&](Display* display, Window window, GC gc, Visual*, Colormap, int size)
-    {
-        // TrayIconClient::Redraw() has already cleared `window` to the
-        // tray host's real, live background (ParentRelative, chained
-        // all the way to the Bar's own `bar.background`) before
-        // calling this - see that function's own comment for why
-        // painting a solid fill of our own here would be wrong.
-        const AudioNode* node = FindDefaultOutput(pipewire);
-        std::string iconName = IconForOutput(node);
-
-        Pixmap pixmap = None, mask = None;
-        if (iconCache.Get(iconName, size - 4, pixmap, mask))
-        {
-            int offset = (size - (size - 4)) / 2;
-            if (mask != None)
+    std::optional<TrayIconClient::TimerId> reconnect;
+    std::function<void()> watchPipeWire;
+    auto retryPipeWire = [&] {
+        if (reconnect) return;
+        reconnect = tray.SetInterval(2000, [&] {
+            if (!pipewire.Connect()) return;
+            tray.CancelInterval(*reconnect);
+            reconnect.reset();
+            watchPipeWire();
+        });
+    };
+    watchPipeWire = [&] {
+        const auto fd = pipewire.Fd();
+        tray.WatchFd(fd, [&, fd] {
+            pipewire.Iterate();
+            if (!pipewire.Available())
             {
-                XSetClipMask(display, gc, mask);
-                XSetClipOrigin(display, gc, offset, offset);
+                tray.UnwatchFd(fd);
+                retryPipeWire();
             }
-            XCopyArea(display, pixmap, window, gc, 0, 0, size - 4, size - 4, offset, offset);
-            if (mask != None)
-                XSetClipMask(display, gc, None);
-        }
-        else
-        {
-            // The installed icon theme doesn't have IconForOutput()'s
-            // name (very common - see FallbackForOutput()'s own
-            // comment) - draw a guaranteed-to-render substitute rather
-            // than leaving this icon slot blank.
-            IconFallback fallback = FallbackForOutput(tray, node);
-            int textWidth = tray.GetFont().TextWidth(fallback.glyph);
-            int baseline = (size + tray.GetFont().Ascent()) / 2;
-            tray.DrawText((size - textWidth) / 2, baseline, fallback.glyph, fallback.color);
-        }
-    });
+        });
+    };
+    if (pipewire.Available()) watchPipeWire();
+    else retryPipeWire();
 
-    tray.SetLeftClickHandler([]
+    tray.SetDrawCallback([&](Display* display, Window window, GC gc, Visual* visual, Colormap, int size)
     {
-        AppInstanceLock::LaunchOrRaise("kohiko-audio", "kohiko-audio");
+        const auto icon = IconForOutput(FindDefaultOutput(pipewire));
+        UiPaintFrame paint(display, window, visual, size, size);
+        UiSymbol(display, window, gc, Rect{0, 0, size, size}.Shrunk(2), icon, tray.Theme().foreground);
     });
 
     tray.SetScrollHandler([&](int delta)
@@ -287,41 +248,48 @@ int main()
             pipewire.AdjustVolume(node->id, delta * 0.05f);
     });
 
-    tray.SetRightClickHandler([&]
+    // The one mouse contract of Kohiko's native tray utilities (see
+    // TrayInteraction.h): left click = open/raise the Sound window,
+    // right click = this quick menu. PipeWire's own operations here
+    // are asynchronous protocol messages (pw_loop_iterate with no
+    // timeout, driven by the fd above), so nothing in this menu blocks.
+    TrayInteraction::Spec spec;
+    spec.appId = "kohiko-audio";
+    spec.executable = "kohiko-audio";
+    spec.openLabel = "Open Sound Settings";
+    spec.title = "Audio";
+    spec.icon = "audio-volume-high";
+    spec.buildMenu = [&pipewire](PopupMenu& menu)
     {
         const AudioNode* node = FindDefaultOutput(pipewire);
-
-        PopupMenu menu;
-
-        if (node)
+        if (!node)
         {
-            std::uint32_t id = node->id;
-            bool muted = node->muted;
-            menu.AddItem(muted ? "Unmute" : "Mute", [&pipewire, id, muted] { pipewire.SetMute(id, !muted); });
+            menu.AddRow("No audio output", "audio-volume-muted",
+                        pipewire.Available() ? "Connect an output device." : "PipeWire unavailable.", {});
             menu.AddSeparator();
-
-            for (auto& other : pipewire.Nodes())
-            {
-                if (other.isSource)
-                    continue;
-
-                std::uint32_t otherId = other.id;
-                std::string label = (other.isDefault ? "\u2713 " : "   ") + other.description;
-                menu.AddItem(label, [&pipewire, otherId] { pipewire.SetDefaultNode(otherId); });
-            }
-
-            menu.AddSeparator();
+            return;
         }
+        const auto id = node->id;
+        const bool muted = node->muted;
+        menu.AddRow(node->description, muted ? "audio-volume-muted" : "audio-volume-high",
+                    "Current output",
+                    muted ? "Unmute" : "Mute", [&pipewire, id, muted] { pipewire.SetMute(id, !muted); }, {}, true);
+        menu.AddSlider("Volume", node->volume / 1.5f,
+                       [&pipewire, id](float ratio) { pipewire.SetVolume(id, ratio * 1.5f); }, 150);
+        bool hasAlternatives = false;
+        for (const auto& other : pipewire.Nodes())
+        {
+            if (other.isSource || other.playback || other.isDefault) continue;
+            if (!hasAlternatives) menu.AddHeading("Switch output");
+            hasAlternatives = true;
+            const auto output = other.id;
+            menu.AddRow(other.description, "audio-card", {}, "Select",
+                        [&pipewire, output] { pipewire.SetDefaultNode(output); }, {}, true);
+        }
+        menu.AddSeparator();
+    };
 
-        menu.AddItem("Open Sound Settings", [] { AppInstanceLock::LaunchOrRaise("kohiko-audio", "kohiko-audio"); });
-
-        Window rootReturn, childReturn;
-        int rootX, rootY, winX, winY;
-        unsigned int mask;
-        XQueryPointer(tray.GetDisplay(), tray.GetWindow(), &rootReturn, &childReturn, &rootX, &rootY, &winX, &winY, &mask);
-
-        menu.Show(tray.GetDisplay(), tray.GetScreen(), tray.GetVisual(), tray.GetColormap(), tray.GetFont(), tray.Theme(), rootX, rootY);
-    });
+    TrayInteraction::Install(tray, spec);
 
     tray.Run();
     return 0;

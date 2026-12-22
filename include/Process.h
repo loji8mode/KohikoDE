@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 #include <sys/types.h>
 
 namespace Kohiko
@@ -9,6 +10,9 @@ namespace Kohiko
 class Process
 {
 public:
+
+    static pid_t SpawnArgs(const std::vector<std::string>& args, const std::string& display);
+    static pid_t SpawnWithPath(const std::string& program, const std::string& path, const std::string& display);
 
     // Runs `command` through /bin/sh -c in a detached child process.
     // Relies on SIGCHLD being set to SIG_IGN at startup (see

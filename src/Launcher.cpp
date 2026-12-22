@@ -1,15 +1,17 @@
+#include "UiDrawing.h"
+#include "UiTheme.h"
 #include "Launcher.h"
 
 #include "AppIndex.h"
 #include "Config.h"
-#include "IconResolver.h"
+
 #include "LauncherScoring.h"
 #include "Utils.h"
 #include "XConnection.h"
 
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
-#include <Imlib2.h>
+#include <cairo-xlib.h>
 
 #include <algorithm>
 #include <array>
@@ -220,48 +222,6 @@ std::string DisplayNameForEngine(
     return engine ? engine->displayName : engineId;
 }
 
-// $HOME file index - unchanged in spirit from the previous
-// implementation (a flat recursive walk, matched by name only), just
-// extracted into its own function so it can run on the background
-// thread instead of blocking Configure()/ReloadDesktopEntries().
-std::vector<FileEntry> ScanHomeFiles()
-{
-    namespace fs = std::filesystem;
-
-    std::vector<FileEntry> files;
-
-    const char* home = std::getenv("HOME");
-
-    if (!home)
-        return files;
-
-    try
-    {
-        for (const auto& entry : fs::recursive_directory_iterator(home))
-        {
-            if (!entry.is_regular_file() && !entry.is_directory())
-                continue;
-
-            FileEntry file;
-            file.path = entry.path().string();
-            file.name = entry.path().filename().string();
-            file.isDirectory = entry.is_directory();
-            file.nameLower = Utils::Lower(file.name);
-            file.nameWords = Scoring::SplitWords(file.nameLower);
-
-            files.push_back(std::move(file));
-        }
-    }
-    catch (...)
-    {
-        // A permission-denied subtree, a symlink loop, ... - keep
-        // whatever was collected before the exception rather than
-        // discarding the whole scan.
-    }
-
-    return files;
-}
-
 }
 
 Launcher::Launcher(
@@ -273,11 +233,7 @@ Launcher::Launcher(
 
 Launcher::~Launcher()
 {
-    // The background thread never touches X11/Imlib2 (see
-    // RebuildIndexAndFiles) - joining here just waits for any in-
-    // flight index/file rebuild to finish, which in the overwhelming
-    // majority of cases has already happened long before Kohiko
-    // shuts down.
+    // Stop filesystem work before destroying its notification descriptor.
     if (m_buildThread.joinable())
         m_buildThread.join();
 
@@ -285,18 +241,6 @@ Launcher::~Launcher()
 
     if (!display)
         return;
-
-    for (auto& [path, pixmap] : m_iconCache)
-    {
-        if (pixmap)
-            XFreePixmap(display, pixmap);
-    }
-
-    for (auto& [path, mask] : m_iconMaskCache)
-    {
-        if (mask)
-            XFreePixmap(display, mask);
-    }
 
     if (m_xic)
         XDestroyIC(m_xic);
@@ -307,6 +251,8 @@ Launcher::~Launcher()
     if (m_xftDraw)
         XftDrawDestroy(m_xftDraw);
 
+    if (m_frame) XFreePixmap(display, m_frame);
+    m_secondaryFont.Unload();
     m_font.Unload();
 
     if (m_gc)
@@ -319,30 +265,13 @@ Launcher::~Launcher()
 Rect Launcher::ComputeGeometry(
     const Rect& monitorGeometry) const
 {
-    // "About 1/12 of the screen" read as *area*, held at a wide,
-    // single-line-input aspect ratio (a literal 1/12-area square would
-    // be far taller than a one-line box needs), then clamped to sane
-    // pixel bounds so it stays sensible on very small or very large
-    // monitors.
-    constexpr float kAreaFraction = 1.0f / 12.0f;
-    constexpr float kAspect = 1.5f; // width : height
-
-    float targetArea = static_cast<float>(monitorGeometry.width) *
-                        static_cast<float>(monitorGeometry.height) *
-                        kAreaFraction;
-
-    int height = static_cast<int>(std::sqrt(targetArea / kAspect));
-    int width  = static_cast<int>(static_cast<float>(height) * kAspect);
-
-    height = std::clamp(height, 180, 350);
-    width  = std::clamp(width, 320, static_cast<int>(static_cast<float>(monitorGeometry.width) * 0.9f));
-
-    Rect geometry;
-    geometry.width  = width;
-    geometry.height = 300;
-    geometry.x = monitorGeometry.x + (monitorGeometry.width  - width)  / 2;
-    geometry.y = monitorGeometry.y + (monitorGeometry.height - height) / 2.5;
-    return geometry;
+    int raw = int(std::sqrt(double(monitorGeometry.width) * monitorGeometry.height / 18.0));
+    int width = m_width > 0 ? m_width : std::max(320, std::min(int(raw * 1.5), monitorGeometry.width * 9 / 10));
+    width = std::min(width, std::max(1, monitorGeometry.width - 12));
+    int height = std::min(m_height > 0 ? m_height : 300, std::max(1, monitorGeometry.height - 16));
+    int top = int((monitorGeometry.height - (m_height > 0 ? height : std::clamp(raw, 180, 350))) / 2.5);
+    return {monitorGeometry.x + (monitorGeometry.width - width) / 2,
+            monitorGeometry.y + std::clamp(top, 0, monitorGeometry.height - height), width, height};
 }
 
 void Launcher::Reposition(
@@ -351,17 +280,41 @@ void Launcher::Reposition(
     m_geometry = ComputeGeometry(monitorGeometry);
 
     if (m_window != 0)
+    {
         m_connection.MoveResizeWindow(m_window, m_geometry);
+        if (m_open && (m_frameWidth != m_geometry.width || m_frameHeight != m_geometry.height))
+        {
+            KeepVisible();
+            Redraw();
+        }
+    }
+}
+
+void Launcher::ConfigureSearch(const SearchPaths& paths)
+{
+    m_fileSearch = paths.enabled;
+    m_fileIndex.Query("");
+    m_fileIndex.Configure(paths);
+    m_fileQuery.clear();
+    m_fileHits.clear();
+    if (m_open)
+    {
+        UpdateMatches();
+        Redraw();
+    }
 }
 
 void Launcher::Configure(
     const Config& config,
     const Rect& monitorGeometry)
 {
-    m_geometry = ComputeGeometry(monitorGeometry);
-
     Display* display = m_connection.GetDisplay();
     int screen = m_connection.Screen();
+    m_width = config.GetInt("launcher.width", 0);
+    m_height = config.GetInt("launcher.height", 0);
+    m_font.Load(display, screen, NativeFont(config));
+    m_secondaryFont.Load(display, screen, NativeFont(config, 11));
+    m_geometry = ComputeGeometry(monitorGeometry);
 
     // Reuses the bar's palette plus the same accent already used for a
     // focused window's border, so the launcher looks like part of
@@ -370,7 +323,6 @@ void Launcher::Configure(
     m_backgroundPixel  = std::strtoul(config.GetString("bar.background", "0x1e1e2e").c_str(), nullptr, 0);
     m_foregroundPixel  = std::strtoul(config.GetString("bar.foreground", "0xcdd6f4").c_str(), nullptr, 0);
     m_borderPixel      = std::strtoul(config.GetString("general.border_color_active", "0x89b4fa").c_str(), nullptr, 0);
-    m_placeholderPixel = std::strtoul(config.GetString("general.border_color_inactive", "0x45475a").c_str(), nullptr, 0);
 
     // --- SEARCH ENGINE / DESKTOP FILE QUALITY / CONFIGURABLE
     // INTERNET SEARCH config - see default.conf's LAUNCHER section. ---
@@ -388,7 +340,7 @@ void Launcher::Configure(
         attrs.override_redirect = True; // this is *our* window - never redirect it back to ourselves as a MapRequest
         attrs.background_pixel = m_backgroundPixel;
         attrs.border_pixel = m_borderPixel;
-        attrs.event_mask = ExposureMask | KeyPressMask | ButtonPressMask;
+        attrs.event_mask = ExposureMask | KeyPressMask | ButtonPressMask | Button1MotionMask | StructureNotifyMask;
 
         m_window = XCreateWindow(
             display,
@@ -406,16 +358,8 @@ void Launcher::Configure(
 
         m_gc = XCreateGC(display, m_window, 0, nullptr);
 
-        m_font.Load(
-            display,
-            screen,
-            config.GetString("general.font", "monospace:pixelsize=14"));
-
-        m_xftDraw = XftDrawCreate(
-            display,
-            m_window,
-            DefaultVisual(display, screen),
-            DefaultColormap(display, screen));
+        XSetGraphicsExposures(display, m_gc, False);
+        XStoreName(display, m_window, "Kohiko Launcher");
 
         // Xutf8LookupString (used in HandleKeyPress below) needs an
         // actual input method + input context - without this m_xic
@@ -448,10 +392,17 @@ void Launcher::Configure(
         XSetWindowBorder(display, m_window, m_borderPixel);
     }
 
+    ConfigureSearch(SearchPaths::From(config));
     if (!m_indexRequested)
     {
         m_indexRequested = true;
         StartIndexRebuild();
+    }
+    else
+    {
+        m_icons.Invalidate();
+        StartIndexRebuild();
+        Redraw();
     }
 }
 
@@ -465,14 +416,14 @@ void Launcher::Open()
     m_scrollOffset = 0;
 
     UpdateMatches();
-    m_cursor = 0;
+    m_editor.Reset();
     m_caretOn = true;
     m_open = true;
 
+    Redraw(false);
     m_connection.MapWindow(m_window);
     m_connection.Raise(m_window);
-
-    Redraw();
+    Present();
 }
 
 void Launcher::Close()
@@ -481,6 +432,10 @@ void Launcher::Close()
         return;
 
     m_open = false;
+    m_clip.Cancel();
+    m_fileIndex.Query("");
+    m_fileQuery.clear();
+    m_fileHits.clear();
     m_connection.UnmapWindow(m_window);
 }
 
@@ -501,8 +456,7 @@ const std::string& Launcher::Query() const
 
 std::string Launcher::SelectedCommand()
 {
-    if (m_matches.empty())
-        return m_query;
+    if (m_matches.empty()) return m_fileSearch && m_appsReady && !FilePending() ? m_query : "";
 
     if (m_selectedIndex >= m_matches.size())
         return "";
@@ -539,70 +493,58 @@ std::string Launcher::SelectedPath()
     return match.path;
 }
 
+LaunchRequest Launcher::TakeLaunchRequest()
+{
+    LaunchRequest request;
+
+    if (SelectedIsFile())
+    {
+        request.kind = LaunchRequest::Kind::OpenFolder;
+        request.path = SelectedPath();
+        return request;
+    }
+
+    std::string command = SelectedCommand();
+
+    if (!command.empty())
+    {
+        if (!m_matches.empty())
+            request.kind = m_matches[m_selectedIndex].type == MatchType::Application
+                ? LaunchRequest::Kind::Application : LaunchRequest::Kind::Uri;
+        else if (command.find("://") != std::string::npos)
+            request.kind = LaunchRequest::Kind::Uri;
+        else
+            request.kind = LaunchRequest::Kind::Command;
+        request.command = std::move(command);
+    }
+
+    return request;
+}
+
 LauncherResult Launcher::HandleKeyPress(
     const XKeyEvent& event)
 {
-    char buffer[32];
-    KeySym keysym = NoSymbol;
-
-    XKeyEvent mutableEvent = event; // Xutf8LookupString wants a non-const pointer
-    Status status;
-
-    int len;
-
-    if (m_xic)
-    {
-        len = Xutf8LookupString(
-            m_xic,
-            &mutableEvent,
-            buffer,
-            sizeof(buffer) - 1,
-            &keysym,
-            &status);
-    }
-    else
-    {
-        // No input method could be opened (e.g. none configured on
-        // this system) - fall back to plain, non-UTF-8 lookup rather
-        // than passing a null XIC to Xutf8LookupString.
-        len = XLookupString(
-            &mutableEvent,
-            buffer,
-            sizeof(buffer) - 1,
-            &keysym,
-            nullptr);
-    }
-
-    if (len < 0)
-        len = 0;
+    auto key = EditKey::Lookup(m_xic, event);
+    KeySym keysym = key.sym;
+    m_caretOn = true;
 
     switch (keysym)
     {
         case XK_Up:
-        {
-            if (!m_matches.empty() && m_selectedIndex > 0)
-            {
-                --m_selectedIndex;
-
-                if (m_selectedIndex < m_scrollOffset)
-                    m_scrollOffset = m_selectedIndex;
-            }
-
-            Redraw();
-            return LauncherResult::Editing;
-        }
-
         case XK_Down:
+        case XK_Page_Up:
+        case XK_Page_Down:
         {
-            if (!m_matches.empty() && m_selectedIndex + 1 < m_matches.size())
+            if (m_matches.empty()) return LauncherResult::Editing;
+            int step = keysym == XK_Page_Up || keysym == XK_Page_Down ? VisibleRows() : 1;
+            if (keysym == XK_Up || keysym == XK_Page_Up) step = -step;
+            std::size_t next = std::clamp(int(m_selectedIndex) + step, 0, int(m_matches.size()) - 1);
+            if (next != m_selectedIndex)
             {
-                ++m_selectedIndex;
-
-                if (m_selectedIndex >= m_scrollOffset + static_cast<std::size_t>(VisibleRows()))
-                    ++m_scrollOffset;
+                m_selectedIndex = next;
+                KeepVisible();
+                Redraw();
             }
-
-            Redraw();
             return LauncherResult::Editing;
         }
 
@@ -611,274 +553,316 @@ LauncherResult Launcher::HandleKeyPress(
 
         case XK_Return:
         case XK_KP_Enter:
+            if (m_matches.empty() && (!m_fileSearch || FilePending())) return LauncherResult::Editing;
             return LauncherResult::Confirmed;
-
-        case XK_BackSpace:
-            if (m_cursor > 0)
-            {
-                // Erase the whole UTF-8 codepoint before the cursor,
-                // not just its last byte - otherwise a single
-                // backspace on a multi-byte character (e.g. Cyrillic,
-                // accented Latin) leaves the string as invalid UTF-8
-                // and takes 2-4 presses to actually remove.
-                std::size_t start = Utils::Utf8PrevBoundary(m_query, m_cursor);
-                m_query.erase(start, m_cursor - start);
-                m_cursor = start;
-            }
-            UpdateMatches();
-            Redraw();
-            return LauncherResult::Editing;
-
-        case XK_Delete:
-            if (m_cursor < m_query.size())
-            {
-                std::size_t end = Utils::Utf8NextBoundary(m_query, m_cursor);
-                m_query.erase(m_cursor, end - m_cursor);
-            }
-            UpdateMatches();
-            Redraw();
-            return LauncherResult::Editing;
-
-        case XK_Left:
-            if (m_cursor > 0)
-                m_cursor = Utils::Utf8PrevBoundary(m_query, m_cursor);
-            Redraw();
-            return LauncherResult::Editing;
-
-        case XK_Right:
-            if (m_cursor < m_query.size())
-                m_cursor = Utils::Utf8NextBoundary(m_query, m_cursor);
-            Redraw();
-            return LauncherResult::Editing;
-
-        case XK_Home:
-            m_cursor = 0;
-            Redraw();
-            return LauncherResult::Editing;
-
-        case XK_End:
-            m_cursor = m_query.size();
-            Redraw();
-            return LauncherResult::Editing;
-
-        case XK_u:
-
-            // Ctrl+U: clear the line - a small, well-known readline-ism
-            // that's handy given there's no undo otherwise. Only fires
-            // with Control actually held, so plain "u" still types.
-            if (event.state & ControlMask)
-            {
-                m_query.clear();
-                m_cursor = 0;
-                Redraw();
-                return LauncherResult::Editing;
-            }
-            break;
 
         default:
             break;
-    }
+        }
 
-    // Anything else that produced printable text - Xutf8LookupString
-    // already resolves Shift/level via the active keyboard mapping.
-    for (int i = 0; i < len; ++i)
+        auto old = m_editor.caret;
+        auto anchor = m_editor.anchor;
+        if (m_editor.Key(m_query, key, event, m_clip))
+            UpdateMatches();
+        else if (old == m_editor.caret && anchor == m_editor.anchor)
+            return LauncherResult::Editing;
+        Redraw();
+        return LauncherResult::Editing;
+}
+
+bool Launcher::EditEvent(const XEvent& event)
+{
+    if (event.type == MotionNotify && event.xmotion.window == m_window && m_open)
     {
-        unsigned char c = static_cast<unsigned char>(buffer[i]);
-
-        if (c < 0x20 || c == 0x7f) // control character, e.g. an unhandled Ctrl+combo - not text
-            continue;
-
-        m_query.insert(m_query.begin() + static_cast<long>(m_cursor), static_cast<char>(c));
-        ++m_cursor;
+        m_editor.PointAt(m_query, m_font, event.xmotion.x - 32 - IconSize(), true);
+        Redraw();
+        return true;
     }
-    UpdateMatches();
+    std::string paste;
+    if (!m_clip.Handle(event, m_window, paste)) return false;
+    if (m_open && !paste.empty() && m_editor.Insert(m_query, paste))
+    {
+        UpdateMatches();
+        Redraw();
+    }
+    return true;
+}
+
+int Launcher::IconSize() const { return std::clamp(m_font.Height() + 6, 24, 56); }
+int Launcher::RowHeight() const { return IconSize() + 12; }
+int Launcher::Header() const { return RowHeight() + 24; }
+
+int Launcher::VisibleRows() const
+{
+    return std::clamp((m_geometry.height - Header() - 8) / RowHeight(), 1, 64);
+}
+
+void Launcher::KeepVisible()
+{
+    auto rows = std::size_t(VisibleRows());
+    m_scrollOffset = std::min(m_scrollOffset, m_matches.size() > rows ? m_matches.size() - rows : 0);
+    if (m_selectedIndex < m_scrollOffset) m_scrollOffset = m_selectedIndex;
+    if (m_selectedIndex >= m_scrollOffset + rows) m_scrollOffset = m_selectedIndex + 1 - rows;
+}
+
+void Launcher::Resize(int width, int height)
+{
+    if (width == m_geometry.width && height == m_geometry.height) return;
+    m_geometry.width = width;
+    m_geometry.height = height;
+    KeepVisible();
     Redraw();
-    return LauncherResult::Editing;
+}
+
+void Launcher::OnReady()
+{
+    bool repaint = m_icons.Collect();
+    bool changed;
+    {
+        std::lock_guard lock(m_indexMutex);
+        changed = m_indexChanged;
+        m_indexChanged = false;
+    }
+    if (!m_open) return;
+    if (m_fileIndex.Collect(m_fileHits)) changed = true;
+    if (changed)
+    {
+        // Preserve an intentional selection during a live metadata refresh.
+        MatchResult previous{};
+        if (m_selectedIndex < m_matches.size()) previous = m_matches[m_selectedIndex];
+        auto offset = m_scrollOffset;
+        UpdateMatches();
+        if (!previous.label.empty() && previous.type != MatchType::Internet)
+        {
+            for (size_t i = 0; i < m_matches.size(); ++i)
+            {
+                auto& item = m_matches[i];
+                if (item.type == previous.type && item.command == previous.command && item.path == previous.path)
+                {
+                    m_selectedIndex = i;
+                    m_scrollOffset = offset;
+                    KeepVisible();
+                    break;
+                }
+            }
+        }
+    }
+    if (changed || repaint) Redraw();
 }
 
 void Launcher::HandleExpose()
 {
+    if (m_open) Present();
+}
+
+void Launcher::HandleButtonPress(const XButtonEvent& event)
+{
+    if (m_open && event.button == Button1 && event.y < Header())
+    {
+        m_editor.PointAt(m_query, m_font, event.x - 32 - IconSize(), event.state & ShiftMask);
+        Redraw();
+        return;
+    }
+    if (!m_open || m_matches.empty()) return;
+    auto rows = std::size_t(VisibleRows());
+    if (event.button == Button4 && m_scrollOffset) --m_scrollOffset;
+    else if (event.button == Button5 && m_scrollOffset + rows < m_matches.size()) ++m_scrollOffset;
+    else if (event.button == Button1 && event.y >= Header())
+    {
+        auto row = std::size_t((event.y - Header()) / RowHeight());
+        if (row >= rows || row + m_scrollOffset >= m_matches.size()) return;
+        m_selectedIndex = m_scrollOffset + row;
+    }
+    else return;
+    m_selectedIndex = std::clamp(m_selectedIndex, m_scrollOffset, m_scrollOffset + rows - 1);
     Redraw();
 }
 
-void Launcher::HandleButtonPress(
-    const XButtonEvent& event)
+void Launcher::Present()
 {
-    if (event.button == Button4)
+    if (!m_frame) return;
+    auto display = m_connection.GetDisplay();
+    XCopyArea(display, m_frame, m_window, m_gc, 0, 0, m_frameWidth, m_frameHeight, 0, 0);
+    if (m_caretOn && m_caretX)
     {
-        if (m_scrollOffset > 0)
-        {
-            --m_scrollOffset;
-            Redraw();
-        }
+        XSetForeground(display, m_gc, m_borderPixel);
+        XFillRectangle(display, m_window, m_gc, m_caretX, 16, 2, Header() - 40);
     }
-    else if (event.button == Button5)
-    {
-        std::size_t maxOffset = 0;
-
-        if (m_matches.size() > static_cast<std::size_t>(VisibleRows()))
-            maxOffset = m_matches.size() - VisibleRows();
-
-        if (m_scrollOffset < maxOffset)
-        {
-            ++m_scrollOffset;
-            Redraw();
-        }
-    }
+    XFlush(display);
 }
 
 void Launcher::Blink()
 {
-    if (!m_open)
-        return;
-
+    if (!m_open || !m_frame || !m_caretX) return;
     m_caretOn = !m_caretOn;
-    Redraw();
-}
-
-void Launcher::Redraw()
-{
-    if (!m_open || m_window == 0)
-        return;
-
-    Display* display = m_connection.GetDisplay();
-
-    XClearWindow(display, m_window);
-
-    int padding = 16;
-    int fontHeight = 18;
-    int baseline = padding + fontHeight;
-
-    Visual* visual = DefaultVisual(display, m_connection.Screen());
-    Colormap colormap = DefaultColormap(display, m_connection.Screen());
-
-    if (m_query.empty())
+    auto display = m_connection.GetDisplay();
+    if (m_caretOn && m_caretX)
     {
-        static const std::string placeholder =
-            "Type a command and press Enter...";
-
-        if (m_xftDraw)
-        {
-            TextColor color(display, visual, colormap, m_placeholderPixel);
-            m_font.DrawString(m_xftDraw, padding, baseline, placeholder, color.Get());
-        }
+        XSetForeground(display, m_gc, m_borderPixel);
+        XFillRectangle(display, m_window, m_gc, m_caretX, 16, 2, Header() - 40);
     }
     else
+        XCopyArea(display, m_frame, m_window, m_gc, m_caretX, 16, 2, Header() - 40, m_caretX, 16);
+    XFlush(display);
+}
+
+void Launcher::Redraw(bool present)
+{
+    if (!m_open || !m_window) return;
+    auto display = m_connection.GetDisplay();
+    int screen = m_connection.Screen();
+    auto visual = DefaultVisual(display, screen);
+    auto map = DefaultColormap(display, screen);
+    int width = m_geometry.width, height = m_geometry.height;
+    if (width != m_frameWidth || height != m_frameHeight)
     {
-        std::string visible = m_query;
-
-        if (m_caretOn)
-            visible.insert(visible.begin() + static_cast<long>(m_cursor), '|');
-
-        if (m_xftDraw)
-        {
-            TextColor color(display, visual, colormap, m_foregroundPixel);
-            m_font.DrawString(m_xftDraw, padding, baseline, visible, color.Get());
-        }
+        if (m_xftDraw) XftDrawDestroy(m_xftDraw);
+        if (m_frame) XFreePixmap(display, m_frame);
+        m_frame = XCreatePixmap(display, m_window, width, height, DefaultDepth(display, screen));
+        m_xftDraw = XftDrawCreate(display, m_frame, visual, map);
+        m_frameWidth = width;
+        m_frameHeight = height;
     }
-
-    XSetForeground(display, m_gc, m_placeholderPixel);
-
-    XDrawLine(
-        display,
-        m_window,
-        m_gc,
-        padding,
-        baseline + 15,
-        m_geometry.width - padding,
-        baseline + 15);
-
-    int y = baseline + 40;
-    int lineHeight = 20;
-    int bottomPadding = -100;
-
-    int visibleRows = (m_geometry.height - y - bottomPadding) / lineHeight;
-
-    std::size_t lastVisibleIndex = std::min(
-        m_matches.size(),
-        m_scrollOffset + static_cast<std::size_t>(visibleRows));
-
-    for (std::size_t i = m_scrollOffset; i < lastVisibleIndex; ++i)
+    UiPaintFrame frame(display, m_frame, visual, width, height);
+    auto fill = [&](int x, int y, int w, int h, unsigned long pixel) {
+        if (w < 1 || h < 1) return;
+        XSetForeground(display, m_gc, pixel);
+        XFillRectangle(display, m_frame, m_gc, x, y, w, h);
+    };
+    auto blend = [&](unsigned long color, int weight) {
+        unsigned long result = 0;
+        for (int shift : {0, 8, 16})
+            result |= ((((color >> shift) & 255) * weight +
+                        ((m_backgroundPixel >> shift) & 255) * (100 - weight)) / 100) << shift;
+        return result;
+    };
+    auto muted = blend(m_foregroundPixel, 72);
+    auto highlight = blend(m_borderPixel, 27);
+    fill(0, 0, width, height, m_backgroundPixel);
+    m_caretX = 0;
+    if (width < 144 || height < Header() + RowHeight() || !m_xftDraw)
     {
-        int drawY = y + static_cast<int>(i - m_scrollOffset) * lineHeight;
+        if (present) Present();
+        return;
+    }
+    TextColor fg(display, visual, map, m_foregroundPixel);
+    TextColor secondary(display, visual, map, muted);
+    auto text = [&](int x, int y, const std::string& label, const TextColor& color) {
+        m_font.DrawString(m_xftDraw, x, y + m_font.Ascent() - m_font.Height() / 2, label, color.Get());
+    };
+    auto clip = [&](int left, int right, int y, int h) {
+        XRectangle rect{short(left), short(y), static_cast<unsigned short>(std::max(1, right-left)),
+                        static_cast<unsigned short>(h)};
+        XftDrawSetClipRectangles(m_xftDraw, 0, 0, &rect, 1);
+    };
+    int center = Header()/2 - 4;
+    UiRound(display, m_frame, m_gc, {11, 8, width - 22, Header() - 20},
+            blend(m_foregroundPixel, 6), 8);
+    int start = 20 + IconSize() + 12;
+    std::string count = std::to_string(m_matches.size());
+    int right = width - 20 - m_font.TextWidth(count);
+    text(right, center, count, secondary);
+    UiSymbol(display, m_frame, m_gc, {20, center - 9, IconSize(), 18}, "edit-find", m_borderPixel);
+    clip(start, right-12, 0, Header()-8);
+    auto line = m_editor.Measure(m_query, m_font, start, right - start - 12);
+    m_caretX = line.cursor;
+    if (line.left < line.right)
+        fill(std::max(start, line.left), center - m_font.Height() / 2,
+             std::max(0, std::min(right - 12, line.right) - std::max(start, line.left)), m_font.Height(),
+             blend(m_borderPixel, 40));
+    if (m_query.empty())
+        text(start + 6, center, Placeholder(), secondary);
+    else
+        text(line.x, center, m_query, fg);
+    XftDrawSetClip(m_xftDraw, nullptr);
 
-        // Selected rows draw their label in the background colour
-        // (for contrast against the highlight rectangle below) - the
-        // old code achieved this by setting the GC's foreground and
-        // letting Xutf8DrawString read it back; Xft takes an explicit
-        // XftColor per call instead, so that same choice is now
-        // captured here and threaded through to the draw call below.
-        unsigned long textPixel = m_foregroundPixel;
 
+    int rows = VisibleRows();
+    auto end = std::min(m_matches.size(), m_scrollOffset + rows);
+    std::vector<std::string> names;
+    if (m_matches.empty())
+        text(20, Header() + RowHeight() / 2,
+             m_appsReady ? (FilePending() ? "Searching files…" : "No matches") : "Loading applications…",
+             secondary);
+    for (auto i = m_scrollOffset; i < end; ++i)
+    {
+        int y = Header() + int(i - m_scrollOffset)*RowHeight();
+        auto& match = m_matches[i];
         if (i == m_selectedIndex)
         {
-            XSetForeground(display, m_gc, m_borderPixel);
-
-            XFillRectangle(
-                display,
-                m_window,
-                m_gc,
-                8,
-                drawY - 14,
-                m_geometry.width - 16,
-                20);
-
-            textPixel = m_backgroundPixel;
+            UiRound(display, m_frame, m_gc, {10, y + 1, width - 20, RowHeight() - 2}, highlight);
+            UiRound(display, m_frame, m_gc, {10, y + 7, 3, RowHeight() - 14}, m_borderPixel, 1);
         }
-
-        const MatchResult& match = m_matches[i];
-
-        // One lookup path for every row type: Application rows carry
-        // their app's resolved icon path, File rows carry the shared
-        // folder/generic-file path, Internet rows carry "" - which
-        // ResolveIconPixmap() turns into {0, 0}, so this simply draws
-        // nothing for them without needing a type check here at all.
-        Pixmap iconMask = 0;
-        Pixmap iconPixmap = ResolveIconPixmap(match.iconPath, iconMask);
-
-        if (iconPixmap)
+        clip(start, width-24, y, RowHeight());
+        if (match.type == MatchType::File)
         {
-            int iconX = 12;
-            int iconY = drawY - 14;
-
-            if (iconMask)
-            {
-                XSetClipMask(display, m_gc, iconMask);
-                XSetClipOrigin(display, m_gc, iconX, iconY);
-            }
-
-            XCopyArea(
-                display,
-                iconPixmap,
-                m_window,
-                m_gc,
-                0,
-                0,
-                20,
-                20,
-                iconX,
-                iconY);
-
-            if (iconMask)
-                XSetClipMask(display, m_gc, None);
+            const int centerY = y + RowHeight() / 2;
+            text(start, centerY - 7, match.label, fg);
+            m_secondaryFont.DrawString(m_xftDraw, start, centerY + 12, match.detail, secondary.Get());
+            UiRound(display, m_frame, m_gc, {18, y + 4, IconSize() + 4, RowHeight() - 8},
+                    blend(m_borderPixel, 15), 6);
+            UiSymbol(display, m_frame, m_gc, {20, y + 6, IconSize(), IconSize()}, match.icon, m_borderPixel);
+            names.emplace_back();
         }
-
-        if (m_xftDraw)
+        else
         {
-            TextColor color(display, visual, colormap, textPixel);
-            m_font.DrawString(m_xftDraw, padding + 28, drawY, match.label, color.Get());
+            text(start, y + RowHeight() / 2, match.label, fg);
+            names.push_back(match.icon.empty() ? "application-x-executable" : match.icon);
         }
     }
+    XftDrawSetClip(m_xftDraw, nullptr);
+    if (m_matches.size() > std::size_t(rows))
+    {
+        int track = RowHeight()*rows;
+        int thumb = std::max(12, int(track*std::size_t(rows)/m_matches.size()));
+        int top = (track-thumb)*m_scrollOffset/(m_matches.size()-rows);
+        UiRound(display, m_frame, m_gc, {width - 7, Header() + top, 3, thumb}, muted, 1);
+    }
 
-    XFlush(display);
+    std::vector<std::string> requested;
+    for (const auto& name : names)
+        if (!name.empty()) requested.push_back(name);
+    m_icons.Request(requested, IconSize());
+    auto surface = cairo_xlib_surface_create(display, m_frame, visual, width, height);
+    auto cr = cairo_create(surface);
+    for (std::size_t row = 0; row < names.size(); ++row)
+    {
+        if (names[row].empty()) continue;
+        int y = Header() + int(row)*RowHeight() + 6;
+        auto& icons = m_icons.Visible();
+        if (auto found = icons.find(names[row]); found != icons.end())
+        {
+            cairo_set_source_surface(cr, found->second.get(), 20, y);
+            cairo_rectangle(cr, 20, y, IconSize(), IconSize());
+            cairo_fill(cr);
+        }
+    }
+    cairo_destroy(cr);
+    cairo_surface_destroy(surface);
+    for (std::size_t row = 0; row < names.size(); ++row)
+    {
+        if (!names[row].empty() && !m_icons.Visible().contains(names[row]))
+        {
+            const int y = Header() + int(row) * RowHeight() + 6;
+            UiSymbol(display, m_frame, m_gc, {20, y, IconSize(), IconSize()}, names[row], muted);
+        }
+    }
+    if (present) Present();
 }
 
 void Launcher::UpdateMatches()
 {
     m_matches.clear();
+    m_selectedIndex = 0;
     m_scrollOffset = 0;
 
-    std::string queryLower = Utils::Lower(m_query);
+    std::string queryLower = Scoring::Fold(m_query);
+    if (m_fileSearch && m_fileQuery != queryLower)
+    {
+        m_fileQuery = queryLower;
+        m_fileHits.clear();
+        m_fileIndex.Query(queryLower);
+    }
 
     {
         std::lock_guard<std::mutex> lock(m_indexMutex);
@@ -886,7 +870,7 @@ void Launcher::UpdateMatches()
         for (const auto& app : m_index)
         {
             Scoring::Bonuses bonuses;
-            bonuses.popularityBonus = GetPopularityScore(app);
+            bonuses.popularityBonus = app.popularity;
 
             if (const HistoryRecord* history = m_history.Find(app.desktopId))
             {
@@ -908,38 +892,52 @@ void Launcher::UpdateMatches()
             MatchResult match;
             match.type = MatchType::Application;
             match.label = app.name;
-            match.command = app.exec;
+            match.command = app.desktopId;
             match.desktopId = app.desktopId;
-            match.iconPath = app.iconPath;
+            match.icon = app.icon;
             match.score = score;
             m_matches.push_back(std::move(match));
         }
-
-        // Preserves the previous behaviour exactly: files only ever
-        // show up once something has actually been typed, never as
-        // part of the empty-query "list everything" view.
-        if (!m_query.empty())
-        {
-            for (const auto& file : m_files)
-            {
-                int score = Scoring::BestFieldMatch(queryLower, file.nameLower, file.nameWords);
-
-                if (score == Scoring::kNoMatch)
-                    continue;
-
-                MatchResult match;
-                match.type = MatchType::File;
-                match.label = file.name;
-                match.path = file.path;
-                match.isDirectory = file.isDirectory;
-                match.iconPath = file.isDirectory ? m_folderIconPath : m_fileIconPath;
-                match.score = score;
-                m_matches.push_back(std::move(match));
-            }
-        }
     }
 
-    BuildInternetMatches(!m_matches.empty());
+    for (const auto& file : m_fileHits)
+    {
+        std::filesystem::path path(file.path);
+        MatchResult match;
+        match.type = MatchType::File;
+        match.label = path.filename().string();
+        match.detail = path.parent_path().string();
+        if (const char* home = std::getenv("HOME"); home && *home)
+        {
+            auto relative = path.parent_path().lexically_relative(home);
+            if (!relative.empty() && *relative.begin() != "..")
+                match.detail = relative == "." ? "Home" : "Home / " + relative.string();
+        }
+        match.path = file.path;
+        match.isDirectory = file.directory;
+        match.icon = file.directory ? "folder" : "text-x-generic";
+        match.score = file.score;
+        m_matches.push_back(std::move(match));
+    }
+
+    // A pasted URI is an open request, including non-web schemes.
+    // It must never reach the raw command or web-search fallback.
+    const auto colon = m_query.find(':');
+    if (m_fileSearch && colon != std::string::npos && colon > 0 &&
+        std::isalpha(static_cast<unsigned char>(m_query[0])) &&
+        m_query.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+.-") == colon)
+    {
+        MatchResult match;
+        match.type = MatchType::Internet;
+        match.label = m_query;
+        match.icon = "web-browser";
+        match.command = m_query;
+        match.priority = true;
+        match.score = 1000;
+        m_matches.push_back(std::move(match));
+    }
+    else if (m_fileSearch)
+        BuildInternetMatches(!m_matches.empty() || FilePending());
 
     std::sort(
         m_matches.begin(),
@@ -957,7 +955,9 @@ void Launcher::UpdateMatches()
             if (a.type != b.type)
                 return static_cast<int>(a.type) < static_cast<int>(b.type);
 
-            return a.score > b.score;
+            if (a.score != b.score) return a.score > b.score;
+            if (a.label != b.label) return a.label < b.label;
+            return a.desktopId < b.desktopId;
         });
 
     if (m_selectedIndex >= m_matches.size())
@@ -1019,15 +1019,10 @@ void Launcher::AddInternetMatch(
 
     MatchResult match;
     match.type = MatchType::Internet;
+    match.icon = "web-browser";
     match.label = "Search " + DisplayNameForEngine(engineId) + " for \"" + queryText + "\"";
 
-    // xdg-open (not a hardcoded browser) - whatever the person has
-    // set as their default handler for http(s) URLs opens it, exactly
-    // like clicking a link anywhere else on their system would.
-    // Wrapped in single quotes (sh disables all expansion inside
-    // them) rather than double - UrlEncode() never leaves a literal
-    // single quote in the URL, so this can't be broken out of.
-    match.command = "xdg-open '" + url + "'";
+    match.command = url;
 
     match.priority = priority;
     match.score = priority ? 1000 : 0;
@@ -1037,166 +1032,48 @@ void Launcher::AddInternetMatch(
 
 void Launcher::StartIndexRebuild()
 {
-    // In practice this is always already finished by the time a
-    // second rebuild is requested (ReloadDesktopEntries() is a rare,
-    // deliberate action) - join() just makes that a guarantee instead
-    // of an assumption, so there's never more than one thread writing
-    // m_index/m_files at once.
-    if (m_buildThread.joinable())
-        m_buildThread.join();
-
-    // Captured by value rather than read from `this` inside the
-    // thread - see RebuildIndexAndFiles()'s declaration for why.
-    bool includeHidden = m_showHiddenApps;
-    bool strictFiltering = m_strictFiltering;
-
-    m_buildThread = std::thread([this, includeHidden, strictFiltering]()
     {
-        RebuildIndexAndFiles(includeHidden, strictFiltering);
+        std::lock_guard lock(m_indexMutex);
+        m_pendingHidden = m_showHiddenApps;
+        m_pendingStrict = m_strictFiltering;
+        m_pendingBuild = true;
+        if (m_building) return;
+        m_building = true;
+    }
+    if (m_buildThread.joinable()) m_buildThread.join();
+    m_buildThread = std::thread([this]() {
+        std::unique_lock lock(m_indexMutex);
+        while (m_pendingBuild)
+        {
+            bool hidden = m_pendingHidden, strict = m_pendingStrict;
+            m_pendingBuild = false;
+            lock.unlock();
+            RebuildApps(hidden, strict);
+            lock.lock();
+        }
+        m_building = false;
     });
 }
 
-void Launcher::RebuildIndexAndFiles(
-    bool includeHidden,
-    bool strictFiltering)
+void Launcher::RebuildApps(bool includeHidden, bool strictFiltering)
 {
-    std::vector<IndexedApp> apps;
-    std::vector<AppIndex::DirStamp> stamps;
-
-    // APPLICATION INDEX: only actually re-scan/re-parse every .desktop
-    // file when the cache is missing or one of the application
-    // directories has changed since it was written - otherwise this
-    // is just reading one small flat file.
-    if (AppIndex::LoadCache(apps, stamps) && AppIndex::IsFresh(stamps))
-    {
-        // cache hit - nothing to rescan
-    }
-    else
-    {
-        apps = AppIndex::Build(includeHidden, strictFiltering);
-        AppIndex::SaveCache(apps, AppIndex::CurrentDirStamps());
-    }
-
+    auto apps = AppIndex::Catalog(includeHidden, strictFiltering, false);
     Scoring::PrepareForSearch(apps);
-
-    std::vector<FileEntry> files = ScanHomeFiles();
-
-    // A short-lived resolver is enough here - it's only ever asked
-    // for these same two generic icon names, and re-loading the
-    // theme chain once per (rare) rebuild costs nothing worth caching
-    // across calls for.
-    IconResolver iconResolver;
-    std::string folderIconPath = iconResolver.Resolve("folder");
-    std::string fileIconPath = iconResolver.Resolve("text-x-generic");
-
-    std::lock_guard<std::mutex> lock(m_indexMutex);
-    m_index = std::move(apps);
-    m_files = std::move(files);
-    m_folderIconPath = std::move(folderIconPath);
-    m_fileIconPath = std::move(fileIconPath);
-}
-
-Pixmap Launcher::LoadIcon(
-    const std::string& path,
-    Pixmap& maskOut)
-{
-    maskOut = 0;
-
-    if (path.empty())
-        return 0;
-
-    Display* display = m_connection.GetDisplay();
-
-    Visual* visual = DefaultVisual(display, m_connection.Screen());
-    Colormap colormap = DefaultColormap(display, m_connection.Screen());
-
-    imlib_context_set_display(display);
-    imlib_context_set_visual(visual);
-    imlib_context_set_colormap(colormap);
-    imlib_context_set_drawable(m_window);
-
-    Imlib_Image image = imlib_load_image(path.c_str());
-
-    if (!image)
-        return 0;
-
-    imlib_context_set_image(image);
-
-    // Most icon themes hand out PNGs with an alpha channel (rounded
-    // corners, transparent padding around a smaller glyph, etc).
-    // Rendering straight onto a freshly created Pixmap ignores that
-    // alpha entirely and paints over whatever the Pixmap's memory
-    // happened to already contain, which reads back as solid black:
-    // every icon would show up with a black square behind it instead
-    // of blending into the launcher's own (dark) background.
-    //
-    // Asking Imlib2 for a 1-bit shape mask alongside the pixmap - not
-    // just a flat-rendered pixmap - lets Redraw() clip its XCopyArea
-    // to only the icon's own opaque pixels via XSetClipMask, so
-    // whatever is already drawn underneath (the plain background, or
-    // the selected-row highlight) shows through everywhere else. Real
-    // per-pixel transparency without needing a compositor or an ARGB
-    // visual, which a plain core-Xlib window like this one doesn't have.
-    Pixmap pixmap = 0;
-    Pixmap mask = 0;
-
-    imlib_render_pixmaps_for_whole_image_at_size(&pixmap, &mask, 20, 20);
-    imlib_free_image();
-
-    maskOut = mask;
-    return pixmap;
-}
-
-Pixmap Launcher::ResolveIconPixmap(
-    const std::string& iconPath,
-    Pixmap& maskOut)
-{
-    maskOut = 0;
-
-    if (iconPath.empty())
-        return 0;
-
-    if (auto it = m_iconCache.find(iconPath); it != m_iconCache.end())
+    for (auto& app : apps) app.popularity = GetPopularityScore(app);
     {
-        maskOut = m_iconMaskCache[iconPath];
-        return it->second;
+        std::lock_guard lock(m_indexMutex);
+        m_index.swap(apps);
+        m_indexChanged = true;
+        m_appsReady = true;
     }
-
-    // First time this exact path has been drawn - decode/rasterize it
-    // now (this is the one piece of icon work that has to happen
-    // synchronously on the UI thread: Imlib2/X11 need a live Display
-    // connection, so it can't run on m_buildThread) and cache the
-    // result so every later row - this one redrawn again, or a
-    // different app that happens to share the icon - is free.
-    Pixmap mask = 0;
-    Pixmap pixmap = LoadIcon(iconPath, mask);
-
-    m_iconCache[iconPath] = pixmap;
-    m_iconMaskCache[iconPath] = mask;
-
-    maskOut = mask;
-    return pixmap;
+    m_icons.Notify();
 }
 
-int Launcher::VisibleRows() const
+void Launcher::ReloadDesktopEntries(bool includeFiles)
 {
-    int lineHeight = 20;
-    int startY = 50;
-
-    return (m_geometry.height - startY - 10) / lineHeight;
-}
-
-void Launcher::ReloadDesktopEntries()
-{
-    // Runs on the background thread, same as the initial build - the
-    // currently-open (if any) result list keeps showing today's data
-    // until the next keystroke or the next Open(), at which point
-    // UpdateMatches() picks up whatever RebuildIndexAndFiles() has
-    // published by then. Simpler and just as correct as trying to
-    // force an immediate redraw the moment the background thread
-    // finishes, which would mean touching X11 from that thread.
+    if (includeFiles) m_icons.Invalidate();
+    if (includeFiles) m_fileIndex.Rebuild();
     StartIndexRebuild();
-    UpdateMatches();
 }
 
 }

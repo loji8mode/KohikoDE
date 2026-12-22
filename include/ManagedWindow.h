@@ -59,6 +59,16 @@ public:
 
     const std::string& Role() const;
 
+    // The window's primary _NET_WM_WINDOW_TYPE, normalised ("normal",
+    // "utility", ...), as it was when the window was first managed;
+    // empty if the window declares none. Part of what a window rule's
+    // `type:` selector matches (see WindowRule.h).
+    void SetWindowType(
+        const std::string& type
+    );
+
+    const std::string& WindowType() const;
+
     void SetPid(
         long pid
     );
@@ -130,6 +140,34 @@ public:
     // surfaced it) leave permanent dead space once closed.
     bool OccupiesTreeSlot() const;
 
+    // Presentation is independent of the retained BSP leaf / floating rect.
+    struct Presentation
+    {
+        bool vertical = false;
+        bool horizontal = false;
+        bool above = false;
+        bool modal = false;
+        bool minimized = false;
+        bool operator==(const Presentation&) const = default;
+    };
+    const Presentation& Hints() const { return m_hints; }
+    void SetHints(Presentation hints) { m_hints = hints; }
+    bool Maximized() const { return m_hints.vertical && m_hints.horizontal; }
+    bool Expanded() const { return m_hints.vertical || m_hints.horizontal; }
+    int DisplayBorder() const { return IsFullscreen() || Expanded() ? 0 : BorderWidth(); }
+    WindowID Parent() const { return m_parent; }
+    void SetParent(WindowID parent) { m_parent = parent; }
+
+    // Stable history across workspace changes. Automatic focus recovery
+    // does not change the tie breaker between equal-sized clients.
+    void SetRaiseSerial(
+        unsigned long serial
+    );
+
+    unsigned long RaiseSerial() const;
+    void SetFocusSerial(unsigned long serial) { m_focusSerial = serial; }
+    unsigned long FocusSerial() const { return m_focusSerial; }
+
     void SetBorderWidth(
         int width
     );
@@ -186,6 +224,7 @@ private:
     std::string m_className;
     std::string m_instanceName;
     std::string m_role;
+    std::string m_windowType;
     long m_pid = 0;
 
     int m_workspace = 1;
@@ -196,6 +235,11 @@ private:
 
     WindowState m_state = WindowState::Tiled;
     WindowState m_previousState = WindowState::Tiled;
+
+    Presentation m_hints;
+    WindowID m_parent = None;
+    unsigned long m_raiseSerial = 0;
+    unsigned long m_focusSerial = 0;
 
     int m_borderWidth = 0;
 

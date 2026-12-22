@@ -195,6 +195,38 @@ int Font::TextWidth(
     return width;
 }
 
+Rect Font::InkBounds(const std::string& utf8Text) const
+{
+    Rect bounds;
+    if (!m_primary)
+        return bounds;
+    int advance = 0;
+    for (std::size_t pos = 0; pos < utf8Text.size();)
+    {
+        std::size_t next;
+        const auto codepoint = DecodeUtf8(utf8Text, pos, next);
+        XGlyphInfo extents{};
+        XftTextExtentsUtf8(m_display, FontFor(codepoint),
+                           reinterpret_cast<const FcChar8*>(utf8Text.data() + pos),
+                           static_cast<int>(next - pos), &extents);
+        if (extents.width && extents.height)
+        {
+            const Rect ink{advance - extents.x, -extents.y, extents.width, extents.height};
+            if (!bounds.width)
+                bounds = ink;
+            else
+            {
+                const int x = std::min(bounds.x, ink.x), y = std::min(bounds.y, ink.y);
+                bounds = {x, y, std::max(bounds.Right(), ink.Right()) - x,
+                          std::max(bounds.Bottom(), ink.Bottom()) - y};
+            }
+        }
+        advance += extents.xOff;
+        pos = next;
+    }
+    return bounds;
+}
+
 void Font::DrawString(
     XftDraw* draw,
     int x,

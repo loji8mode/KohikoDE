@@ -245,6 +245,11 @@ def main():
 
     if aps:
         device = Device(bus, "/org/freedesktop/NetworkManager/Devices/0", "wlan0", aps)
+        active_ssid = scenario.get("active_ssid")
+        for ap, config in zip(aps, scenario.get("access_points", [])):
+            if config["ssid"] == active_ssid:
+                device.set_prop(WIRELESS_IFACE, "ActiveAccessPoint", dbus.ObjectPath(ap.path))
+                break
         nm.set_devices([device.path])
 
     print(f"mock_networkmanager: ready, {len(settings.connections)} saved connection(s), "

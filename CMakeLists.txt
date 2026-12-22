@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(kohiko CXX)
+project(kohiko VERSION 1.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -45,6 +45,7 @@ endif()
 # warning) rather than failing the whole project's build if it's
 # missing.
 pkg_check_modules(DBus IMPORTED_TARGET dbus-1)
+pkg_check_modules(Gio REQUIRED IMPORTED_TARGET gio-unix-2.0)
 
 # libpipewire - kohiko-audio's only audio backend (see
 # include/PipeWireClient.h) - also folded into the
@@ -56,7 +57,7 @@ pkg_check_modules(PipeWire IMPORTED_TARGET libpipewire-0.3)
 # exists instead of going through Imlib2's own SVG loader), used by
 # UiIconCache.cpp and so, like DBus/PipeWire above, folded into the
 # same KOHIKO_DESKTOP_APPS_AVAILABLE check below.
-pkg_check_modules(Rsvg IMPORTED_TARGET librsvg-2.0)
+pkg_check_modules(Rsvg REQUIRED IMPORTED_TARGET librsvg-2.0 cairo-xlib)
 
 # --- kohiko: the window manager ------------------------------------------------
 
@@ -74,7 +75,23 @@ file(GLOB KOHIKO_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/*.cpp)
 # infrastructure, built as their own targets further down) still get
 # the GUI-only exclusion, for the same "lightweight WM binary" reason.
 list(REMOVE_ITEM KOHIKO_SOURCES
+    ${CMAKE_SOURCE_DIR}/src/OpenWithDialog.cpp
+    ${CMAKE_SOURCE_DIR}/src/ColorPicker.cpp
+    ${CMAKE_SOURCE_DIR}/src/FolderPicker.cpp
     ${CMAKE_SOURCE_DIR}/src/SettingsWindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/SettingsDialogs.cpp
+    ${CMAKE_SOURCE_DIR}/src/SettingsFormat.cpp
+    ${CMAKE_SOURCE_DIR}/src/SettingsInteractive.cpp
+    ${CMAKE_SOURCE_DIR}/src/SettingsKeyboard.cpp
+    ${CMAKE_SOURCE_DIR}/src/SettingsBindings.cpp
+    ${CMAKE_SOURCE_DIR}/src/SettingsAutostart.cpp
+    ${CMAKE_SOURCE_DIR}/src/SettingsWallpaper.cpp
+    ${CMAKE_SOURCE_DIR}/src/WallpaperPicker.cpp
+    ${CMAKE_SOURCE_DIR}/src/WallpaperPreview.cpp
+    ${CMAKE_SOURCE_DIR}/src/ShortcutEditor.cpp
+    ${CMAKE_SOURCE_DIR}/src/WindowRuleDraft.cpp
+    ${CMAKE_SOURCE_DIR}/src/ChooseWindowDialog.cpp
+    ${CMAKE_SOURCE_DIR}/src/ChooseWindowModel.cpp
     ${CMAKE_SOURCE_DIR}/src/DBusValue.cpp
     ${CMAKE_SOURCE_DIR}/src/DBusClient.cpp
     ${CMAKE_SOURCE_DIR}/src/AppInstanceLock.cpp
@@ -89,6 +106,9 @@ list(REMOVE_ITEM KOHIKO_SOURCES
     ${CMAKE_SOURCE_DIR}/src/UiIconCache.cpp
     ${CMAKE_SOURCE_DIR}/src/SvgRenderer.cpp
     ${CMAKE_SOURCE_DIR}/src/TrayIconClient.cpp
+    ${CMAKE_SOURCE_DIR}/src/OperationWorker.cpp
+    ${CMAKE_SOURCE_DIR}/src/DBusOperationQueue.cpp
+    ${CMAKE_SOURCE_DIR}/src/TrayInteraction.cpp
     ${CMAKE_SOURCE_DIR}/src/PipeWireClient.cpp
     ${CMAKE_SOURCE_DIR}/src/NetworkManagerClient.cpp
     ${CMAKE_SOURCE_DIR}/src/BluezClient.cpp
@@ -97,16 +117,25 @@ list(REMOVE_ITEM KOHIKO_SOURCES
     ${CMAKE_SOURCE_DIR}/src/BluetoothWindow.cpp
 )
 
-add_executable(kohiko ${KOHIKO_SOURCES})
-target_include_directories(kohiko PRIVATE ${CMAKE_SOURCE_DIR}/include ${X11_INCLUDE_DIR})
-target_link_libraries(kohiko PRIVATE ${X11_LIBRARIES} PkgConfig::Xft PkgConfig::Imlib2 ${PAM_LIBRARY})
+list(REMOVE_ITEM KOHIKO_SOURCES ${CMAKE_SOURCE_DIR}/src/Authenticator.cpp)
+add_library(kohiko-wm-objects OBJECT ${KOHIKO_SOURCES})
+add_executable(kohiko src/Authenticator.cpp)
+target_link_libraries(kohiko PRIVATE kohiko-wm-objects ${PAM_LIBRARY})
 target_compile_options(kohiko PRIVATE -Wall -Wextra)
+
+add_executable(kohiko-lock-fixture tests/fakes/FixtureAuthenticator.cpp)
+target_link_libraries(kohiko-lock-fixture PRIVATE kohiko-wm-objects)
+
+target_include_directories(kohiko-wm-objects PUBLIC ${CMAKE_SOURCE_DIR}/include ${X11_INCLUDE_DIR})
+pkg_check_modules(SQLite REQUIRED IMPORTED_TARGET sqlite3)
+target_link_libraries(kohiko-wm-objects PUBLIC PkgConfig::SQLite PkgConfig::Rsvg PkgConfig::Gio ${X11_LIBRARIES} PkgConfig::Xft PkgConfig::Imlib2)
+target_compile_options(kohiko-wm-objects PRIVATE -Wall -Wextra)
 
 # Multi-monitor geometry via XRandr, enabled only if it's actually
 # available - kohiko still works fine as a single-monitor WM without it.
 if(X11_Xrandr_FOUND)
-    target_compile_definitions(kohiko PRIVATE KOHIKO_HAVE_XRANDR)
-    target_link_libraries(kohiko PRIVATE ${X11_Xrandr_LIB})
+    target_compile_definitions(kohiko-wm-objects PUBLIC KOHIKO_HAVE_XRANDR)
+    target_link_libraries(kohiko-wm-objects PUBLIC ${X11_Xrandr_LIB})
 endif()
 
 # Idle-timeout locking and display-sleep inhibition, both via the
@@ -114,15 +143,20 @@ endif()
 # only if actually available" treatment as XRandr above; neither
 # feature does anything on a server without it.
 if(X11_Xss_FOUND)
-    target_compile_definitions(kohiko PRIVATE KOHIKO_HAVE_XSS)
-    target_link_libraries(kohiko PRIVATE ${X11_Xss_LIB})
+    target_compile_definitions(kohiko-wm-objects PUBLIC KOHIKO_HAVE_XSS)
+    target_link_libraries(kohiko-wm-objects PUBLIC ${X11_Xss_LIB})
 endif()
 
 if(DBus_FOUND)
-    target_compile_definitions(kohiko PRIVATE KOHIKO_HAVE_DBUS)
-    target_include_directories(kohiko PRIVATE ${DBus_INCLUDE_DIRS})
-    target_link_libraries(kohiko PRIVATE ${DBus_LIBRARIES})
+    target_compile_definitions(kohiko-wm-objects PUBLIC KOHIKO_HAVE_DBUS)
+    target_include_directories(kohiko-wm-objects PUBLIC ${DBus_INCLUDE_DIRS})
+    target_link_libraries(kohiko-wm-objects PUBLIC ${DBus_LIBRARIES})
 endif()
+
+# --- native X11 clipboard keeper: standalone, separate from the WM ----------------
+add_executable(kohiko-clipboard tools/kohiko-clipboard.cpp)
+target_link_libraries(kohiko-clipboard PRIVATE ${X11_LIBRARIES} ${CMAKE_DL_LIBS})
+target_compile_options(kohiko-clipboard PRIVATE -Wall -Wextra)
 
 # --- kohikoctl: the IPC command-line client --------------------------------------
 
@@ -132,26 +166,76 @@ target_compile_options(kohikoctl PRIVATE -Wall -Wextra)
 
 # --- kohiko-settings: Kohiko Settings' GUI ---------------------------------------
 #
-# A completely ordinary X11 client application, not part of the WM
-# process at all - see include/SettingsWindow.h. Only needs
-# X11/Xft/fontconfig, all of which `kohiko` itself already requires
-# above, so this adds no new dependency to the project as a whole.
-# Installing Kohiko always installs this alongside it (see this
-# file's own install() below) - it's part of Kohiko itself, not a
-# separate package.
+# The selector and opener share GIO integration. Keep the picker UI
+# and default association editor outside the window manager.
+add_library(kohiko-applications STATIC src/Applications.cpp src/AppIndex.cpp src/DesktopEntry.cpp
+    src/IconResolver.cpp src/IniFile.cpp src/Xdg.cpp src/Utils.cpp)
+target_include_directories(kohiko-applications PUBLIC include)
+target_link_libraries(kohiko-applications PUBLIC PkgConfig::Gio)
+target_compile_options(kohiko-applications PRIVATE -Wall -Wextra)
+add_library(kohiko-dialogs STATIC src/UiWindow.cpp src/UiWidget.cpp src/UiIconCache.cpp
+    src/SvgRenderer.cpp src/Config.cpp src/Font.cpp src/TextEdit.cpp src/OperationWorker.cpp)
+target_link_libraries(kohiko-dialogs PUBLIC kohiko-applications PkgConfig::Rsvg PkgConfig::Imlib2 ${X11_LIBRARIES} PkgConfig::Xft)
+add_executable(kohiko-open tools/kohiko-open.cpp src/OpenWithDialog.cpp)
+target_link_libraries(kohiko-open PRIVATE kohiko-dialogs)
 
 add_executable(kohiko-settings
     tools/kohiko-settings.cpp
     src/SettingsWindow.cpp
+    src/SettingsDialogs.cpp
+    src/SettingsFormat.cpp
+    src/SettingsInteractive.cpp
+    src/SettingsKeyboard.cpp
+    src/SettingsBindings.cpp
+    src/SettingsAutostart.cpp
+    src/SettingsWallpaper.cpp
+    src/WallpaperPicker.cpp
+    src/WallpaperPreview.cpp
+    src/WallpaperRuleConfig.cpp
+    src/AutostartPlan.cpp
+    src/ShortcutEditor.cpp
+    src/KeyCombo.cpp
+    src/Command.cpp
+    src/KeyboardLayoutConfig.cpp
+    src/NotificationPreferences.cpp
+    src/ColorPicker.cpp
+    src/FolderPicker.cpp
+    src/SearchPaths.cpp
+    src/WindowRuleDraft.cpp
     src/ConfigWriter.cpp
     src/ConfigSchema.cpp
     src/Config.cpp
     src/Utils.cpp
     src/Font.cpp
+    src/WindowRule.cpp
+    src/Logger.cpp
 )
 target_include_directories(kohiko-settings PRIVATE ${CMAKE_SOURCE_DIR}/include ${X11_INCLUDE_DIR})
-target_link_libraries(kohiko-settings PRIVATE ${X11_LIBRARIES} PkgConfig::Xft)
+target_link_libraries(kohiko-settings PRIVATE kohiko-dialogs PkgConfig::Imlib2 ${X11_LIBRARIES} PkgConfig::Xft)
 target_compile_options(kohiko-settings PRIVATE -Wall -Wextra)
+if(X11_Xrandr_FOUND)
+    target_compile_definitions(kohiko-settings PRIVATE KOHIKO_HAVE_XRANDR)
+    target_link_libraries(kohiko-settings PRIVATE ${X11_Xrandr_LIB})
+endif()
+
+# --- kohiko-choose-window: the explicit per-application window rule chooser ------
+#
+# The X11 rule chooser uses the same Cairo controls as Settings.
+add_executable(kohiko-choose-window
+    tools/kohiko-choose-window.cpp
+    src/ChooseWindowDialog.cpp
+    src/ChooseWindowModel.cpp
+    src/WindowRule.cpp
+    src/WindowRuleStore.cpp
+    src/ConfigWriter.cpp
+    src/Config.cpp
+    src/Utils.cpp
+    src/Font.cpp
+    src/Logger.cpp
+)
+target_include_directories(kohiko-choose-window PRIVATE ${CMAKE_SOURCE_DIR}/include ${X11_INCLUDE_DIR})
+target_link_libraries(kohiko-choose-window PRIVATE ${X11_LIBRARIES} PkgConfig::Xft PkgConfig::Rsvg)
+target_compile_options(kohiko-choose-window PRIVATE -Wall -Wextra)
 
 # --- kohiko-audio / kohiko-network / kohiko-bluetooth + tray widgets -------------
 #
@@ -191,6 +275,8 @@ if(KOHIKO_DESKTOP_APPS_AVAILABLE)
         src/AppInstanceLock.cpp
         src/AppConfigStore.cpp
         src/NotificationClient.cpp
+        src/IpcPath.cpp
+        src/TextEdit.cpp
         src/UiWindow.cpp
         src/UiWidget.cpp
         src/UiListRow.cpp
@@ -200,8 +286,12 @@ if(KOHIKO_DESKTOP_APPS_AVAILABLE)
         src/UiIconCache.cpp
         src/SvgRenderer.cpp
         src/TrayIconClient.cpp
+        src/OperationWorker.cpp
+        src/DBusOperationQueue.cpp
+        src/TrayInteraction.cpp
         src/NotificationPopup.cpp
         src/NotificationCenter.cpp
+        src/NotificationPreferences.cpp
         src/Font.cpp
         src/Config.cpp
         src/IconResolver.cpp
@@ -210,7 +300,11 @@ if(KOHIKO_DESKTOP_APPS_AVAILABLE)
         src/IniFile.cpp
     )
     target_include_directories(kohiko-desktop-shared PUBLIC ${CMAKE_SOURCE_DIR}/include ${X11_INCLUDE_DIR})
-    target_link_libraries(kohiko-desktop-shared PUBLIC ${X11_LIBRARIES} PkgConfig::Xft PkgConfig::Imlib2 PkgConfig::DBus PkgConfig::Rsvg)
+    target_link_libraries(kohiko-desktop-shared PUBLIC ${X11_LIBRARIES} PkgConfig::Xft PkgConfig::Imlib2 PkgConfig::DBus PkgConfig::Rsvg PkgConfig::Gio)
+    if(X11_Xrandr_FOUND)
+        target_compile_definitions(kohiko-desktop-shared PRIVATE KOHIKO_HAVE_XRANDR)
+        target_link_libraries(kohiko-desktop-shared PUBLIC ${X11_Xrandr_LIB})
+    endif()
     target_compile_options(kohiko-desktop-shared PRIVATE -Wall -Wextra)
 
     add_executable(kohiko-audio tools/kohiko-audio.cpp src/AudioWindow.cpp src/PipeWireClient.cpp)
@@ -267,6 +361,42 @@ endif()
 
 enable_testing()
 
+add_executable(test_settings_models tests/test_settings_models.cpp src/SettingsFormat.cpp
+    src/KeyboardLayoutConfig.cpp src/KeyCombo.cpp src/AutostartPlan.cpp src/WallpaperRuleConfig.cpp src/Utils.cpp)
+target_include_directories(test_settings_models PRIVATE ${CMAKE_SOURCE_DIR}/include ${X11_INCLUDE_DIR})
+target_link_libraries(test_settings_models PRIVATE ${X11_LIBRARIES})
+add_test(NAME SettingsModels COMMAND test_settings_models)
+
+add_executable(test_panel_system tests/test_panel_system.cpp src/PanelMetrics.cpp)
+target_include_directories(test_panel_system PRIVATE include)
+add_test(NAME PanelSystem COMMAND test_panel_system)
+add_test(NAME PanelLive COMMAND sh
+    ${CMAKE_SOURCE_DIR}/tests/test_panel_live.sh $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl>)
+if(TARGET kohiko-network-tray)
+    add_test(NAME TrayRestartLive COMMAND sh
+        ${CMAKE_SOURCE_DIR}/tests/test_tray_restart_live.sh $<TARGET_FILE:kohiko> $<TARGET_FILE:kohiko-network-tray>)
+endif()
+add_test(NAME IpcResponsiveLive COMMAND sh
+    ${CMAKE_SOURCE_DIR}/tests/test_ipc_responsive_live.sh $<TARGET_FILE:kohiko>)
+add_test(NAME NativeCaptureLive COMMAND sh
+    ${CMAKE_SOURCE_DIR}/tests/test_native_capture_live.sh $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl>)
+add_test(NAME InteractiveSettings COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_interactive_settings.sh
+    $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl> $<TARGET_FILE:kohiko-settings>)
+add_test(NAME ManagedStartupLive COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_managed_startup_live.sh
+    $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl> $<TARGET_FILE:kohiko-settings> $<TARGET_FILE:x11_test_client>)
+
+add_executable(test_uidrawing tests/test_uidrawing.cpp)
+target_include_directories(test_uidrawing PRIVATE include)
+target_link_libraries(test_uidrawing PRIVATE PkgConfig::Rsvg ${X11_LIBRARIES})
+add_test(NAME UiDrawing COMMAND test_uidrawing)
+
+if(DBus_FOUND)
+    add_test(NAME DesktopNotificationsLive COMMAND sh
+        ${CMAKE_SOURCE_DIR}/tests/test_notifications_live.sh $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl>)
+    add_test(NAME LockPrivacyLive COMMAND sh
+        ${CMAKE_SOURCE_DIR}/tests/test_lock_privacy_live.sh $<TARGET_FILE:kohiko-lock-fixture> $<TARGET_FILE:kohikoctl>)
+endif()
+
 add_executable(test_bsptree
     tests/test_bsptree.cpp
     src/BSPTree.cpp
@@ -286,17 +416,71 @@ add_executable(test_launcherscoring
     src/Utils.cpp
 )
 target_include_directories(test_launcherscoring PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_link_libraries(test_launcherscoring PRIVATE PkgConfig::Gio)
+add_executable(test_textedit tests/test_textedit.cpp)
+target_link_libraries(test_textedit PRIVATE kohiko-dialogs)
+add_test(NAME TextEdit COMMAND test_textedit)
+add_executable(test_fileindex tests/test_fileindex.cpp src/FileIndex.cpp src/SearchPaths.cpp
+    src/LauncherScoring.cpp src/Config.cpp src/WindowRule.cpp src/Logger.cpp)
+target_link_libraries(test_fileindex PRIVATE kohiko-applications PkgConfig::SQLite)
+add_test(NAME FileIndex COMMAND test_fileindex)
 add_test(NAME LauncherScoring COMMAND test_launcherscoring)
 
-# Pure logic + a throwaway XDG_DATA_HOME the test redirects itself to
-# (see the file) - no X11 display needed.
-add_executable(test_placementhabits
-    tests/test_placementhabits.cpp
-    src/PlacementHabitStore.cpp
-    src/Xdg.cpp
+# Pure logic - no X11 display needed. test_windowrulestore additionally
+# writes throwaway config files in the system temp dir.
+add_executable(test_windowrule
+    tests/test_windowrule.cpp
+    src/WindowRule.cpp
+    src/Config.cpp
+    src/Utils.cpp
+    src/Logger.cpp
 )
-target_include_directories(test_placementhabits PRIVATE ${CMAKE_SOURCE_DIR}/include)
-add_test(NAME PlacementHabitStore COMMAND test_placementhabits)
+target_include_directories(test_windowrule PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME WindowRule COMMAND test_windowrule)
+
+add_executable(test_choosewindowmodel
+    tests/test_choosewindowmodel.cpp
+    src/ChooseWindowModel.cpp
+    src/WindowRuleStore.cpp
+    src/WindowRule.cpp
+    src/ConfigWriter.cpp
+    src/Config.cpp
+    src/Utils.cpp
+    src/Logger.cpp
+)
+target_include_directories(test_choosewindowmodel PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME ChooseWindowModel COMMAND test_choosewindowmodel)
+
+add_executable(test_autostartplan
+    tests/test_autostartplan.cpp
+    src/AutostartPlan.cpp
+    src/Utils.cpp
+)
+target_include_directories(test_autostartplan PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME AutostartPlan COMMAND test_autostartplan)
+
+add_executable(test_windowruledraft
+    tests/test_windowruledraft.cpp
+    src/WindowRuleDraft.cpp
+    src/WindowRule.cpp
+    src/Config.cpp
+    src/Utils.cpp
+    src/Logger.cpp
+)
+target_include_directories(test_windowruledraft PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME WindowRuleDraft COMMAND test_windowruledraft)
+
+add_executable(test_windowrulestore
+    tests/test_windowrulestore.cpp
+    src/WindowRuleStore.cpp
+    src/WindowRule.cpp
+    src/ConfigWriter.cpp
+    src/Config.cpp
+    src/Utils.cpp
+    src/Logger.cpp
+)
+target_include_directories(test_windowrulestore PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME WindowRuleStore COMMAND test_windowrulestore)
 
 # Needs a real X11/XRandR connection (skips its X-dependent checks
 # gracefully if $DISPLAY isn't set - see the file for why) - the same
@@ -374,12 +558,12 @@ add_executable(test_bar
     src/Logger.cpp
 )
 target_include_directories(test_bar PRIVATE ${CMAKE_SOURCE_DIR}/include ${X11_INCLUDE_DIR})
-target_link_libraries(test_bar PRIVATE ${X11_LIBRARIES} PkgConfig::Xft PkgConfig::Imlib2)
+target_link_libraries(test_bar PRIVATE ${X11_LIBRARIES} PkgConfig::Xft PkgConfig::Imlib2 PkgConfig::Rsvg)
 add_test(NAME Bar COMMAND test_bar)
 
 # Pure data-structure logic (no D-Bus connection involved - see the
 # file itself), same category as test_launcherscoring/
-# test_placementhabits above.
+# test_windowrule above.
 add_executable(test_dbusvalue
     tests/test_dbusvalue.cpp
     src/DBusValue.cpp
@@ -387,7 +571,7 @@ add_executable(test_dbusvalue
 target_include_directories(test_dbusvalue PRIVATE ${CMAKE_SOURCE_DIR}/include)
 add_test(NAME DBusValue COMMAND test_dbusvalue)
 
-# Like test_placementhabits, only exercises Load()'s on-disk format by
+# Like test_windowrule, only exercises Load()'s on-disk format by
 # hand-writing session files - no X11/XRandR connection needed (see
 # the file itself) - but SessionStore.cpp's Save() still references
 # the full Monitor/Workspace/BSP chain, so that has to be linked in
@@ -433,6 +617,8 @@ add_executable(test_configmigration
 )
 target_include_directories(test_configmigration PRIVATE ${CMAKE_SOURCE_DIR}/include)
 add_test(NAME ConfigMigration COMMAND test_configmigration)
+# Reads config/default.conf (see the test) - run from the source root.
+set_tests_properties(ConfigMigration PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
 # Pure logic + plain file I/O too - no X11, no real crash involved,
 # just the marker file described in RecoveryMode.h's own comment.
@@ -494,6 +680,7 @@ add_test(NAME ConsoleAutologinConfigurator COMMAND test_consoleautologinconfigur
 add_executable(test_wallpapermanager
     tests/test_wallpapermanager.cpp
     src/WallpaperManager.cpp
+    src/WallpaperRuleConfig.cpp
     src/ImageRenderer.cpp
     src/Config.cpp
     src/ConfigParser.cpp
@@ -533,6 +720,12 @@ add_executable(test_desktopentry
     src/Utils.cpp
 )
 target_include_directories(test_desktopentry PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_link_libraries(test_desktopentry PRIVATE PkgConfig::Gio)
+add_executable(test_appindex tests/test_appindex.cpp src/AppIndex.cpp src/DesktopEntry.cpp
+    src/IniFile.cpp src/IconResolver.cpp src/Xdg.cpp src/Utils.cpp)
+target_include_directories(test_appindex PRIVATE include)
+target_link_libraries(test_appindex PRIVATE PkgConfig::Gio)
+add_test(NAME AppIndex COMMAND test_appindex)
 add_test(NAME DesktopEntry COMMAND test_desktopentry)
 
 # Pure logic + plain file I/O, no X11 needed - covers the
@@ -610,6 +803,8 @@ if(DBus_FOUND)
     add_executable(test_networkmanagerclient
         tests/test_networkmanagerclient.cpp
         src/NetworkManagerClient.cpp
+        src/OperationWorker.cpp
+        src/DBusOperationQueue.cpp
         src/DBusClient.cpp
         src/DBusValue.cpp
     )
@@ -626,6 +821,8 @@ if(DBus_FOUND)
     add_executable(test_networkmanager_live_harness
         tests/live/test_networkmanager_live_harness.cpp
         src/NetworkManagerClient.cpp
+        src/OperationWorker.cpp
+        src/DBusOperationQueue.cpp
         src/DBusClient.cpp
         src/DBusValue.cpp
     )
@@ -679,6 +876,10 @@ if(KOHIKO_DESKTOP_APPS_AVAILABLE)
     # kohiko-audio binaries against a real pipewire+wireplumber session,
     # gracefully skipped by the script itself if any of that optional
     # runtime infrastructure isn't available.
+    add_test(NAME NativeStartupLive COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_native_startup_live.sh $<TARGET_FILE_DIR:kohiko>)
+    add_test(NAME PanelDevicesLive COMMAND sh
+        ${CMAKE_SOURCE_DIR}/tests/test_panel_devices_live.sh
+        $<TARGET_FILE:kohiko> $<TARGET_FILE:kohiko-network-tray> $<TARGET_FILE:kohiko-bluetooth-tray>)
     add_test(
         NAME AudioNotificationLive
         COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_audio_notification_live.sh
@@ -694,7 +895,7 @@ add_test(
 )
 
 # Plain X11 client (no Kohiko headers/objects) driving
-# test_xembed_dock_timeout.sh - see that script and
+# test_xembed_dock_grace.sh - see that script and
 # tests/live/x11_test_client.cpp's own header comment. Unconditional,
 # same as the kohiko target itself - only needs libX11, already a hard
 # requirement for the whole project.
@@ -702,20 +903,91 @@ add_executable(x11_test_client tests/live/x11_test_client.cpp)
 target_include_directories(x11_test_client PRIVATE ${X11_INCLUDE_DIR})
 target_link_libraries(x11_test_client PRIVATE ${X11_LIBRARIES})
 
-# Live regression test for the 0.20.4 XEmbed dock-timeout fallback fix
-# (see CHANGELOG.md) - runs the real `kohiko` target as an actual
+# Live regression test for the XEmbed dock hold (0.20.4 added it; 0.22.0
+# fixed its 2-3 s cost on every Qt window - see CHANGELOG.md) - runs the real `kohiko` target as an actual
 # window manager under Xvfb, gracefully skipped by the script itself
 # if Xvfb/xwininfo aren't available.
 add_test(
-    NAME XEmbedDockTimeout
-    COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_xembed_dock_timeout.sh
+    NAME XEmbedDockGrace
+    COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_xembed_dock_grace.sh
         $<TARGET_FILE:kohiko> $<TARGET_FILE:x11_test_client>
+)
+
+# Live end-to-end tests (0.22.0): the real kohiko under Xvfb, real X11
+# clients, kohikoctl, and the real kohiko-choose-window - see each
+# script's own header for exactly what it pins down. All gracefully skip
+# (exit 0) when Xvfb isn't available.
+add_executable(test_placementhabits tests/test_placementhabits.cpp src/WindowPreferences.cpp src/PlacementStrategy.cpp src/PlacementHabitStore.cpp
+    src/Xdg.cpp src/BSPTree.cpp src/BSPLeaf.cpp src/BSPSplit.cpp src/ManagedWindow.cpp src/LayoutEngine.cpp)
+target_include_directories(test_placementhabits PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME PlacementHabitStore COMMAND test_placementhabits)
+add_test(NAME WorkspaceFocusLive COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_workspace_focus_live.sh
+    $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl>)
+add_test(NAME StackStateLive COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_stack_state_live.sh
+    $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl>)
+add_test(NAME ModeSwitchLive COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_mode_switch_live.sh
+    $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl> $<TARGET_FILE:x11_test_client> $<TARGET_FILE:kohiko-settings>)
+add_test(NAME AdaptiveLive COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_adaptive_live.sh
+    $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl> $<TARGET_FILE:x11_test_client>)
+add_test(
+    NAME WindowRulesLive
+    COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_window_rules_live.sh
+        $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl>
+        $<TARGET_FILE:kohiko-choose-window> $<TARGET_FILE:x11_test_client>
+)
+add_test(
+    NAME ZenWindowRulesLive
+    COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_zen_window_rules_live.sh
+        $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl>
+        $<TARGET_FILE:kohiko-choose-window> $<TARGET_FILE:x11_test_client>
+)
+# tests/test_zen_chooser_dialog_live.sh (the real dialog driven with real
+# key events) needs the x11_input helper, which only the Makefile builds
+# (build/x11_input); run it through `make test`.
+add_test(NAME LauncherFrames COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_launcher_frames.sh $<TARGET_FILE:kohiko>)
+add_test(NAME ApplicationsLive COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_applications.sh
+    $<TARGET_FILE:kohiko-open> $<TARGET_FILE:kohiko-settings>)
+add_test(
+    NAME InstallArch
+    COMMAND bash ${CMAKE_SOURCE_DIR}/tests/test_install_arch.sh
+)
+add_test(
+    NAME VersionConsistency
+    COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_version_consistency.sh $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl>
+)
+add_test(
+    NAME AutostartLive
+    COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_autostart_live.sh
+        $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl> $<TARGET_FILE:x11_test_client>
+)
+add_test(
+    NAME SessionRestoreLive
+    COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_session_restore_live.sh
+        $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl> $<TARGET_FILE:x11_test_client>
 )
 
 # --- install ------------------------------------------------------------------------
 
-install(TARGETS kohiko kohikoctl kohiko-settings RUNTIME DESTINATION bin)
-install(FILES config/default.conf DESTINATION share/kohiko)
+set(KOHIKO_LIBEXECDIR "libexec/kohiko" CACHE STRING "Directory under CMAKE_INSTALL_PREFIX for private helper executables")
+
+file(READ "${CMAKE_SOURCE_DIR}/config/default.conf" KOHIKO_DEFAULT_CONF_CONTENT)
+string(REPLACE "/usr/local/share/kohiko/" "${CMAKE_INSTALL_PREFIX}/share/kohiko/"
+    KOHIKO_DEFAULT_CONF_CONTENT "${KOHIKO_DEFAULT_CONF_CONTENT}")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/default.conf" "${KOHIKO_DEFAULT_CONF_CONTENT}")
+
+file(READ "${CMAKE_SOURCE_DIR}/desktop/kohiko.desktop" KOHIKO_DESKTOP_CONTENT)
+string(REPLACE "/usr/local/bin/kohiko-session" "${CMAKE_INSTALL_PREFIX}/bin/kohiko-session"
+    KOHIKO_DESKTOP_CONTENT "${KOHIKO_DESKTOP_CONTENT}")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/kohiko.desktop" "${KOHIKO_DESKTOP_CONTENT}")
+
+install(PROGRAMS scripts/xdg-open DESTINATION "${KOHIKO_LIBEXECDIR}")
+install(FILES desktop/kohiko-portals.conf DESTINATION share/xdg-desktop-portal)
+install(TARGETS kohiko kohiko-open kohikoctl kohiko-settings kohiko-choose-window kohiko-clipboard RUNTIME DESTINATION bin)
+install(FILES desktop/kohiko-clipboard.desktop DESTINATION /etc/xdg/autostart)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/default.conf" DESTINATION share/kohiko)
+install(FILES LICENSE DESTINATION share/licenses/kohikode)
+install(FILES third_party/lucide/LICENSE DESTINATION share/licenses/kohikode RENAME LICENSE-Lucide)
+install(FILES third_party/lucide/LICENSE DESTINATION share/kohiko RENAME LICENSE-Lucide)
 file(GLOB WALLPAPER_ASSETS ${CMAKE_SOURCE_DIR}/assets/wallpapers/*.png)
 install(FILES ${WALLPAPER_ASSETS} DESTINATION share/kohiko/wallpapers)
 install(FILES desktop/kohiko-settings.desktop DESTINATION share/applications)
@@ -738,7 +1010,7 @@ install(PROGRAMS scripts/kohiko-session DESTINATION bin)
 # pixmaps install just above: display managers (LightDM/SDDM/GDM) scan
 # the fixed, well-known /usr/share/xsessions regardless of where
 # Kohiko itself is installed.
-install(FILES desktop/kohiko.desktop DESTINATION /usr/share/xsessions)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/kohiko.desktop" DESTINATION /usr/share/xsessions)
 
 if(KOHIKO_DESKTOP_APPS_AVAILABLE)
     install(TARGETS
@@ -789,3 +1061,19 @@ if(KOHIKO_DESKTOP_APPS_AVAILABLE)
     # comment for why that has to run as the actual logged-in user.
     install(FILES systemd/kohiko-bt-agent.service DESTINATION /usr/lib/systemd/user)
 endif()
+
+# End-to-end X11 clipboard keeper verification under a separate Xvfb display.
+find_program(XVFB_RUN_EXECUTABLE xvfb-run)
+if(XVFB_RUN_EXECUTABLE)
+    add_executable(test_clipboard_live tests/test_clipboard_live.cpp)
+    target_link_libraries(test_clipboard_live PRIVATE ${X11_LIBRARIES})
+    add_test(NAME ClipboardKeeperLive
+        COMMAND ${CMAKE_COMMAND} -E env
+            KOHIKO_CLIPBOARD_BINARY=$<TARGET_FILE:kohiko-clipboard>
+            KOHIKO_TEST_CLIENT_BINARY=$<TARGET_FILE:test_clipboard_live>
+            ${XVFB_RUN_EXECUTABLE} -a sh ${CMAKE_SOURCE_DIR}/tests/test_clipboard_keeper_xvfb.sh)
+    set_tests_properties(ClipboardKeeperLive PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+endif()
+
+# Reuse Make’s narrow 0.23.7 cleanup after the new install.
+install(SCRIPT scripts/retire-legacy-share.cmake)

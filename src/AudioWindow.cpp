@@ -1,3 +1,4 @@
+#include "NotificationClient.h"
 #include "AudioWindow.h"
 #include "UiListRow.h"
 
@@ -10,9 +11,9 @@ namespace Kohiko
 namespace
 {
 
-constexpr int kWindowWidth = 760;
-constexpr int kWindowHeight = 560;
-constexpr int kMargin = 24;
+constexpr int kWindowWidth = 576;
+constexpr int kWindowHeight = 436;
+constexpr int kMargin = 20;
 constexpr int kCardGap = 16;
 
 // Past this, content stops growing wider and just gets centered with
@@ -27,10 +28,10 @@ constexpr int kMaxContentWidth = 900;
 // on top, slider/percent/mute below) - see BuildDeviceRow(). Chosen
 // so the single-line shape never has to squeeze a slider down to
 // nothing to make room for everything else.
-constexpr int kNarrowBreakpoint = 560;
+constexpr int kNarrowBreakpoint = 520;
 
-constexpr int kRowHeightWide = 72;
-constexpr int kRowHeightNarrow = 104;
+constexpr int kRowHeightWide = 59;
+constexpr int kRowHeightNarrow = 85;
 
 // A thin animated bar reflecting a live 0.0-1.0 level - what backs
 // both the "output level meter" and "microphone level meter" on the
@@ -108,19 +109,25 @@ bool AudioWindow::Initialize()
     // connect/disconnect toasts (see that file's own comment) - Tick()
     // via SetInterval() rather than a new polling loop, Expose routed
     // via SetEventHandler() since this window's notification popups
-    // share its one X connection.
+    // share its one X connection. The Tick() timer is started only
+    // when a toast is actually posted and cancels itself when none is
+    // left (EnsureNotificationTick()); it used to be registered here
+    // for the life of the window, waking this process ten times a
+    // second whether or not there had ever been a notification - the
+    // same permanent 100 ms notification timer 0.21.x already removed
+    // from the tray utilities.
     Display* display = m_window.GetDisplay();
     int screen = DefaultScreen(display);
-    m_notifications.Initialize(display, screen, RootWindow(display, screen), "monospace:pixelsize=14", m_window.Theme());
-    m_window.SetInterval(100, [this] { m_notifications.Tick(); });
+    m_notifications.Initialize(display, screen, RootWindow(display, screen), m_window.FontPattern(), m_window.Theme(), "Audio", "audio-volume-high");
     m_window.SetEventHandler([this](XEvent& event)
     {
         if (event.type == Expose)
             m_notifications.HandleExpose(event.xexpose.window);
     });
 
-    m_pipewire.Connect(); // fine if this fails - RebuildPage() just shows an empty-state message, see its own comment
-    m_pipewire.SetChangeHandler([this] { m_pipewireDirty = true; });
+    m_pipewire.Connect(
+        true); // fine if this fails - RebuildPage() just shows an empty-state message, see its own comment
+    m_pipewire.SetChangeHandler([this] { ScheduleUpdate(); });
 
     RebuildChrome();
 
@@ -128,30 +135,75 @@ bool AudioWindow::Initialize()
 
     m_window.WatchFd(m_instanceLock.Fd(), [this] { m_instanceLock.Dispatch(); });
 
-    if (m_pipewire.Available())
-    {
-        m_window.WatchFd(m_pipewire.Fd(), [this] { m_pipewire.Iterate(); });
-        m_pipewire.StartMetering();
-    }
-
-    // Level meters need to keep redrawing on their own schedule (the
-    // underlying peak values change far more often than anything a
-    // user does), and any pending PipeWireClient change is applied
-    // here rather than directly from its callback - deferred, and
-    // gated on !IsInteracting(), so a rebuild can never yank the
-    // widget tree out from under an in-progress volume-slider drag
-    // (see UiWindow::IsInteracting()'s own comment).
-    m_window.SetInterval(66, [this]
-    {
-        if (m_pipewireDirty && !m_window.IsInteracting())
-        {
-            m_pipewireDirty = false;
-            RebuildPage();
-        }
-        m_window.RequestRedraw();
-    });
-
+    if (m_pipewire.Available()) WatchPipeWire();
+    else RetryPipeWire();
     return true;
+}
+
+void AudioWindow::WatchPipeWire()
+{
+    const auto fd = m_pipewire.Fd();
+    m_window.WatchFd(fd, [this, fd] {
+        m_pipewire.Iterate();
+        if (!m_pipewire.Available())
+        {
+            m_window.UnwatchFd(fd);
+            RetryPipeWire();
+        }
+    });
+}
+
+void AudioWindow::RetryPipeWire()
+{
+    if (m_reconnect) return;
+    m_reconnect = m_window.SetInterval(2000, [this] {
+        if (!m_pipewire.Connect(true)) return;
+        m_window.CancelInterval(*m_reconnect);
+        m_reconnect.reset();
+        WatchPipeWire();
+        ScheduleUpdate();
+    });
+}
+
+// Coalesce PipeWire bursts. Volume and mute updates keep the controls and
+// scroll position intact. Only a topology or presentation change needs layout.
+void AudioWindow::ScheduleUpdate()
+{
+    if (m_update) return;
+    m_update = m_window.SetInterval(
+        40,
+        [this]
+        {
+            if (m_window.IsInteracting()) return;
+            m_window.CancelInterval(*m_update);
+            m_update.reset();
+            auto& nodes = m_pipewire.Nodes();
+            bool same = std::equal(nodes.begin(), nodes.end(), m_snapshot.begin(), m_snapshot.end(),
+                                   [](auto& a, auto& b)
+                                   {
+                                       return a.id == b.id && a.name == b.name && a.description == b.description &&
+                                              a.isDefault == b.isDefault && a.isSource == b.isSource &&
+                                              a.playback == b.playback && a.appIcon == b.appIcon &&
+                                              a.perChannelVolumes.size() == b.perChannelVolumes.size();
+                                   });
+            if (!same)
+                RebuildPage();
+            else
+            {
+                for (auto& node : nodes)
+                {
+                    auto found = m_bindings.find(node.id);
+                    if (found == m_bindings.end()) continue;
+                    auto [slider, mute] = found->second;
+                    slider->value = node.volume;
+                    mute->label = node.muted ? "Unmute" : "Mute";
+                    mute->tooltip = mute->label;
+                    mute->iconName = node.muted ? "audio-volume-muted" : "audio-volume-high";
+                    mute->tone = node.muted ? Button::Tone::Danger : Button::Tone::Neutral;
+                }
+            }
+            m_window.RequestRedraw();
+        });
 }
 
 void AudioWindow::Run()
@@ -209,22 +261,31 @@ std::unique_ptr<Widget> AudioWindow::BuildMeterCard(bool isSource, const Rect& c
 
 std::unique_ptr<Widget> AudioWindow::BuildDeviceRow(const AudioNode& node, const Rect& rowBounds, bool narrow, bool showDivider)
 {
-    const int gap = 14;
-    const int muteW = 78;
+    const int gap = 9;
+    const int muteW = 37;
     const int percentW = 42;
-    const int wideSliderW = 150;
+    const int wideSliderW = std::clamp(rowBounds.width / 5, 88, 150);
 
     const int badgeW = node.isDefault ? Badge::MeasureWidth(m_window, "Default") : 0;
 
     auto row = std::make_unique<ListRow>();
     row->flat = true;
     row->showDivider = showDivider;
-    row->iconName = node.isSource ? "audio-input-microphone" : "audio-card";
+    row->iconName = node.isSource ? "audio-input-microphone"
+        : node.description.find("Headphone") != std::string::npos || node.name.find("headphone") != std::string::npos
+            ? "audio-headphones" : "audio-card";
     row->title = node.description.empty() ? node.name : node.description;
     row->subtitle = (node.perChannelVolumes.size() >= 2) ? "Stereo" : "Mono";
 
     std::uint32_t nodeId = node.id;
-    row->onClick = [this, nodeId] { m_pipewire.SetDefaultNode(nodeId); };
+    if (node.playback)
+    {
+        row->applicationIcon = !node.appIcon.empty();
+        row->iconName = row->applicationIcon ? node.appIcon : "audio-x-generic";
+    }
+    else
+        row->onClick = [this, nodeId] { m_pipewire.SetDefaultNode(nodeId); };
+    row->selected = node.isDefault;
 
     PipeWireClient* pw = &m_pipewire;
 
@@ -271,15 +332,28 @@ std::unique_ptr<Widget> AudioWindow::BuildDeviceRow(const AudioNode& node, const
         auto slider = std::make_unique<Slider>();
         slider->value = node.volume;
         slider->maxValue = 1.5f;
+        slider->tooltip = "Volume · 0–150%";
         slider->bounds = sliderRect;
         slider->onChange = [this, nodeId](float v) { m_pipewire.SetVolume(nodeId, v); };
+        m_bindings[nodeId].slider = slider.get();
         row->AddChild(std::move(slider));
 
         auto mute = std::make_unique<Button>();
         mute->label = node.muted ? "Unmute" : "Mute";
+        mute->tooltip = mute->label;
+        mute->iconName = node.muted ? "audio-volume-muted" : "audio-volume-high";
         mute->tone = node.muted ? Button::Tone::Danger : Button::Tone::Neutral;
         mute->bounds = muteRect;
-        mute->onClick = [this, nodeId, muted = node.muted] { m_pipewire.SetMute(nodeId, !muted); };
+        m_bindings[nodeId].mute = mute.get();
+        mute->onClick = [this, nodeId]
+        {
+            for (auto& n : m_pipewire.Nodes())
+                if (n.id == nodeId)
+                {
+                    m_pipewire.SetMute(nodeId, !n.muted);
+                    break;
+                }
+        };
         row->AddChild(std::move(mute));
     }
     else
@@ -326,28 +400,42 @@ std::unique_ptr<Widget> AudioWindow::BuildDeviceRow(const AudioNode& node, const
         auto slider = std::make_unique<Slider>();
         slider->value = node.volume;
         slider->maxValue = 1.5f;
+        slider->tooltip = "Volume · 0–150%";
         slider->bounds = sliderRect;
         slider->onChange = [this, nodeId](float v) { m_pipewire.SetVolume(nodeId, v); };
+        m_bindings[nodeId].slider = slider.get();
         row->AddChild(std::move(slider));
 
         auto mute = std::make_unique<Button>();
         mute->label = node.muted ? "Unmute" : "Mute";
+        mute->tooltip = mute->label;
+        mute->iconName = node.muted ? "audio-volume-muted" : "audio-volume-high";
         mute->tone = node.muted ? Button::Tone::Danger : Button::Tone::Neutral;
         mute->bounds = muteRect;
-        mute->onClick = [this, nodeId, muted = node.muted] { m_pipewire.SetMute(nodeId, !muted); };
+        m_bindings[nodeId].mute = mute.get();
+        mute->onClick = [this, nodeId]
+        {
+            for (auto& n : m_pipewire.Nodes())
+                if (n.id == nodeId)
+                {
+                    m_pipewire.SetMute(nodeId, !n.muted);
+                    break;
+                }
+        };
         row->AddChild(std::move(mute));
     }
 
     return row;
 }
 
-int AudioWindow::AppendDeviceSection(Widget& content, int y, int contentWidth, const std::string& headerText, bool wantSource)
+int AudioWindow::AppendDeviceSection(Widget& content, int y, int contentWidth, const std::string& headerText,
+                                     bool wantSource, bool playback)
 {
     std::vector<const AudioNode*> devices;
     for (const AudioNode& node : m_pipewire.Nodes())
-        if (node.isSource == wantSource)
-            devices.push_back(&node);
+        if (node.isSource == wantSource && node.playback == playback) devices.push_back(&node);
 
+    if (devices.empty() && playback) return y;
     auto header = std::make_unique<SectionHeader>();
     header->text = headerText;
     header->bounds = { 0, y, contentWidth, 18 };
@@ -362,8 +450,8 @@ int AudioWindow::AppendDeviceSection(Widget& content, int y, int contentWidth, c
 
         auto empty = std::make_unique<Label>();
         empty->text = !m_pipewire.Available()
-            ? "Connect to PipeWire to manage devices."
-            : (wantSource ? "No microphones found." : "No output devices found.");
+                          ? "PipeWire is unavailable. Check the audio service."
+                          : (wantSource ? "No microphones found." : "No output devices found.");
         empty->color = UiTheme::Default().muted;
         empty->bounds = { 20, y, contentWidth - 40, emptyHeight };
         card->AddChild(std::move(empty));
@@ -394,11 +482,16 @@ int AudioWindow::AppendDeviceSection(Widget& content, int y, int contentWidth, c
 
 int AudioWindow::RebuildMainPage(Widget& content, int contentWidth)
 {
-    int y = 0;
+    content.AddChild(MakePageHeader({0, 0, contentWidth, 42}, "Sound", ""));
+    int y = 47;
 
-    y = AppendDeviceSection(content, y, contentWidth, "OUTPUT DEVICES", false);
-    y += 8;
-    y = AppendDeviceSection(content, y, contentWidth, "INPUT DEVICES", true);
+    bool online = m_pipewire.Available();
+    y = AppendDeviceSection(content, y, contentWidth, online ? "Output" : "Service unavailable", false);
+    if (online)
+    {
+        y = AppendDeviceSection(content, y + 6, contentWidth, "Input", true);
+        y = AppendDeviceSection(content, y + 6, contentWidth, "Applications", false, true);
+    }
     y += 8;
 
     // "Advanced Settings" link - where the level meters and the
@@ -485,6 +578,23 @@ int AudioWindow::RebuildAdvancedPage(Widget& content, int contentWidth)
     return y;
 }
 
+void AudioWindow::EnsureNotificationTick()
+{
+    if (m_notificationTimer)
+        return;
+
+    m_notificationTimer = m_window.SetInterval(100, [this]
+    {
+        m_notifications.Tick();
+
+        if (!m_notifications.HasActive() && m_notificationTimer)
+        {
+            m_window.CancelInterval(*m_notificationTimer);
+            m_notificationTimer.reset();
+        }
+    });
+}
+
 void AudioWindow::MaybeNotifyDefaultChanged()
 {
     if (!m_settings.GetBool("notify_default_change", false))
@@ -502,7 +612,12 @@ void AudioWindow::MaybeNotifyDefaultChanged()
         int screen = DefaultScreen(display);
         Rect screenRect{0, 0, DisplayWidth(display, screen), DisplayHeight(display, screen)};
 
-        m_notifications.Post("Default output changed to " + currentName, screenRect);
+        const auto text = "Default output changed to " + currentName;
+        if (!RelayAudioToast(display, text))
+        {
+            m_notifications.Post(text, screenRect);
+            EnsureNotificationTick();
+        }
     }
 
     m_lastDefaultOutputName = currentName;
@@ -511,6 +626,19 @@ void AudioWindow::MaybeNotifyDefaultChanged()
 
 void AudioWindow::RebuildPage()
 {
+    m_bindings.clear();
+    m_snapshot = m_pipewire.Nodes();
+    if (m_page == Page::Advanced && !m_meter && m_pipewire.Available())
+    {
+        m_pipewire.StartMetering();
+        m_meter = m_window.SetInterval(80, [this] { m_window.RequestRedraw(); });
+    }
+    else if (m_page != Page::Advanced && m_meter)
+    {
+        m_window.CancelInterval(*m_meter);
+        m_meter.reset();
+        m_pipewire.StopMetering();
+    }
     m_window.ClearFocus();
 
     int contentWidth = m_scrollView->bounds.width;

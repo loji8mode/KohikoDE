@@ -1,3 +1,4 @@
+#include "ConfigPath.h"
 // kohikoctl - the command-line client for Kohiko's IPCServer, in the
 // spirit of hyprctl: connect, send one line, print whatever comes
 // back, disconnect.
@@ -46,12 +47,21 @@ void PrintUsage()
         "usage: kohikoctl <command> [args...]\n"
         "\n"
         "  kohikoctl dispatch <action>    e.g. kohikoctl dispatch workspace 3\n"
-        "  kohikoctl clients              JSON list of every managed window\n"
+        "  kohikoctl mode                 active window management mode\n"
+        "  kohikoctl clients              JSON list of every managed window (class, instance,\n"
+        "                                 role and type as read from X11, workspace, ...)\n"
         "  kohikoctl monitors             JSON list of detected monitors\n"
+        "  kohikoctl preferences [list [KEY] | set KEY FIELD VALUE | delete KEY FIELD | reset KEY | reset-size APP]\n"
+        "  kohikoctl dispatch maximize    toggle work-area maximization\n"
         "  kohikoctl activewindow         JSON info for the focused window\n"
         "  kohikoctl tree                 JSON dump of the current workspace's BSP tree\n"
+        "  kohikoctl launcher             JSON state of the native Launcher (read-only)\n"
         "  kohikoctl notify <text>        show a native toast notification (bottom-right, 2.5s)\n"
         "  kohikoctl reload               re-read the config file\n"
+        "  kohikoctl notificationstatus  show the active notification provider status\n"
+        "  kohikoctl notificationpreview show a notification preview\n"
+        "  kohikoctl reloadnotifications apply saved notification preferences immediately\n"
+        "  kohikoctl reloadsearch         apply saved file search preferences immediately\n"
         "  kohikoctl reloadlauncher       re-scan applications/files for the native launcher\n"
         "  kohikoctl quit                 ask kohiko to exit\n"
         "  kohikoctl restore-config [path]\n"
@@ -74,8 +84,7 @@ void PrintUsage()
 // with the same default kohiko itself actually started from.
 std::string DefaultConfigPath()
 {
-    const char* home = std::getenv("HOME");
-    return (home ? std::string(home) : std::string(".")) + "/.config/kohiko/kohiko.conf";
+    return Kohiko::ConfigPath();
 }
 
 int RestoreConfig(

@@ -105,6 +105,19 @@ int main()
     Check(WaitReadable(watcher.Fd(), 2000), "fd became readable after a deletion");
     Check(watcher.Poll(), "Poll() reports the deletion");
 
+    auto nested = userApps / "category";
+    std::filesystem::create_directory(nested);
+    Check(WaitReadable(watcher.Fd(), 2000) && watcher.Poll(), "new folder rearms watcher");
+    std::ofstream(nested / "link.desktop") << "[Desktop Entry]\n";
+    Check(WaitReadable(watcher.Fd(), 2000) && watcher.Poll(), "nested desktop addition");
+    std::filesystem::remove_all(nested);
+    Check(WaitReadable(watcher.Fd(), 2000) && watcher.Poll(), "nested folder removal");
+    auto system = tempDir / "no-such-system-dir/applications";
+    std::filesystem::create_directories(system);
+    Check(WaitReadable(watcher.Fd(), 2000) && watcher.Poll(), "previously absent applications root");
+    std::ofstream(system / "late.desktop") << "[Desktop Entry]\n";
+    Check(WaitReadable(watcher.Fd(), 2000) && watcher.Poll(), "installed under newly created root");
+
     std::printf("\nALL %d CHECKS PASSED.\n", g_pass);
     std::filesystem::remove_all(tempDir);
     return 0;

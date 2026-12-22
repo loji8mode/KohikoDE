@@ -20,6 +20,7 @@ class ListRow : public Widget
 public:
 
     std::string iconName;
+    bool applicationIcon = false;
     std::string title;
     std::string subtitle;
 

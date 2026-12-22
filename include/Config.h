@@ -22,6 +22,10 @@ class Config
 {
 public:
 
+    std::string GetScalar(const std::string& key) const { return GetString(key); }
+    bool OnlyModeChanged(const Config& next) const;
+    static bool ValidInteger(const std::string& key, int value);
+
     bool Load(
         const std::string& path
     );

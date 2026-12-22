@@ -1,6 +1,8 @@
 #include "Application.h"
+#include "Xdg.h"
 
 #include "ConfigMigration.h"
+
 #include "EventLoop.h"
 #include "Logger.h"
 #include "RecoveryMode.h"
@@ -32,20 +34,7 @@ int Application::Run(
 
     EventLoop::InstallSignalHandlers();
 
-    // $XDG_CURRENT_DESKTOP drives OnlyShowIn=/NotShowIn= filtering for
-    // both the launcher (DesktopEntry.cpp's ShouldDisplay()) and XDG
-    // autostart (ShouldAutostart(), via WindowManager::
-    // RunXdgAutostartEntries()) - but nothing in this codebase ever
-    // set it, leaving it entirely up to whatever launched this
-    // process. A display manager that honours desktop/kohiko.desktop's
-    // DesktopNames=Kohiko typically exports it already; a manual
-    // `startx`/`~/.xinitrc` launch never does, since there's no
-    // display manager involved to read that key from at all. Fill the
-    // gap (without overwriting a value that's already there - setenv's
-    // overwrite=0) so both paths behave identically instead of an
-    // OnlyShowIn=/NotShowIn= entry silently working under one and not
-    // the other.
-    setenv("XDG_CURRENT_DESKTOP", "Kohiko", 0);
+    Xdg::PrepareDesktop();
 
     Logger::Info(std::string("kohiko ") + VERSION + " starting");
 
@@ -69,12 +58,12 @@ int Application::Run(
         // Config.h). The suspect file is left completely alone beyond
         // this one backup: not migrated, not loaded, not deleted -
         // it's exactly what the user needs to go fix.
-        ConfigMigration::BackupConfig(configPath);
+        if (!ConfigMigration::BackupConfig(configPath))
+            Logger::Warning("Could not back up " + configPath);
         Logger::Warning(
             "kohiko didn't finish starting last time - starting with "
             "built-in defaults instead of " + configPath + " this time. "
-            "Your previous configuration was backed up to " + configPath +
-            ".bak - fix whatever's wrong, then either restore it "
+            "Check the backup before you restore it "
             "(kohikoctl restore-config) or edit " + configPath + " directly.");
     }
     else
@@ -84,7 +73,7 @@ int Application::Run(
         // Ahead of Load() below, so a key it just appended is picked
         // up this session too, not only after a second restart.
         if (ConfigMigration::MigrateIfNeeded(configPath))
-            Logger::Info("added new default settings to " + configPath);
+            Logger::Info("updated " + configPath + " (previous contents saved to " + configPath + ".bak)");
 
         if (!m_config.Load(configPath))
             Logger::Warning("could not read " + configPath + ", using built-in defaults");

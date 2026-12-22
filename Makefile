@@ -5,6 +5,8 @@
 
 CXX      ?= g++
 CXXFLAGS ?= -std=c++20 -O2 -Wall -Wextra
+PREFIX   ?= /usr/local
+LIBEXECDIR ?= $(PREFIX)/libexec/kohiko
 
 # Per-.o header dependency files (build/*.d, pulled in via -include at
 # the bottom of this file) - without these, `make` only knows a .o
@@ -21,9 +23,13 @@ CXXFLAGS ?= -std=c++20 -O2 -Wall -Wextra
 DEPFLAGS := -MMD -MP
 
 INCLUDES := -Iinclude
+GIO_FLAGS := $(shell pkg-config --cflags gio-unix-2.0)
+GIO_LIBS := $(shell pkg-config --libs gio-unix-2.0)
+build/FileIndex.o: INCLUDES += $(shell pkg-config --cflags sqlite3)
+build/NotificationServer.o build/TextEdit.o build/FileIndex.o build/LauncherScoring.o build/Process.o build/DesktopEntry.o build/Applications.o build/kohiko-open-main.o: INCLUDES += $(GIO_FLAGS)
 INCLUDES += $(shell pkg-config --cflags xft fontconfig)
 
-LIBS := -lX11 -lImlib2 -lpam
+LIBS := -lX11 -lImlib2 -lpam $(GIO_LIBS)
 LIBS += $(shell pkg-config --libs xft fontconfig)
 
 # SettingsWindow.cpp exists only for kohiko-settings (its own separate
@@ -41,11 +47,17 @@ LIBS += $(shell pkg-config --libs xft fontconfig)
 DESKTOP_SHARED_SRC := src/DBusValue.cpp src/DBusClient.cpp src/AppInstanceLock.cpp \
     src/AppConfigStore.cpp src/NotificationClient.cpp src/UiWindow.cpp src/UiWidget.cpp \
     src/UiListRow.cpp src/UiScrollView.cpp src/UiSidebar.cpp src/UiPopupMenu.cpp \
-    src/UiIconCache.cpp src/SvgRenderer.cpp src/TrayIconClient.cpp
+    src/UiIconCache.cpp src/SvgRenderer.cpp src/TrayIconClient.cpp \
+    src/OperationWorker.cpp src/DBusOperationQueue.cpp src/TrayInteraction.cpp
 DESKTOP_APP_ONLY_SRC := src/PipeWireClient.cpp src/NetworkManagerClient.cpp src/BluezClient.cpp \
     src/AudioWindow.cpp src/NetworkWindow.cpp src/BluetoothWindow.cpp
 
-GUI_ONLY_SRC := src/SettingsWindow.cpp $(DESKTOP_SHARED_SRC) $(DESKTOP_APP_ONLY_SRC)
+# kohiko-choose-window's dialog (see include/ChooseWindowDialog.h) is a
+# separate GUI process exactly like kohiko-settings, for the same reason.
+# ChooseWindowModel.cpp has no X11 in it but is part of that tool only.
+CHOOSER_SRC := src/ChooseWindowDialog.cpp src/ChooseWindowModel.cpp
+
+GUI_ONLY_SRC := src/OpenWithDialog.cpp src/ColorPicker.cpp src/FolderPicker.cpp src/SettingsWindow.cpp src/SettingsDialogs.cpp src/SettingsFormat.cpp src/SettingsInteractive.cpp src/SettingsKeyboard.cpp src/SettingsBindings.cpp src/SettingsAutostart.cpp src/SettingsWallpaper.cpp src/WallpaperPicker.cpp src/WallpaperPreview.cpp src/ShortcutEditor.cpp src/WindowRuleDraft.cpp $(CHOOSER_SRC) $(DESKTOP_SHARED_SRC) $(DESKTOP_APP_ONLY_SRC)
 
 SRC := $(filter-out $(GUI_ONLY_SRC),$(wildcard src/*.cpp))
 OBJ := $(patsubst src/%.cpp,build/%.o,$(SRC))
@@ -56,12 +68,13 @@ OBJ := $(patsubst src/%.cpp,build/%.o,$(SRC))
 # helpers) - deliberately NOT the whole $(SRC) list above, which is
 # full of WM-only code (BSP layout, EWMH, XRandr monitor handling,
 # ...) kohiko-settings has no use for.
-SETTINGS_SRC := src/SettingsWindow.cpp src/ConfigWriter.cpp src/ConfigSchema.cpp src/Config.cpp src/Utils.cpp src/Font.cpp
+SETTINGS_SRC := src/WallpaperRuleConfig.cpp src/AutostartPlan.cpp src/KeyboardLayoutConfig.cpp src/KeyCombo.cpp src/Command.cpp src/NotificationPreferences.cpp src/TextEdit.cpp src/SearchPaths.cpp src/SettingsWindow.cpp src/SettingsDialogs.cpp src/SettingsFormat.cpp src/SettingsInteractive.cpp src/SettingsKeyboard.cpp src/SettingsBindings.cpp src/SettingsAutostart.cpp src/SettingsWallpaper.cpp src/WallpaperPicker.cpp src/WallpaperPreview.cpp src/ShortcutEditor.cpp src/WindowRuleDraft.cpp src/ConfigWriter.cpp src/ConfigSchema.cpp src/Config.cpp src/Utils.cpp src/Font.cpp src/WindowRule.cpp src/Logger.cpp
 SETTINGS_OBJ := $(patsubst src/%.cpp,build/%.o,$(SETTINGS_SRC))
 
 ifeq ($(shell pkg-config --exists xrandr && echo yes),yes)
     CXXFLAGS += -DKOHIKO_HAVE_XRANDR
-    LIBS     += $(shell pkg-config --libs xrandr)
+    RANDR_LIBS := $(shell pkg-config --libs xrandr)
+    LIBS     += $(RANDR_LIBS)
 endif
 
 # XScreenSaver extension - idle-timeout locking and display-sleep
@@ -103,25 +116,27 @@ endif
 # through these, rather than through Imlib2's own bundled SVG loader
 # plugin - see SvgRenderer.h's own comment for why. Same
 # no-fallback-at-compile-time treatment as libpipewire-0.3 just above.
-ifeq ($(shell pkg-config --exists librsvg-2.0 && echo yes),yes)
+ifeq ($(shell pkg-config --exists librsvg-2.0 cairo-xlib && echo yes),yes)
     KOHIKO_HAVE_LIBRSVG := yes
-    CXXFLAGS  += $(shell pkg-config --cflags librsvg-2.0)
-    RSVG_LIBS := $(shell pkg-config --libs librsvg-2.0)
+    CXXFLAGS  += $(shell pkg-config --cflags librsvg-2.0 cairo-xlib)
+    RSVG_LIBS := $(shell pkg-config --libs glib-2.0) $(shell pkg-config --libs librsvg-2.0 cairo-xlib)
 endif
 
-DESKTOP_SHARED_OBJ := $(patsubst src/%.cpp,build/%.o,$(DESKTOP_SHARED_SRC))
+DESKTOP_SHARED_OBJ := $(patsubst src/%.cpp,build/%.o,$(DESKTOP_SHARED_SRC)) build/IpcPath.o
 
 # The handful of already-shared low-level pieces kohiko itself also
 # needs (config parsing, icon resolution, XDG paths, string helpers,
 # Xft text rendering) - reused as-is via the same generic
 # `build/%.o: src/%.cpp` pattern rule below rather than recompiled a
 # second time under a different name.
-DESKTOP_COMMON_OBJ := build/Font.o build/Config.o build/IconResolver.o build/Xdg.o build/Utils.o build/IniFile.o \
-    build/NotificationPopup.o build/NotificationCenter.o
+DESKTOP_COMMON_OBJ := build/TextEdit.o build/Font.o build/Config.o build/IconResolver.o build/Xdg.o build/Utils.o build/IniFile.o \
+    build/NotificationPopup.o build/NotificationCenter.o build/NotificationPreferences.o
 
-.PHONY: all clean test install uninstall
+.PHONY: all clean test install uninstall clipboard-test
 
-all: kohiko kohikoctl kohiko-settings
+INDEX_OBJ := build/AppIndex.o build/DesktopEntry.o build/IniFile.o build/IconResolver.o build/Xdg.o build/Utils.o
+APP_OBJ := $(INDEX_OBJ) build/Applications.o
+all: kohiko kohiko-open kohikoctl kohiko-settings kohiko-choose-window kohiko-clipboard
 
 ifeq ($(KOHIKO_HAVE_PIPEWIRE)-$(KOHIKO_HAVE_DBUS_PKG)-$(KOHIKO_HAVE_LIBRSVG),yes-yes-yes)
 all: kohiko-audio kohiko-network kohiko-bluetooth kohiko-audio-tray kohiko-network-tray kohiko-bluetooth-tray
@@ -130,7 +145,13 @@ $(info Skipping kohiko-audio/kohiko-network/kohiko-bluetooth and their tray widg
 endif
 
 kohiko: $(OBJ)
-	$(CXX) $(CXXFLAGS) $(OBJ) -o $@ $(LIBS)
+	$(CXX) $(CXXFLAGS) $(OBJ) -o $@ $(LIBS) $(shell pkg-config --libs sqlite3) $(RSVG_LIBS) $(shell pkg-config --libs cairo-xlib)
+
+build/kohiko-lock-fixture: $(filter-out build/Authenticator.o,$(OBJ)) build/FixtureAuthenticator.o
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LIBS) $(shell pkg-config --libs sqlite3) $(RSVG_LIBS) $(shell pkg-config --libs cairo-xlib)
+
+build/FixtureAuthenticator.o: tests/fakes/FixtureAuthenticator.cpp include/Authenticator.h | build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -c $< -o $@
 
 build/%.o: src/%.cpp | build
 	$(CXX) $(CXXFLAGS) $(DEPFLAGS) $(INCLUDES) -c $< -o $@
@@ -138,17 +159,42 @@ build/%.o: src/%.cpp | build
 build:
 	mkdir -p build
 
+kohiko-clipboard: tools/kohiko-clipboard.cpp
+	$(CXX) $(CXXFLAGS) $< -o $@ -lX11 -ldl
+
+build/test_clipboard_live: tests/test_clipboard_live.cpp | build
+	$(CXX) $(CXXFLAGS) $< -o $@ -lX11
+
+clipboard-test: kohiko-clipboard build/test_clipboard_live
+	xvfb-run -a sh tests/test_clipboard_keeper_xvfb.sh
+
 kohikoctl: tools/kohikoctl.cpp src/IpcPath.cpp src/AutologinConfigurator.cpp src/ConsoleAutologinConfigurator.cpp src/Utils.cpp
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@
 
-# A completely ordinary X11 client application (not part of the WM
-# process at all - see include/SettingsWindow.h) - only needs
-# X11/Xft/fontconfig, all of which `kohiko` itself already requires,
-# so this adds no new dependency to the project as a whole.
-kohiko-settings: $(SETTINGS_OBJ) build/kohiko-settings-main.o
-	$(CXX) $(CXXFLAGS) $^ -o $@ -lX11 $(shell pkg-config --libs xft fontconfig)
+# The command-line opener and Settings share one GIO integration layer.
+UI_OBJ := build/UiWidget.o build/UiWindow.o build/UiIconCache.o build/SvgRenderer.o build/Config.o build/Font.o build/TextEdit.o build/OperationWorker.o
+UI_LIBS := -lX11 -lImlib2 $(GIO_LIBS) $(RSVG_LIBS) $(shell pkg-config --libs xft fontconfig)
+
+kohiko-open: $(APP_OBJ) $(UI_OBJ) build/OpenWithDialog.o build/kohiko-open-main.o
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(UI_LIBS)
+
+build/kohiko-open-main.o: tools/kohiko-open.cpp | build
+	$(CXX) $(CXXFLAGS) $(DEPFLAGS) $(INCLUDES) -c $< -o $@
+
+kohiko-settings: $(UI_OBJ) build/ColorPicker.o build/FolderPicker.o $(SETTINGS_OBJ) $(APP_OBJ) build/kohiko-settings-main.o
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(UI_LIBS) $(RANDR_LIBS)
 
 build/kohiko-settings-main.o: tools/kohiko-settings.cpp | build
+	$(CXX) $(CXXFLAGS) $(DEPFLAGS) $(INCLUDES) -c $< -o $@
+
+# The X11 rule chooser uses the same Cairo controls as Settings.
+CHOOSER_APP_SRC := $(CHOOSER_SRC) src/WindowRule.cpp src/WindowRuleStore.cpp src/ConfigWriter.cpp src/Config.cpp src/Utils.cpp src/Font.cpp src/Logger.cpp
+CHOOSER_APP_OBJ := $(patsubst src/%.cpp,build/%.o,$(CHOOSER_APP_SRC))
+
+kohiko-choose-window: $(CHOOSER_APP_OBJ) build/kohiko-choose-window-main.o
+	$(CXX) $(CXXFLAGS) $^ -o $@ -lX11 $(RSVG_LIBS) $(shell pkg-config --libs xft fontconfig)
+
+build/kohiko-choose-window-main.o: tools/kohiko-choose-window.cpp | build
 	$(CXX) $(CXXFLAGS) $(DEPFLAGS) $(INCLUDES) -c $< -o $@
 
 # --- kohiko-audio -----------------------------------------------------------------
@@ -224,12 +270,23 @@ ifeq ($(KOHIKO_HAVE_PIPEWIRE)-$(KOHIKO_HAVE_DBUS_PKG)-$(KOHIKO_HAVE_LIBRSVG),yes
     TEST_NETWORKWINDOW := build/test_networkwindow
     TEST_BLUETOOTHWINDOW := build/test_bluetoothwindow
     TEST_AUDIO_LIVE_DEPS := kohiko-audio kohiko-audio-tray
+    TEST_TRAY_REDRAW := build/tray_redraw_probe
 endif
 
-test: kohiko build/x11_test_client build/test_bsptree build/test_launcherscoring build/test_placementhabits build/test_dbusvalue build/test_sessionstore build/test_configmigration build/test_recoverymode build/test_lockrecovery build/test_appdirwatcher build/test_autologinconfigurator build/test_consoleautologinconfigurator build/test_wallpapermanager build/test_desktopentry build/test_iconresolver build/test_eventloop build/test_windowplacementnotice build/test_rect_clamping build/test_notificationlayout build/test_devicenotificationdiff $(TEST_NETWORKMANAGERCLIENT) $(TEST_SCROLLHITTEST) $(TEST_NETWORKWINDOW) $(TEST_NETWORKMANAGER_LIVE_HARNESS) $(TEST_BLUETOOTHWINDOW) $(TEST_AUDIO_LIVE_DEPS)
+build/test_fileindex: tests/test_fileindex.cpp build/FileIndex.o build/SearchPaths.o build/LauncherScoring.o build/Utils.o build/Xdg.o build/Config.o build/Logger.o build/WindowRule.o | build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(GIO_LIBS) $(shell pkg-config --libs sqlite3)
+
+build/test_textedit: tests/test_textedit.cpp build/TextEdit.o build/Utils.o build/Font.o | build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(UI_LIBS)
+
+test: all build/kohiko-lock-fixture build/test_settings_models build/test_panel_system build/test_uidrawing build/test_textedit build/test_fileindex build/test_appindex build/test_placementhabits build/test_clipboard_live build/x11_test_client build/test_bsptree build/test_launcherscoring build/test_windowrule build/test_windowruledraft build/test_windowrulestore build/test_autostartplan build/test_choosewindowmodel build/test_dbusvalue build/test_sessionstore build/test_configmigration build/test_recoverymode build/test_lockrecovery build/test_appdirwatcher build/test_autologinconfigurator build/test_consoleautologinconfigurator build/test_wallpapermanager build/test_desktopentry build/test_iconresolver build/test_eventloop build/test_windowplacementnotice build/test_rect_clamping build/test_notificationlayout build/test_devicenotificationdiff build/test_barlayout build/test_operationworker build/x11_input build/x11_probe build/lock_probe_app build/launch_or_raise_probe $(TEST_NETWORKMANAGERCLIENT) $(TEST_SCROLLHITTEST) $(TEST_NETWORKWINDOW) $(TEST_NETWORKMANAGER_LIVE_HARNESS) $(TEST_BLUETOOTHWINDOW) $(TEST_AUDIO_LIVE_DEPS) $(TEST_TRAY_REDRAW)
 	./build/test_bsptree
 	./build/test_launcherscoring
-	./build/test_placementhabits
+	./build/test_windowrule
+	./build/test_windowruledraft
+	./build/test_windowrulestore
+	./build/test_autostartplan
+	./build/test_choosewindowmodel
 	./build/test_dbusvalue
 	./build/test_sessionstore
 	./build/test_configmigration
@@ -239,25 +296,74 @@ test: kohiko build/x11_test_client build/test_bsptree build/test_launcherscoring
 	./build/test_autologinconfigurator
 	./build/test_consoleautologinconfigurator
 	./build/test_wallpapermanager
+	./build/test_textedit
+	./build/test_fileindex
+	./build/test_appindex
 	./build/test_desktopentry
 	./build/test_iconresolver
 	./build/test_eventloop
 	./build/test_windowplacementnotice
 	./build/test_rect_clamping
+	xvfb-run -a -s "-screen 0 1280x800x24" ./build/test_uidrawing
+	./build/test_panel_system
+	./build/test_settings_models
+	sh tests/test_panel_live.sh
+	sh tests/test_ipc_responsive_live.sh
+	sh tests/test_native_capture_live.sh
+	sh tests/test_interactive_settings.sh
+	sh tests/test_managed_startup_live.sh
 	./build/test_notificationlayout
+ifeq ($(KOHIKO_HAVE_DBUS_PKG),yes)
+	sh tests/test_notifications_live.sh
+	sh tests/test_lock_privacy_live.sh
+endif
 	./build/test_devicenotificationdiff
+	./build/test_barlayout
+	./build/test_operationworker
+	sh tests/test_instance_lock_live.sh
+	sh tests/test_floating_stacking_live.sh
+	sh tests/test_zen_window_rules_live.sh
+	sh tests/test_zen_chooser_dialog_live.sh
+	bash tests/test_install_arch.sh
+	sh tests/test_applications.sh
+	sh tests/test_launcher_frames.sh
+	sh tests/test_version_consistency.sh
+	sh tests/test_launcher_live.sh
+	sh tests/test_taskbar_click_live.sh
 	sh tests/test_kohiko_session.sh
 	sh tests/test_networkmanager_live.sh
-	sh tests/test_xembed_dock_timeout.sh
+	sh tests/test_xembed_dock_grace.sh
+	sh tests/test_tray_restart_live.sh
+	./build/test_placementhabits
+	sh tests/test_adaptive_live.sh
+	sh tests/test_mode_switch_live.sh
+	sh tests/test_stack_state_live.sh
+	sh tests/test_workspace_focus_live.sh
+	xvfb-run -a sh tests/test_clipboard_keeper_xvfb.sh
+	sh tests/test_window_rules_live.sh
+	sh tests/test_autostart_live.sh
+	sh tests/test_session_restore_live.sh
 ifeq ($(KOHIKO_HAVE_DBUS_PKG),yes)
 	./build/test_networkmanagerclient
+endif
+ifeq ($(KOHIKO_HAVE_LIBRSVG),yes)
+	$(MAKE) build/ui_probe build/tray_contract_probe build/kohiko-bluetooth-fakebus
+	sh tests/test_ui_event_queue_live.sh
+	sh tests/test_tray_contract_live.sh
+	sh tests/test_native_responsive_live.sh
 endif
 ifeq ($(KOHIKO_HAVE_PIPEWIRE)-$(KOHIKO_HAVE_DBUS_PKG)-$(KOHIKO_HAVE_LIBRSVG),yes-yes-yes)
 	./build/test_scrollhittest
 	./build/test_networkwindow
 	./build/test_bluetoothwindow
+	sh tests/test_native_startup_live.sh
 	sh tests/test_audio_notification_live.sh
+	sh tests/test_panel_devices_live.sh
+	sh tests/test_tray_redraw_latency.sh
 endif
+
+build/test_placementhabits: tests/test_placementhabits.cpp build/WindowPreferences.o build/PlacementStrategy.o build/PlacementHabitStore.o build/Xdg.o build/BSPTree.o build/BSPLeaf.o build/BSPSplit.o build/ManagedWindow.o build/LayoutEngine.o | build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@
 
 build/test_bsptree: tests/test_bsptree.cpp src/BSPTree.cpp src/BSPLeaf.cpp src/BSPSplit.cpp src/ManagedWindow.cpp src/LayoutEngine.cpp | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@
@@ -266,12 +372,76 @@ build/test_bsptree: tests/test_bsptree.cpp src/BSPTree.cpp src/BSPLeaf.cpp src/B
 # same reasoning as test_bsptree above - so this is folded straight
 # into `make test` rather than kept separate like test-monitors is.
 build/test_launcherscoring: tests/test_launcherscoring.cpp src/LauncherScoring.cpp src/Utils.cpp | build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $(GIO_FLAGS) $^ -o $@ $(GIO_LIBS)
+
+# Pure logic again: WindowRule's grammar/matching/resolution needs no
+# X11 and no files; WindowRuleStore's tests additionally write throwaway
+# config files in the system temp dir (never anything real).
+build/test_windowrule: tests/test_windowrule.cpp src/WindowRule.cpp src/Config.cpp src/Utils.cpp src/Logger.cpp | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@
 
-# Same reasoning again - pure logic, plus a throwaway XDG_DATA_HOME
-# the test redirects itself to (see the file) so it never touches a
-# real user's actual learned habits.
-build/test_placementhabits: tests/test_placementhabits.cpp src/PlacementHabitStore.cpp src/Xdg.cpp | build
+build/test_barlayout: tests/test_barlayout.cpp include/BarLayout.h | build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $< -o $@
+
+# OperationWorker is plain C++ + std::thread: no X11, no D-Bus.
+# `make test-operationworker-tsan` also runs it under ThreadSanitizer.
+build/test_operationworker: tests/test_operationworker.cpp src/OperationWorker.cpp | build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ -pthread
+
+.PHONY: test-operationworker-tsan
+test-operationworker-tsan: tests/test_operationworker.cpp src/OperationWorker.cpp | build
+	$(CXX) -std=c++20 -O1 -g -fsanitize=thread $(INCLUDES) $^ -o build/test_operationworker_tsan -pthread
+	./build/test_operationworker_tsan
+
+# Real XTEST input and a read-only look at what the X server actually has
+# (stacking order, pixels, grabs): see the headers of these two files.
+build/x11_input: tests/live/x11_input.cpp | build
+	$(CXX) $(CXXFLAGS) -Wall -Wextra $< -o $@ -lX11
+
+build/x11_probe: tests/live/x11_probe.cpp | build
+	$(CXX) $(CXXFLAGS) -Wall -Wextra $< -o $@ -lX11
+
+# Single-instance (AppInstanceLock) probes - no X11 needed.
+build/lock_probe_app: tests/live/lock_probe_app.cpp src/AppInstanceLock.cpp | build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@
+
+build/launch_or_raise_probe: tests/live/launch_or_raise_probe.cpp src/AppInstanceLock.cpp | build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@
+
+# --- test doubles: the real native apps against a scripted fake bus --------------
+#
+# tests/fakes/FakeDBusClient.cpp implements DBusClient's public API
+# in-process (see its header comment), so kohiko-bluetooth / its real
+# BluezClient / the worker queue / UiWindow can be driven under Xvfb with
+# no D-Bus daemon, BlueZ or NetworkManager - and with latencies and
+# errors the test chooses. Needs librsvg (SvgRenderer) but not libdbus.
+FAKEBUS_SHARED_OBJ := $(filter-out build/DBusClient.o,$(DESKTOP_SHARED_OBJ)) build/FakeDBusClient.o
+
+build/FakeDBusClient.o: tests/fakes/FakeDBusClient.cpp | build
+	$(CXX) $(CXXFLAGS) $(DEPFLAGS) $(INCLUDES) -c $< -o $@
+
+build/kohiko-bluetooth-fakebus: $(FAKEBUS_SHARED_OBJ) $(DESKTOP_COMMON_OBJ) build/BluezClient.o build/BluetoothWindow.o build/kohiko-bluetooth-main.o
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LIBS) $(RSVG_LIBS) -pthread
+
+build/kohiko-bluetooth-tray-fakebus: $(FAKEBUS_SHARED_OBJ) $(DESKTOP_COMMON_OBJ) build/BluezClient.o build/kohiko-bluetooth-tray-main.o
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LIBS) $(RSVG_LIBS)
+
+build/ui_probe: tests/live/ui_probe.cpp $(FAKEBUS_SHARED_OBJ) $(DESKTOP_COMMON_OBJ) | build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(LIBS) $(RSVG_LIBS) -pthread
+
+build/tray_contract_probe: tests/live/tray_contract_probe.cpp $(FAKEBUS_SHARED_OBJ) $(DESKTOP_COMMON_OBJ) | build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(LIBS) $(RSVG_LIBS) -pthread
+
+build/test_choosewindowmodel: tests/test_choosewindowmodel.cpp src/ChooseWindowModel.cpp src/WindowRuleStore.cpp src/WindowRule.cpp src/ConfigWriter.cpp src/Config.cpp src/Utils.cpp src/Logger.cpp | build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@
+
+build/test_autostartplan: tests/test_autostartplan.cpp src/AutostartPlan.cpp src/Utils.cpp | build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@
+
+build/test_windowruledraft: tests/test_windowruledraft.cpp src/WindowRuleDraft.cpp src/WindowRule.cpp src/Config.cpp src/Utils.cpp src/Logger.cpp | build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@
+
+build/test_windowrulestore: tests/test_windowrulestore.cpp src/WindowRuleStore.cpp src/WindowRule.cpp src/ConfigWriter.cpp src/Config.cpp src/Utils.cpp src/Logger.cpp | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@
 
 # DBusValue is pure data-structure logic too (no actual D-Bus
@@ -279,7 +449,7 @@ build/test_placementhabits: tests/test_placementhabits.cpp src/PlacementHabitSto
 build/test_dbusvalue: tests/test_dbusvalue.cpp src/DBusValue.cpp | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@
 
-# Like test_placementhabits, this only exercises Load()'s on-disk
+# Like test_windowrule, this only exercises Load()'s on-disk
 # format by hand-writing session files (no live X11/XRandr connection
 # needed - see the file itself), but SessionStore.cpp's Save() still
 # references the full Monitor/Workspace/BSP chain, so that has to be
@@ -338,7 +508,7 @@ build/test_consoleautologinconfigurator: tests/test_consoleautologinconfigurator
 # references ImageRenderer::Render() regardless of whether this test
 # calls the code path that uses it. Same MonitorManager.cpp/XRandr
 # situation as test_sessionstore just above - see its comment.
-build/test_wallpapermanager: tests/test_wallpapermanager.cpp src/WallpaperManager.cpp src/ImageRenderer.cpp src/Config.cpp src/ConfigParser.cpp src/IniFile.cpp src/Monitor.cpp src/MonitorManager.cpp src/MonitorRule.cpp src/Workspace.cpp src/WorkspaceManager.cpp src/BSPTree.cpp src/BSPLeaf.cpp src/BSPSplit.cpp src/ManagedWindow.cpp src/LayoutEngine.cpp src/XConnection.cpp src/XAtoms.cpp src/Utils.cpp | build
+build/test_wallpapermanager: tests/test_wallpapermanager.cpp src/WallpaperManager.cpp src/WallpaperRuleConfig.cpp src/ImageRenderer.cpp src/Config.cpp src/ConfigParser.cpp src/IniFile.cpp src/Monitor.cpp src/MonitorManager.cpp src/MonitorRule.cpp src/Workspace.cpp src/WorkspaceManager.cpp src/BSPTree.cpp src/BSPLeaf.cpp src/BSPSplit.cpp src/ManagedWindow.cpp src/LayoutEngine.cpp src/XConnection.cpp src/XAtoms.cpp src/Utils.cpp | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ -lX11 -lImlib2 $(shell pkg-config --exists xrandr && pkg-config --libs xrandr)
 
 # Pure logic + plain file I/O, no X11 needed - covers ShouldAutostart()
@@ -346,9 +516,12 @@ build/test_wallpapermanager: tests/test_wallpapermanager.cpp src/WallpaperManage
 # autostart fix (see WindowManager::RunXdgAutostartEntries()'s own
 # comment). Redirects XDG_CONFIG_HOME/XDG_CONFIG_DIRS/PATH to
 # throwaway temp locations itself (see the file), same as
-# test_placementhabits redirecting XDG_DATA_HOME.
+# test_sessionstore redirecting XDG_DATA_HOME.
+build/test_appindex: tests/test_appindex.cpp $(INDEX_OBJ) | build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(GIO_LIBS)
+
 build/test_desktopentry: tests/test_desktopentry.cpp src/DesktopEntry.cpp src/IniFile.cpp src/Xdg.cpp src/Utils.cpp | build
-	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $(GIO_FLAGS) $^ -o $@ $(GIO_LIBS)
 
 # Pure logic + plain file I/O, no X11 needed - covers the
 # "-symbolic" fallback in IconResolver::Resolve() (see IconResolver.h)
@@ -391,6 +564,12 @@ build/test_rect_clamping: tests/test_rect_clamping.cpp | build
 # below - needs a real display, so it's kept out of `make test` the
 # same way test-bar/test-windowclassification/test-trayiconclient
 # /test-trayiconclient-timers are).
+build/test_panel_system: tests/test_panel_system.cpp src/PanelMetrics.cpp | build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ -pthread
+
+build/test_uidrawing: tests/test_uidrawing.cpp include/UiDrawing.h include/UiIconAssets.h | build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $< -o $@ $(RSVG_LIBS) -lX11
+
 build/test_notificationlayout: tests/test_notificationlayout.cpp | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@
 
@@ -409,14 +588,14 @@ build/test_devicenotificationdiff: tests/test_devicenotificationdiff.cpp | build
 # TEST_NETWORKMANAGERCLIENT gating above rather than being
 # unconditional like the tests just above it. Regression test for the
 # BytesToString()/ConnectToAccessPoint() fix - see CHANGELOG.md.
-build/test_networkmanagerclient: tests/test_networkmanagerclient.cpp src/NetworkManagerClient.cpp src/DBusClient.cpp src/DBusValue.cpp | build
+build/test_networkmanagerclient: tests/test_networkmanagerclient.cpp build/NetworkManagerClient.o build/DBusClient.o build/DBusValue.o build/DBusOperationQueue.o build/OperationWorker.o | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(LIBS)
 
-build/test_networkmanager_live_harness: tests/live/test_networkmanager_live_harness.cpp src/NetworkManagerClient.cpp src/DBusClient.cpp src/DBusValue.cpp | build
+build/test_networkmanager_live_harness: tests/live/test_networkmanager_live_harness.cpp build/NetworkManagerClient.o build/DBusClient.o build/DBusValue.o build/DBusOperationQueue.o build/OperationWorker.o | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(LIBS)
 
 # Plain X11 client (no Kohiko headers/objects at all) driving
-# tests/test_xembed_dock_timeout.sh - see that script and
+# tests/test_xembed_dock_grace.sh - see that script and
 # tests/live/x11_test_client.cpp's own header comment.
 build/x11_test_client: tests/live/x11_test_client.cpp | build
 	$(CXX) $(CXXFLAGS) -Wall -Wextra $< -o $@ -lX11
@@ -477,7 +656,7 @@ test-bar: build/test_bar
 	./build/test_bar
 
 build/test_bar: tests/test_bar.cpp src/Bar.cpp src/SystemTray.cpp src/Font.cpp src/Config.cpp src/XConnection.cpp src/XAtoms.cpp src/Utils.cpp src/Logger.cpp | build
-	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(LIBS)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(LIBS) $(RSVG_LIBS)
 
 # Same "needs a real X11 connection, kept out of `make test`" deal
 # again - regression test for the 0.20.8 tray-icon fallback fix (see
@@ -500,6 +679,12 @@ build/test_trayiconclient: tests/test_trayiconclient.cpp $(DESKTOP_SHARED_OBJ) $
 test-trayiconclient-timers: build/test_trayiconclient_timers
 	./build/test_trayiconclient_timers
 
+# Live tray-redraw-latency probe (see tests/test_tray_redraw_latency.sh):
+# the real TrayIconClient docked into a real kohiko tray, measured from
+# a second X connection.
+build/tray_redraw_probe: tests/live/tray_redraw_probe.cpp $(DESKTOP_SHARED_OBJ) $(DESKTOP_COMMON_OBJ) | build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(LIBS) $(RSVG_LIBS)
+
 build/test_trayiconclient_timers: tests/test_trayiconclient_timers.cpp $(DESKTOP_SHARED_OBJ) $(DESKTOP_COMMON_OBJ) | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(LIBS) $(RSVG_LIBS)
 
@@ -518,7 +703,7 @@ test-notificationcenter: build/test_notificationcenter
 	./build/test_notificationcenter
 
 build/test_notificationcenter: tests/test_notificationcenter.cpp $(DESKTOP_COMMON_OBJ) | build
-	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(LIBS)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(LIBS) $(RSVG_LIBS)
 
 # Installing kohiko always installs Kohiko Settings alongside it -
 # it's part of Kohiko itself, not a separate package (see
@@ -528,16 +713,26 @@ build/test_notificationcenter: tests/test_notificationcenter.cpp $(DESKTOP_COMMO
 # other XDG-compliant one) through completely ordinary desktop-file
 # indexing - nothing is hardcoded into Launcher.cpp/AppIndex.cpp
 # to make that happen.
-install: kohiko kohikoctl kohiko-settings
-	install -Dm755 kohiko $(DESTDIR)/usr/local/bin/kohiko
-	install -Dm755 kohikoctl $(DESTDIR)/usr/local/bin/kohikoctl
-	install -Dm755 kohiko-settings $(DESTDIR)/usr/local/bin/kohiko-settings
-	install -Dm644 config/default.conf $(DESTDIR)/usr/local/share/kohiko/default.conf
+install: kohiko kohiko-open kohikoctl kohiko-settings kohiko-choose-window kohiko-clipboard
+	install -Dm755 kohiko $(DESTDIR)$(PREFIX)/bin/kohiko
+	install -Dm755 kohiko-open $(DESTDIR)$(PREFIX)/bin/kohiko-open
+	install -Dm755 scripts/xdg-open $(DESTDIR)$(LIBEXECDIR)/xdg-open
+	install -Dm644 desktop/kohiko-portals.conf $(DESTDIR)$(PREFIX)/share/xdg-desktop-portal/kohiko-portals.conf
+	install -Dm755 kohikoctl $(DESTDIR)$(PREFIX)/bin/kohikoctl
+	install -Dm755 kohiko-clipboard $(DESTDIR)$(PREFIX)/bin/kohiko-clipboard
+	install -Dm644 desktop/kohiko-clipboard.desktop $(DESTDIR)/etc/xdg/autostart/kohiko-clipboard.desktop
+	install -Dm755 kohiko-settings $(DESTDIR)$(PREFIX)/bin/kohiko-settings
+	install -Dm755 kohiko-choose-window $(DESTDIR)$(PREFIX)/bin/kohiko-choose-window
+	install -Dm644 config/default.conf $(DESTDIR)$(PREFIX)/share/kohiko/default.conf
+	sed -i 's|/usr/local/share/kohiko/|$(PREFIX)/share/kohiko/|g' $(DESTDIR)$(PREFIX)/share/kohiko/default.conf
+	install -Dm644 LICENSE $(DESTDIR)$(PREFIX)/share/licenses/kohikode/LICENSE
+	install -Dm644 third_party/lucide/LICENSE $(DESTDIR)$(PREFIX)/share/licenses/kohikode/LICENSE-Lucide
+	install -Dm644 third_party/lucide/LICENSE $(DESTDIR)$(PREFIX)/share/kohiko/LICENSE-Lucide
 	for wallpaper in assets/wallpapers/*.png; do \
-		install -Dm644 "$$wallpaper" "$(DESTDIR)/usr/local/share/kohiko/wallpapers/$$(basename $$wallpaper)"; \
+		install -Dm644 "$$wallpaper" "$(DESTDIR)$(PREFIX)/share/kohiko/wallpapers/$$(basename $$wallpaper)"; \
 	done
-	install -Dm644 desktop/kohiko-settings.desktop $(DESTDIR)/usr/local/share/applications/kohiko-settings.desktop
-	install -Dm644 assets/icons/kohiko-settings.svg $(DESTDIR)/usr/local/share/icons/hicolor/scalable/apps/kohiko-settings.svg
+	install -Dm644 desktop/kohiko-settings.desktop $(DESTDIR)$(PREFIX)/share/applications/kohiko-settings.desktop
+	install -Dm644 assets/icons/kohiko-settings.svg $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/kohiko-settings.svg
 	# Belt-and-suspenders alongside the properly-themed hicolor install
 	# above: IconResolver's theme search (see include/IconResolver.h)
 	# only reads one base directory per theme - whichever it finds an
@@ -554,7 +749,7 @@ install: kohiko kohikoctl kohiko-settings
 	# `kohiko` directly. Installed alongside the other binaries even
 	# though it's a shell script, not a compiled one - same -Dm755
 	# either way.
-	install -Dm755 scripts/kohiko-session $(DESTDIR)/usr/local/bin/kohiko-session
+	install -Dm755 scripts/kohiko-session $(DESTDIR)$(PREFIX)/bin/kohiko-session
 	# Deliberately *not* under /usr/local like everything else above -
 	# display managers (LightDM/SDDM/GDM) scan the fixed, well-known
 	# /usr/share/xsessions regardless of where Kohiko itself is
@@ -562,23 +757,25 @@ install: kohiko kohikoctl kohiko-settings
 	# entirely unfound by most of them. Same reasoning, and the same
 	# kind of deliberate exception, as the pixmaps fallback just above.
 	install -Dm644 desktop/kohiko.desktop $(DESTDIR)/usr/share/xsessions/kohiko.desktop
+	sed -i 's|/usr/local/bin/kohiko-session|$(PREFIX)/bin/kohiko-session|g' $(DESTDIR)/usr/share/xsessions/kohiko.desktop
+	sh scripts/retire-legacy-share.sh "$(DESTDIR)" "$(PREFIX)"
 
 .PHONY: install-desktop-apps
 ifeq ($(KOHIKO_HAVE_PIPEWIRE)-$(KOHIKO_HAVE_DBUS_PKG)-$(KOHIKO_HAVE_LIBRSVG),yes-yes-yes)
 install: install-desktop-apps
 install-desktop-apps: kohiko-audio kohiko-network kohiko-bluetooth kohiko-audio-tray kohiko-network-tray kohiko-bluetooth-tray
-	install -Dm755 kohiko-audio $(DESTDIR)/usr/local/bin/kohiko-audio
-	install -Dm755 kohiko-network $(DESTDIR)/usr/local/bin/kohiko-network
-	install -Dm755 kohiko-bluetooth $(DESTDIR)/usr/local/bin/kohiko-bluetooth
-	install -Dm755 kohiko-audio-tray $(DESTDIR)/usr/local/bin/kohiko-audio-tray
-	install -Dm755 kohiko-network-tray $(DESTDIR)/usr/local/bin/kohiko-network-tray
-	install -Dm755 kohiko-bluetooth-tray $(DESTDIR)/usr/local/bin/kohiko-bluetooth-tray
-	install -Dm644 desktop/kohiko-audio.desktop $(DESTDIR)/usr/local/share/applications/kohiko-audio.desktop
-	install -Dm644 desktop/kohiko-network.desktop $(DESTDIR)/usr/local/share/applications/kohiko-network.desktop
-	install -Dm644 desktop/kohiko-bluetooth.desktop $(DESTDIR)/usr/local/share/applications/kohiko-bluetooth.desktop
-	install -Dm644 assets/icons/kohiko-audio.svg $(DESTDIR)/usr/local/share/icons/hicolor/scalable/apps/kohiko-audio.svg
-	install -Dm644 assets/icons/kohiko-network.svg $(DESTDIR)/usr/local/share/icons/hicolor/scalable/apps/kohiko-network.svg
-	install -Dm644 assets/icons/kohiko-bluetooth.svg $(DESTDIR)/usr/local/share/icons/hicolor/scalable/apps/kohiko-bluetooth.svg
+	install -Dm755 kohiko-audio $(DESTDIR)$(PREFIX)/bin/kohiko-audio
+	install -Dm755 kohiko-network $(DESTDIR)$(PREFIX)/bin/kohiko-network
+	install -Dm755 kohiko-bluetooth $(DESTDIR)$(PREFIX)/bin/kohiko-bluetooth
+	install -Dm755 kohiko-audio-tray $(DESTDIR)$(PREFIX)/bin/kohiko-audio-tray
+	install -Dm755 kohiko-network-tray $(DESTDIR)$(PREFIX)/bin/kohiko-network-tray
+	install -Dm755 kohiko-bluetooth-tray $(DESTDIR)$(PREFIX)/bin/kohiko-bluetooth-tray
+	install -Dm644 desktop/kohiko-audio.desktop $(DESTDIR)$(PREFIX)/share/applications/kohiko-audio.desktop
+	install -Dm644 desktop/kohiko-network.desktop $(DESTDIR)$(PREFIX)/share/applications/kohiko-network.desktop
+	install -Dm644 desktop/kohiko-bluetooth.desktop $(DESTDIR)$(PREFIX)/share/applications/kohiko-bluetooth.desktop
+	install -Dm644 assets/icons/kohiko-audio.svg $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/kohiko-audio.svg
+	install -Dm644 assets/icons/kohiko-network.svg $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/kohiko-network.svg
+	install -Dm644 assets/icons/kohiko-bluetooth.svg $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/kohiko-bluetooth.svg
 	install -Dm644 assets/icons/kohiko-audio.svg $(DESTDIR)/usr/share/pixmaps/kohiko-audio.svg
 	install -Dm644 assets/icons/kohiko-network.svg $(DESTDIR)/usr/share/pixmaps/kohiko-network.svg
 	install -Dm644 assets/icons/kohiko-bluetooth.svg $(DESTDIR)/usr/share/pixmaps/kohiko-bluetooth.svg
@@ -610,33 +807,44 @@ endif
 # on purpose - a new install -D line without a matching rm -f here is
 # a bug, and the symmetry makes that easy to spot on review.
 uninstall: uninstall-desktop-apps
-	rm -f $(DESTDIR)/usr/local/bin/kohiko
-	rm -f $(DESTDIR)/usr/local/bin/kohikoctl
-	rm -f $(DESTDIR)/usr/local/bin/kohiko-settings
-	rm -f $(DESTDIR)/usr/local/share/kohiko/default.conf
-	rm -f $(DESTDIR)/usr/local/share/kohiko/wallpapers/*.png
-	-rmdir $(DESTDIR)/usr/local/share/kohiko/wallpapers $(DESTDIR)/usr/local/share/kohiko 2>/dev/null
-	rm -f $(DESTDIR)/usr/local/share/applications/kohiko-settings.desktop
-	rm -f $(DESTDIR)/usr/local/share/icons/hicolor/scalable/apps/kohiko-settings.svg
+	rm -f $(DESTDIR)$(PREFIX)/bin/kohiko
+	rm -f $(DESTDIR)$(PREFIX)/bin/kohiko-open
+	rm -f $(DESTDIR)$(LIBEXECDIR)/xdg-open
+	rm -f $(DESTDIR)$(PREFIX)/share/xdg-desktop-portal/kohiko-portals.conf
+	rm -f $(DESTDIR)$(PREFIX)/bin/kohikoctl
+	rm -f $(DESTDIR)$(PREFIX)/bin/kohiko-clipboard
+	rm -f $(DESTDIR)/etc/xdg/autostart/kohiko-clipboard.desktop
+	rm -f $(DESTDIR)$(PREFIX)/bin/kohiko-settings
+	sh scripts/retire-legacy-share.sh "$(DESTDIR)" "$(PREFIX)"
+	rm -f $(DESTDIR)$(PREFIX)/bin/kohiko-choose-window
+	rm -f $(DESTDIR)$(PREFIX)/share/kohiko/default.conf
+	rm -f $(DESTDIR)$(PREFIX)/share/licenses/kohikode/LICENSE
+	rm -f $(DESTDIR)$(PREFIX)/share/licenses/kohikode/LICENSE-Lucide
+	-rmdir $(DESTDIR)$(PREFIX)/share/licenses/kohikode 2>/dev/null
+	rm -f $(DESTDIR)$(PREFIX)/share/kohiko/LICENSE-Lucide
+	rm -f $(DESTDIR)$(PREFIX)/share/kohiko/wallpapers/*.png
+	-rmdir $(DESTDIR)$(PREFIX)/share/kohiko/wallpapers $(DESTDIR)$(PREFIX)/share/kohiko 2>/dev/null
+	rm -f $(DESTDIR)$(PREFIX)/share/applications/kohiko-settings.desktop
+	rm -f $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/kohiko-settings.svg
 	rm -f $(DESTDIR)/usr/share/pixmaps/kohiko-settings.svg
-	rm -f $(DESTDIR)/usr/local/bin/kohiko-session
+	rm -f $(DESTDIR)$(PREFIX)/bin/kohiko-session
 	rm -f $(DESTDIR)/usr/share/xsessions/kohiko.desktop
 
 .PHONY: uninstall-desktop-apps
 ifeq ($(KOHIKO_HAVE_PIPEWIRE)-$(KOHIKO_HAVE_DBUS_PKG)-$(KOHIKO_HAVE_LIBRSVG),yes-yes-yes)
 uninstall-desktop-apps:
-	rm -f $(DESTDIR)/usr/local/bin/kohiko-audio
-	rm -f $(DESTDIR)/usr/local/bin/kohiko-network
-	rm -f $(DESTDIR)/usr/local/bin/kohiko-bluetooth
-	rm -f $(DESTDIR)/usr/local/bin/kohiko-audio-tray
-	rm -f $(DESTDIR)/usr/local/bin/kohiko-network-tray
-	rm -f $(DESTDIR)/usr/local/bin/kohiko-bluetooth-tray
-	rm -f $(DESTDIR)/usr/local/share/applications/kohiko-audio.desktop
-	rm -f $(DESTDIR)/usr/local/share/applications/kohiko-network.desktop
-	rm -f $(DESTDIR)/usr/local/share/applications/kohiko-bluetooth.desktop
-	rm -f $(DESTDIR)/usr/local/share/icons/hicolor/scalable/apps/kohiko-audio.svg
-	rm -f $(DESTDIR)/usr/local/share/icons/hicolor/scalable/apps/kohiko-network.svg
-	rm -f $(DESTDIR)/usr/local/share/icons/hicolor/scalable/apps/kohiko-bluetooth.svg
+	rm -f $(DESTDIR)$(PREFIX)/bin/kohiko-audio
+	rm -f $(DESTDIR)$(PREFIX)/bin/kohiko-network
+	rm -f $(DESTDIR)$(PREFIX)/bin/kohiko-bluetooth
+	rm -f $(DESTDIR)$(PREFIX)/bin/kohiko-audio-tray
+	rm -f $(DESTDIR)$(PREFIX)/bin/kohiko-network-tray
+	rm -f $(DESTDIR)$(PREFIX)/bin/kohiko-bluetooth-tray
+	rm -f $(DESTDIR)$(PREFIX)/share/applications/kohiko-audio.desktop
+	rm -f $(DESTDIR)$(PREFIX)/share/applications/kohiko-network.desktop
+	rm -f $(DESTDIR)$(PREFIX)/share/applications/kohiko-bluetooth.desktop
+	rm -f $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/kohiko-audio.svg
+	rm -f $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/kohiko-network.svg
+	rm -f $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/kohiko-bluetooth.svg
 	rm -f $(DESTDIR)/usr/share/pixmaps/kohiko-audio.svg
 	rm -f $(DESTDIR)/usr/share/pixmaps/kohiko-network.svg
 	rm -f $(DESTDIR)/usr/share/pixmaps/kohiko-bluetooth.svg
@@ -647,7 +855,7 @@ uninstall-desktop-apps:
 endif
 
 clean:
-	rm -rf build kohiko kohikoctl kohiko-settings \
+	rm -rf build kohiko kohiko-open kohikoctl kohiko-settings kohiko-choose-window kohiko-clipboard \
 		kohiko-audio kohiko-network kohiko-bluetooth \
 		kohiko-audio-tray kohiko-network-tray kohiko-bluetooth-tray
 
@@ -660,3 +868,6 @@ clean:
 # the first build, when build/ (and so every .d file) doesn't exist
 # yet.
 -include $(wildcard build/*.d)
+
+build/test_settings_models: tests/test_settings_models.cpp src/SettingsFormat.cpp src/KeyboardLayoutConfig.cpp src/KeyCombo.cpp src/AutostartPlan.cpp src/WallpaperRuleConfig.cpp src/Utils.cpp | build
+	$(CXX) $(CXXFLAGS) -Iinclude $^ -o $@ -lX11

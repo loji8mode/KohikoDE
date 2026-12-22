@@ -45,7 +45,8 @@ public:
     // resting - see WindowManager::HandleMonitorTopologyChanged(),
     // WindowManager::Initialize(), and WindowManager::
     // SyncFocusToPointer() and its own callers.
-    Point QueryPointer() const;
+    // When requested, also return the root child actually under the pointer.
+    Point QueryPointer(::Window* childUnderPointer = nullptr) const;
 
     // Moves the pointer to an absolute (root-relative) position -
     // a plain XWarpPointer() wrapper. Kohiko otherwise never moves the
@@ -77,6 +78,7 @@ public:
     // --- window lifecycle ---------------------------------------------
 
     void MapWindow(::Window window);
+    void SetLockCover(::Window window);
 
     void UnmapWindow(::Window window);
 
@@ -102,6 +104,10 @@ public:
     void Raise(::Window window);
 
     void Lower(::Window window);
+
+    void Restack(const std::vector<::Window>& bottomToTop);
+    ::Window CurrentFocus() const;
+    void DiscardPointerPress();
 
     void SetInputFocus(::Window window);
 
@@ -134,6 +140,16 @@ public:
     // to do anything else with it, but keeps it around for the
     // lifetime of the connection rather than leaking an anonymous X
     // window). Called once, from WindowManager::Initialize().
+    // A small named CARDINAL property on the root window. Root-window
+    // properties belong to the X server, not to this process, so they
+    // survive a window manager restart (crash recovery, `kohiko`
+    // relaunched by kohiko-session) and vanish with the server -
+    // exactly the lifetime "once per login session" needs. Used to
+    // remember that startup programs were already launched (see
+    // WindowManager::RunAutostart()).
+    bool RootMarkerEquals(const char* name, unsigned long value);
+    void SetRootMarker(const char* name, unsigned long value);
+
     ::Window InitializeEwmhSupport(const XAtoms& atoms, const std::string& wmName);
 
     // Kept in sync with WindowRepository by Manage()/Unmanage() every
@@ -144,24 +160,12 @@ public:
     // when nothing is focused (e.g. the last client on a workspace
     // just closed).
     void SetActiveWindow(const XAtoms& atoms, ::Window window);
+    void SetCardinal(::Window window, Atom property, unsigned long value);
+    void ClearClientDesktopProperties(const XAtoms& atoms, ::Window window);
 
-    // True if `window` already carries _NET_WM_STATE_FULLSCREEN in its
-    // _NET_WM_STATE property. Some toolkits set this directly (via
-    // XChangeProperty) before ever mapping the window, rather than
-    // sending a ClientMessage - the ClientMessage form of this request
-    // is only meaningful for an already-mapped window, per the EWMH
-    // spec, so a pre-map fullscreen request has to be read back this
-    // way instead. WindowManager::Manage() checks this once, at map
-    // time; WindowManager::HandleClientMessage() handles the
-    // after-map ClientMessage form.
-    bool HasNetWmStateFullscreen(::Window window, const XAtoms& atoms);
-
-    // Keeps the window's own _NET_WM_STATE property honest after
-    // Kohiko changes its fullscreen state (whether that came from the
-    // client's own request, `windowrule=fullscreen`, or Super+F) - a
-    // handful of apps re-check this after asking, and every one of
-    // them is entitled to see it reflect reality either way.
-    void SetNetWmState(const XAtoms& atoms, ::Window window, bool fullscreen);
+    std::vector<Atom> ReadStates(const XAtoms& atoms, ::Window window);
+    void WriteStates(const XAtoms& atoms, ::Window window, const std::vector<Atom>& states);
+    void SetIconic(const XAtoms& atoms, ::Window window, bool iconic);
 
     // The size a client itself would prefer, read from WM_NORMAL_HINTS
     // (PSize/USize, falling back to PBaseSize) - what a floating
@@ -178,6 +182,7 @@ public:
     // the smallest it can render itself into without clipping content.
     // Returns false (leaving width/height untouched) if the client
     // never declared one.
+    Rect ConstrainSize(::Window window, Rect rect, const Rect& bounds, int border);
     bool GetMinSize(::Window window, int& width, int& height);
 
     // --- grabs -----------------------------------------------------------
@@ -235,6 +240,10 @@ public:
     // still need to float purely because it's transient-for another
     // window) rather than either check alone deciding it.
     bool IsFloatingWindowType(::Window window, const XAtoms& atoms);
+
+    // Read a managed client's primary type for rule matching, publishing
+    // the standard type first for the KDE frameless-normal pair.
+    std::string ReadManagedWindowTypeName(::Window window, const XAtoms& atoms);
 
     // True if _NET_WM_WINDOW_TYPE declares this window a DOCK - a
     // taskbar/panel/status-bar-style window. Kohiko is its own bar
@@ -316,6 +325,7 @@ private:
 
     bool m_wmExists = false;
 
+    ::Window m_lockCover = None;
     std::string m_lastError;
 
     unsigned int m_numLockMask = 0;

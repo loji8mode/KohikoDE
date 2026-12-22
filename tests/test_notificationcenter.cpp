@@ -78,6 +78,20 @@ bool WindowStillExists(Display* display, ::Window window)
     return XGetWindowAttributes(display, window, &attrs) != 0;
 }
 
+// The two connections have no ordering guarantee at the server. Only
+// the observer retries, so a request buffered on the owner still fails.
+template<typename CheckObserver>
+bool WaitForObserver(CheckObserver check)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+    do
+    {
+        if (check()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    } while (std::chrono::steady_clock::now() < deadline);
+    return false;
+}
+
 }
 
 int main()
@@ -184,7 +198,7 @@ int main()
 
         Rect expected = NotificationLayout::ComputeRect(
             monitor,
-            NotificationLayout::ComputeWidth(font.TextWidth(text)),
+            NotificationLayout::ComputeWidth(font.TextWidth(text) + NotificationLayout::kIconSlot),
             NotificationLayout::ComputeHeight(font.Height()),
             0);
 
@@ -292,44 +306,29 @@ int main()
         auto shortLifetime = std::chrono::milliseconds(250);
         center.Post("Regression check", monitor, shortLifetime);
 
-        // Find the window id NotificationCenter just created, purely
-        // for the observer to check later - HandleExpose(0) on a
-        // window we don't actually have exposed is a no-op either way,
-        // so instead we ask the observer to enumerate the root's
-        // children and diff against a before/after snapshot, which
-        // needs no access to NotificationCenter's own internals at all.
-        auto childWindows = [&](Display* d) -> std::vector<::Window>
+        XSync(display, False); // setup only: let the observer enumerate the new card.
+        ::Window rootReturn, parentReturn, popup = None;
+        ::Window* children = nullptr;
+        unsigned int count = 0;
+        if (XQueryTree(observerDisplay, DefaultRootWindow(observerDisplay),
+                       &rootReturn, &parentReturn, &children, &count))
         {
-            ::Window rootReturn, parentReturn;
-            ::Window* children = nullptr;
-            unsigned int count = 0;
-            std::vector<::Window> result;
-            if (XQueryTree(d, root, &rootReturn, &parentReturn, &children, &count))
-            {
-                for (unsigned int i = 0; i < count; ++i)
-                    result.push_back(children[i]);
-                if (children)
-                    XFree(children);
-            }
-            return result;
-        };
-
-        XSync(display, False); // test setup only - make sure creation is visible to the observer first
-        auto withPopup = childWindows(observerDisplay);
+            for (unsigned int i = 0; i < count; ++i)
+                if (center.OwnsWindow(children[i]))
+                    popup = children[i];
+        }
+        if (children)
+            XFree(children);
+        Check(popup != None, "test setup: the observer identified this center's notification");
 
         std::this_thread::sleep_for(shortLifetime + std::chrono::milliseconds(150));
 
-        // The only thing that happens on `display` is the real
-        // production call - no XSync/XFlush of our own after it.
+        // Unrelated children can appear or disappear while the test
+        // runs. Check the notification itself without flushing or
+        // doing a round trip on the production connection.
         center.Tick();
-
-        auto afterExpiry = childWindows(observerDisplay);
-
-        Check(withPopup.size() == afterExpiry.size() + 1,
-              "the observer connection sees the root's child window count drop by exactly one after "
-              "NotificationCenter::Tick() expires the popup - confirming Tick() itself (the real production "
-              "entry point, not just NotificationPopup's destructor in isolation) actually removes the window "
-              "from the X server, not merely from its own internal bookkeeping");
+        Check(WaitForObserver([&] { return !WindowStillExists(observerDisplay, popup); }),
+              "the independent observer sees Tick() destroy the notification window");
 
         XCloseDisplay(observerDisplay);
     }
@@ -406,10 +405,8 @@ int main()
             // did before.
         }
 
-        Check(!WindowStillExists(observerDisplay, windowId),
-              "the observer connection - which never touched `display` at all - sees the window is actually gone "
-              "from the X server immediately after the owning NotificationPopup was destroyed, with no delay and "
-              "no round-trip call of the primary connection's own needed to make that true");
+        Check(WaitForObserver([&] { return !WindowStillExists(observerDisplay, windowId); }),
+              "the independent observer sees the server destroy the window without a round trip on the owner");
 
         XCloseDisplay(observerDisplay);
     }

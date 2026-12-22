@@ -1,4 +1,5 @@
 #include "ConfigWriter.h"
+#include "AtomicFile.h"
 
 #include "Utils.h"
 
@@ -57,7 +58,7 @@ bool ConfigWriter::Load(
     while (std::getline(file, line))
         m_lines.push_back(line);
 
-    return true;
+    return !file.bad();
 }
 
 bool ConfigWriter::Save(
@@ -68,30 +69,11 @@ bool ConfigWriter::Save(
     if (target.empty())
         return false;
 
-    std::string tempPath = target + ".kohiko-settings.tmp";
-
-    {
-        std::ofstream out(tempPath, std::ios::trunc);
-
-        if (!out.is_open())
-            return false;
-
-        for (const std::string& line : m_lines)
-            out << line << '\n';
-
-        if (!out.good())
-        {
-            out.close();
-            std::remove(tempPath.c_str());
-            return false;
-        }
-    }
-
-    if (std::rename(tempPath.c_str(), target.c_str()) != 0)
-    {
-        std::remove(tempPath.c_str());
+    std::ostringstream contents;
+    for (const auto& line : m_lines)
+        contents << line << '\n';
+    if (!contents || !AtomicWrite(target, contents.str()))
         return false;
-    }
 
     m_path = target;
     return true;

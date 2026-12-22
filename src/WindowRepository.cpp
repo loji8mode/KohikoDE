@@ -117,7 +117,7 @@ WindowRepository::Visible(
         if (window->Workspace() != workspace)
             continue;
 
-        if (window->IsScratchpad())
+        if (window->IsScratchpad() || window->Hints().minimized)
             continue;
 
         result.push_back(window.get());

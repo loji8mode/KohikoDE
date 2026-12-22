@@ -1,4 +1,8 @@
+#include <X11/Xutil.h>
+#include "UiTheme.h"
 #include "LockScreen.h"
+#include "LockLayout.h"
+#include "UiDrawing.h"
 
 #include "Authenticator.h"
 #include "Config.h"
@@ -46,6 +50,23 @@ std::string FormatNow(
     return written > 0 ? std::string(buffer, written) : "";
 }
 
+
+std::string TimeFont(const std::string& base, int size, int weight)
+{
+    auto* pattern = FcNameParse(reinterpret_cast<const FcChar8*>(base.c_str()));
+    if (!pattern) return base;
+    FcPatternDel(pattern, FC_SIZE);
+    FcPatternDel(pattern, FC_PIXEL_SIZE);
+    FcPatternDel(pattern, FC_WEIGHT);
+    FcPatternAddDouble(pattern, FC_PIXEL_SIZE, size);
+    FcPatternAddInteger(pattern, FC_WEIGHT, weight);
+    auto* name = FcNameUnparse(pattern);
+    std::string result = name ? reinterpret_cast<const char*>(name) : base;
+    if (name) FcStrFree(name);
+    FcPatternDestroy(pattern);
+    return result;
+}
+
 }
 
 LockScreen::LockScreen(
@@ -72,6 +93,10 @@ LockScreen::~LockScreen()
         XftDrawDestroy(m_xftDraw);
 
     m_font.Unload();
+    m_clockFont.Unload();
+    m_dateFont.Unload();
+    m_smallClockFont.Unload();
+    m_smallDateFont.Unload();
 
     for (Pixmap pixmap : m_backgroundPixmaps)
         if (pixmap)
@@ -104,6 +129,7 @@ void LockScreen::Configure(
     m_fieldPixel       = std::strtoul(config.GetString("lockscreen.field_color", "0x313244").c_str(), nullptr, 0);
     m_errorPixel       = std::strtoul(config.GetString("lockscreen.error_color", "0xf38ba8").c_str(), nullptr, 0);
 
+    m_accentPixel = UiTheme::From(config).accent;
     m_backgroundImagePath = config.GetString("lockscreen.background_image", "");
     m_backgroundMode = ImageRenderer::ParseMode(
         config.GetString("lockscreen.background_mode", "fill"), ImageScaleMode::Fill);
@@ -133,7 +159,7 @@ void LockScreen::Configure(
 
     std::string fontPattern = config.GetString(
         "lockscreen.font",
-        config.GetString("general.font", "monospace:pixelsize=14"));
+        NativeFont(config));
 
     Display* display = m_connection.GetDisplay();
     int screen = m_connection.Screen();
@@ -190,7 +216,14 @@ void LockScreen::Configure(
         XSetWindowBackground(display, m_window, m_backgroundPixel);
     }
 
+    if (fontPattern.empty()) fontPattern = NativeFont(config);
     m_font.Load(display, screen, fontPattern);
+    const int clockSize = std::clamp(config.GetInt("lockscreen.clock_size", 52), 24, 96);
+    const int dateSize = std::clamp(config.GetInt("lockscreen.date_size", 17), 10, 36);
+    m_clockFont.Load(display, screen, TimeFont(fontPattern, clockSize, FC_WEIGHT_BOLD));
+    m_dateFont.Load(display, screen, TimeFont(fontPattern, dateSize, FC_WEIGHT_MEDIUM));
+    m_smallClockFont.Load(display, screen, TimeFont(fontPattern, clockSize * 3 / 4, FC_WEIGHT_BOLD));
+    m_smallDateFont.Load(display, screen, TimeFont(fontPattern, dateSize * 4 / 5, FC_WEIGHT_MEDIUM));
 
     if (m_logoPixmap)
     {
@@ -239,6 +272,7 @@ void LockScreen::RenderBackgroundPixmaps(
             XFreePixmap(display, pixmap);
 
     m_backgroundPixmaps.clear();
+    m_clockSamples.assign(monitors.All().size(), {});
 
     for (const auto& monitor : monitors.All())
     {
@@ -287,14 +321,12 @@ void LockScreen::Lock(
         return;
 
     Display* display = m_connection.GetDisplay();
-    int screen = m_connection.Screen();
 
     RenderBackgroundPixmaps(monitors, wallpapers);
 
-    Rect full{0, 0, DisplayWidth(display, screen), DisplayHeight(display, screen)};
-    m_connection.MoveResizeWindow(m_window, full);
+    ResizeCover();
+    m_connection.SetLockCover(m_window);
     m_connection.MapWindow(m_window);
-    m_connection.Raise(m_window);
 
     // XGrabKeyboard/XGrabPointer, not just stacking + real X input
     // focus the way Launcher/Notepad get away with - see this class's
@@ -354,6 +386,7 @@ void LockScreen::Unlock()
     XUngrabPointer(display, CurrentTime);
 
     m_connection.UnmapWindow(m_window);
+    m_connection.SetLockCover(None);
 
     // Wiped, not just cleared - see Utils::SecureErase's own comment
     // for exactly what that does and doesn't guarantee. This is the
@@ -390,15 +423,18 @@ void LockScreen::Reposition(
     if (!m_locked || m_window == 0)
         return;
 
-    Display* display = m_connection.GetDisplay();
-    int screen = m_connection.Screen();
-
+    ResizeCover();
     RenderBackgroundPixmaps(monitors, wallpapers);
-
-    Rect full{0, 0, DisplayWidth(display, screen), DisplayHeight(display, screen)};
-    m_connection.MoveResizeWindow(m_window, full);
-
     Redraw();
+}
+
+void LockScreen::ResizeCover()
+{
+    if (!m_window)
+        return;
+    XWindowAttributes root{};
+    if (m_connection.GetWindowAttributes(m_connection.Root(), root))
+        m_connection.MoveResizeWindow(m_window, {0, 0, root.width, root.height});
 }
 
 void LockScreen::HandleKeyPress(
@@ -418,8 +454,7 @@ void LockScreen::HandleKeyPress(
     else
         len = XLookupString(&mutableEvent, buffer, sizeof(buffer) - 1, &keysym, nullptr);
 
-    if (len < 0)
-        len = 0;
+    if (len < 0 || len >= int(sizeof(buffer))) len = 0;
 
     switch (keysym)
     {
@@ -490,6 +525,37 @@ void LockScreen::Tick()
         Redraw();
 }
 
+ClockContrast LockScreen::ContrastFor(std::size_t monitor, bool date, const Rect& region)
+{
+    const auto solid = ClockContrast::Luminance((m_backgroundPixel >> 16 & 255) / 255.0,
+                          (m_backgroundPixel >> 8 & 255) / 255.0, (m_backgroundPixel & 255) / 255.0);
+    const auto fallback = ClockContrast::Choose(std::span(&solid, 1));
+    if (monitor >= m_clockSamples.size() || monitor >= m_backgroundPixmaps.size() ||
+        !m_backgroundPixmaps[monitor] || region.width < 1 || region.height < 1) return fallback;
+    auto& cached = m_clockSamples[monitor][date ? 1 : 0];
+    if (cached.region == region) return cached.contrast;
+    cached = {region, fallback};
+    auto* image = XGetImage(m_connection.GetDisplay(), m_backgroundPixmaps[monitor], region.x, region.y,
+                            region.width, region.height, AllPlanes, ZPixmap);
+    if (!image) return fallback;
+    auto component = [](unsigned long pixel, unsigned long mask) {
+        return mask ? double(pixel & mask) / mask : 0.0;
+    };
+    const auto* visual = DefaultVisual(m_connection.GetDisplay(), m_connection.Screen());
+    std::vector<double> values;
+    int step = std::max(1, region.width / 80);
+    for (int y = 0; y < region.height; y += 2)
+        for (int x = 0; x < region.width; x += step)
+        {
+            const auto rgb = XGetPixel(image, x, y);
+            values.push_back(ClockContrast::Luminance(component(rgb, visual->red_mask),
+                component(rgb, visual->green_mask), component(rgb, visual->blue_mask)));
+        }
+    XDestroyImage(image);
+    cached.contrast = ClockContrast::Choose(values);
+    return cached.contrast;
+}
+
 void LockScreen::Redraw()
 {
     if (!m_locked || m_window == 0 || !m_xftDraw)
@@ -499,6 +565,10 @@ void LockScreen::Redraw()
     Visual* visual = DefaultVisual(display, m_connection.Screen());
     Colormap colormap = DefaultColormap(display, m_connection.Screen());
 
+    UiPaintFrame paint(display, m_window, visual, DisplayWidth(display, m_connection.Screen()),
+                       DisplayHeight(display, m_connection.Screen()));
+    const std::string clock = m_showClock ? FormatNow(m_clockFormat) : "";
+    const std::string date = m_showDate ? FormatNow(m_dateFormat) : "";
     TextColor foreground(display, visual, colormap, m_foregroundPixel);
     TextColor error(display, visual, colormap, m_errorPixel);
 
@@ -523,37 +593,44 @@ void LockScreen::Redraw()
                 static_cast<unsigned int>(geo.width), static_cast<unsigned int>(geo.height));
         }
 
-        int centerX = geo.CenterX();
-        int centerY = geo.CenterY();
+        const bool compact = geo.width < 600 || geo.height < 440;
+        const Font& preferredClock = compact ? m_smallClockFont : m_clockFont;
+        const Font& preferredDate = compact ? m_smallDateFont : m_dateFont;
+        const Font& clockFont = preferredClock.IsLoaded() ? preferredClock : m_font;
+        const Font& dateFont = preferredDate.IsLoaded() ? preferredDate : m_font;
+        const int centerX = geo.CenterX();
+        const auto layout = LockLayout::Centered(geo, m_logoPixmap ? m_logoSize : 0,
+            clock.empty() ? 0 : clockFont.Height(), date.empty() ? 0 : dateFont.Height(), m_font.Height());
 
-        // Clock/date, if enabled - drawn well above the logo/field so
-        // neither ever overlaps regardless of which combination of
-        // logo/clock/date is turned on. Reuses the same font as
-        // everything else on this screen rather than loading a second,
-        // larger one - see this class's header comment on why that's
-        // an acceptable simplification for a deliberately plain lock
-        // screen rather than a full theming system.
-        int clockY = centerY - 200;
-        int dateY = clockY + m_font.Height() + 6;
-
-        if (m_showClock)
+        XRectangle clip{short(geo.x), short(geo.y), static_cast<unsigned short>(geo.width),
+                        static_cast<unsigned short>(geo.height)};
+        XftDrawSetClipRectangles(m_xftDraw, 0, 0, &clip, 1);
+        auto drawTime = [&](const std::string& text, const Font& font, const Rect& bounds, bool isDate)
         {
-            std::string clockText = FormatNow(m_clockFormat);
-            int clockWidth = m_font.TextWidth(clockText);
-            m_font.DrawString(m_xftDraw, centerX - clockWidth / 2, clockY, clockText, foreground.Get());
-        }
-
-        if (m_showDate)
-        {
-            std::string dateText = FormatNow(m_dateFormat);
-            int dateWidth = m_font.TextWidth(dateText);
-            m_font.DrawString(m_xftDraw, centerX - dateWidth / 2, dateY, dateText, foreground.Get());
-        }
+            const int width = font.TextWidth(text);
+            if (width <= 0) return;
+            // Keep the sample stable across small changes in digit widths.
+            const int sampleWidth = std::min({geo.width, 768, ((width + 31) / 32) * 32});
+            const int top = std::clamp(bounds.y - geo.y, 0, geo.height);
+            const int bottom = std::clamp(top + font.Height(), top, geo.height);
+            const auto colors = ContrastFor(i, isDate,
+                {(geo.width - sampleWidth) / 2, top, sampleWidth, bottom - top});
+            const int x = centerX - width / 2;
+            const int y = bounds.y + font.Ascent();
+            if (colors.shadow)
+            {
+                TextColor shadow(display, visual, colormap, colors.ink ^ 0xffffffu);
+                font.DrawString(m_xftDraw, x + 1, y + 1, text, shadow.Get());
+            }
+            TextColor ink(display, visual, colormap, colors.ink);
+            font.DrawString(m_xftDraw, x, y, text, ink.Get());
+        };
+        if (!clock.empty()) drawTime(clock, clockFont, layout.clock, false);
+        if (!date.empty()) drawTime(date, dateFont, layout.date, true);
 
         if (m_logoPixmap)
         {
-            int logoX = centerX - m_logoSize / 2;
-            int logoY = centerY - 110;
+            const int logoX = layout.logo.x, logoY = layout.logo.y;
 
             if (m_logoMask)
             {
@@ -571,30 +648,27 @@ void LockScreen::Redraw()
                 XSetClipMask(display, m_gc, None);
         }
 
-        int fieldWidth = 260;
-        int fieldHeight = 40;
-        int fieldX = centerX - fieldWidth / 2;
-        int fieldY = centerY - fieldHeight / 2;
+        const Rect& field = layout.field;
+        UiRound(display, m_window, m_gc, field, m_showError ? m_errorPixel : m_accentPixel, 13);
+        UiRound(display, m_window, m_gc, field.Shrunk(2), m_fieldPixel, 11);
 
-        XSetForeground(display, m_gc, m_fieldPixel);
-        XFillRectangle(
-            display, m_window, m_gc,
-            fieldX, fieldY,
-            static_cast<unsigned int>(fieldWidth), static_cast<unsigned int>(fieldHeight));
-
-        XSetForeground(display, m_gc, m_showError ? m_errorPixel : m_foregroundPixel);
-        XDrawRectangle(
-            display, m_window, m_gc,
-            fieldX, fieldY,
-            static_cast<unsigned int>(fieldWidth) - 1, static_cast<unsigned int>(fieldHeight) - 1);
-
-        // Masked input: a fixed placeholder character rather than the
-        // real text, and a plain ASCII one specifically (not a nicer
-        // bullet glyph) so it's guaranteed to render on every font -
-        // same reasoning as the bar's "[S]"/"[N]" indicators.
-        std::string dots(std::min(m_typed.size(), static_cast<std::size_t>(24)), '*');
-        int fieldBaseline = fieldY + fieldHeight / 2 + m_font.Ascent() / 2;
-        m_font.DrawString(m_xftDraw, fieldX + 14, fieldBaseline, dots, foreground.Get());
+        const auto characters =
+            std::count_if(m_typed.begin(), m_typed.end(), [](unsigned char c) { return (c & 0xc0) != 0x80; });
+        const std::string dots(std::min<size_t>(characters, 24), '*');
+        const std::string label = dots.empty() ? "Password" : dots;
+        const Rect ink = m_font.InkBounds(label);
+        const int fieldX = field.CenterX() - ink.CenterX();
+        const int fieldBaseline = field.CenterY() - ink.CenterY();
+        XRectangle fieldClip{short(field.x + 12), short(field.y + 2), static_cast<unsigned short>(std::max(0, field.width - 24)),
+                             static_cast<unsigned short>(std::max(0, field.height - 4))};
+        XftDrawSetClipRectangles(m_xftDraw, 0, 0, &fieldClip, 1);
+        if (dots.empty())
+        {
+            TextColor muted(display, visual, colormap, UiTheme::Mix(m_foregroundPixel, m_fieldPixel, 27));
+            m_font.DrawString(m_xftDraw, fieldX, fieldBaseline, label, muted.Get());
+        }
+        else m_font.DrawString(m_xftDraw, fieldX, fieldBaseline, label, foreground.Get());
+        XftDrawSetClipRectangles(m_xftDraw, 0, 0, &clip, 1);
 
         std::string caption;
 
@@ -625,9 +699,10 @@ void LockScreen::Redraw()
         m_font.DrawString(
             m_xftDraw,
             centerX - captionWidth / 2,
-            fieldY - 16,
+            layout.caption.y + m_font.Ascent(),
             caption,
             m_showError ? error.Get() : foreground.Get());
+        XftDrawSetClip(m_xftDraw, nullptr);
     }
 
     XFlush(display);

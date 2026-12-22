@@ -1,5 +1,8 @@
 #pragma once
 
+#include "ClockContrast.h"
+#include <array>
+
 #include "Font.h"
 #include "ImageRenderer.h"
 #include "Types.h"
@@ -93,6 +96,8 @@ public:
     // calls this the same way it already rebuilds bars. A no-op if
     // not currently locked. Same `wallpapers` reasoning as Lock()
     // above.
+    void ResizeCover();
+
     void Reposition(
         const MonitorManager& monitors,
         const WallpaperManager& wallpapers
@@ -149,7 +154,7 @@ private:
 
     ::Window m_window = 0;
     GC m_gc = nullptr;
-    Font m_font;
+    Font m_font, m_clockFont, m_dateFont, m_smallClockFont, m_smallDateFont;
     XftDraw* m_xftDraw = nullptr;
 
     XIM m_xim = nullptr;
@@ -193,6 +198,7 @@ private:
 
     unsigned long m_backgroundPixel = 0;
     unsigned long m_foregroundPixel = 0;
+    unsigned long m_accentPixel = 0x89b4fa;
     unsigned long m_fieldPixel = 0;
     unsigned long m_errorPixel = 0;
 
@@ -200,6 +206,10 @@ private:
     // show_username and lockscreen.clock_format/date_format. Hostname
     // is resolved once, in Configure() (it never changes at runtime),
     // rather than on every Redraw().
+    struct ClockSample { Rect region; ClockContrast contrast; };
+    std::vector<std::array<ClockSample, 2>> m_clockSamples;
+    ClockContrast ContrastFor(std::size_t monitor, bool date, const Rect& region);
+
     bool m_showClock = true;
     bool m_showDate = true;
     bool m_showHostname = false;

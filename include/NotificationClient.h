@@ -4,8 +4,13 @@
 
 #include <string>
 
+struct _XDisplay;
+
 namespace Kohiko
 {
+
+// True when Kohiko owns presentation, even if its socket is unavailable.
+bool RelayAudioToast(_XDisplay* display, const std::string& body);
 
 // Thin wrapper over org.freedesktop.Notifications.Notify - the one
 // piece of "notification helpers" shared infrastructure the spec
@@ -28,8 +33,7 @@ public:
 
     // `iconName` is a freedesktop icon-theme name (e.g.
     // "audio-volume-high", "network-wireless", "bluetooth-active") -
-    // every desktop notification daemon (including Kohiko's own, once
-    // one exists) resolves these the same way regular application
+    // desktop notification daemons resolve these the same way regular application
     // icons are resolved elsewhere in Kohiko (see IconResolver.h).
     // `timeoutMs` of 0 requests a server-decided default; -1 requests
     // "never expire".

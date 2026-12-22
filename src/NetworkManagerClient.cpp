@@ -106,21 +106,28 @@ IpAddressInfo ReadIpConfig(DBusClient& bus, const std::string& configPath, const
 NetworkManagerClient::NetworkManagerClient() = default;
 NetworkManagerClient::~NetworkManagerClient() = default;
 
-bool NetworkManagerClient::Connect()
+bool NetworkManagerClient::Connect(bool asyncSnapshots)
 {
+    m_asyncSnapshots = asyncSnapshots;
     if (!m_bus.Connect(DBusClient::Bus::System))
         return false;
 
     m_bus.Subscribe(kNmManagerIface, "StateChanged", [this](const std::string&, const std::string&, const std::string&, const std::vector<DBusValue>&)
     {
         Refresh();
-        if (m_changeHandler) m_changeHandler();
+        if (!m_asyncSnapshots && m_changeHandler) m_changeHandler();
     });
 
-    m_bus.Subscribe("org.freedesktop.DBus.Properties", "PropertiesChanged", [this](const std::string&, const std::string&, const std::string&, const std::vector<DBusValue>&)
+    m_bus.Subscribe("org.freedesktop.DBus.Properties", "PropertiesChanged", [this](const std::string& path, const std::string&, const std::string&, const std::vector<DBusValue>&)
     {
+        if (!path.starts_with("/org/freedesktop/NetworkManager")) return;
         Refresh();
-        if (m_changeHandler) m_changeHandler();
+        if (!m_asyncSnapshots && m_changeHandler) m_changeHandler();
+    });
+    m_bus.Subscribe("org.freedesktop.DBus", "NameOwnerChanged",
+        [this](const std::string&, const std::string&, const std::string&, const std::vector<DBusValue>& args)
+    {
+        if (!args.empty() && args.front().AsString() == "org.freedesktop.NetworkManager") Refresh();
     });
 
     Refresh();
@@ -129,7 +136,7 @@ bool NetworkManagerClient::Connect()
 
 bool NetworkManagerClient::Available() const
 {
-    return m_bus.Available();
+    return m_bus.Available() && (!m_asyncSnapshots || m_service);
 }
 
 int NetworkManagerClient::Fd() const
@@ -142,37 +149,50 @@ void NetworkManagerClient::Dispatch()
     m_bus.Dispatch();
 }
 
-void NetworkManagerClient::Refresh()
+namespace
 {
-    if (!m_bus.Available())
-        return;
+struct NetworkSnapshot
+{
+    bool online = false;
+    std::vector<NetworkDevice> m_devices;
+    std::vector<SavedConnection> m_savedConnections;
+    bool m_networkingEnabled = true, m_wirelessEnabled = true, m_wwanEnabled = true;
+    void RefreshDevices(DBusClient&);
+    void RefreshSavedConnections(DBusClient&);
+    void RefreshGlobalState(DBusClient&);
+    void Read(DBusClient& bus);
+};
 
-    RefreshGlobalState();
-    RefreshDevices();
-    RefreshSavedConnections();
+void NetworkSnapshot::Read(DBusClient& bus)
+{
+    RefreshGlobalState(bus);
+    RefreshDevices(bus);
+    RefreshSavedConnections(bus);
 }
 
-void NetworkManagerClient::RefreshGlobalState()
+void NetworkSnapshot::RefreshGlobalState(DBusClient& bus)
 {
     DBusValue v;
 
-    if (m_bus.GetProperty(kNmService, kNmManagerPath, kNmManagerIface, "NetworkingEnabled", v))
+    if (bus.GetProperty(kNmService, kNmManagerPath, kNmManagerIface, "NetworkingEnabled", v))
+    {
+        online = true;
         m_networkingEnabled = v.AsBool(true);
+    }
 
-    if (m_bus.GetProperty(kNmService, kNmManagerPath, kNmManagerIface, "WirelessEnabled", v))
+    if (bus.GetProperty(kNmService, kNmManagerPath, kNmManagerIface, "WirelessEnabled", v))
         m_wirelessEnabled = v.AsBool(true);
 
-    if (m_bus.GetProperty(kNmService, kNmManagerPath, kNmManagerIface, "WwanEnabled", v))
+    if (bus.GetProperty(kNmService, kNmManagerPath, kNmManagerIface, "WwanEnabled", v))
         m_wwanEnabled = v.AsBool(true);
 }
 
-void NetworkManagerClient::RefreshDevices()
+void NetworkSnapshot::RefreshDevices(DBusClient& bus)
 {
     m_devices.clear();
 
     DBusValue devicesValue;
-    if (!m_bus.GetProperty(kNmService, kNmManagerPath, kNmManagerIface, "Devices", devicesValue))
-        return;
+    if (!bus.GetProperty(kNmService, kNmManagerPath, kNmManagerIface, "Devices", devicesValue)) return;
 
     for (auto& devicePathValue : devicesValue.Items())
     {
@@ -181,7 +201,7 @@ void NetworkManagerClient::RefreshDevices()
             continue;
 
         DBusValue typeValue;
-        m_bus.GetProperty(kNmService, devicePath, kNmDeviceIface, "DeviceType", typeValue);
+        bus.GetProperty(kNmService, devicePath, kNmDeviceIface, "DeviceType", typeValue);
         NetworkDeviceKind kind = DeviceKindFromType(static_cast<std::uint32_t>(typeValue.AsUInt()));
 
         // The spec only asks for Wi-Fi/Ethernet/VPN/airplane-mode
@@ -196,22 +216,26 @@ void NetworkManagerClient::RefreshDevices()
         device.kind = kind;
 
         DBusValue ifaceValue;
-        if (m_bus.GetProperty(kNmService, devicePath, kNmDeviceIface, "Interface", ifaceValue))
+        if (bus.GetProperty(kNmService, devicePath, kNmDeviceIface, "Interface", ifaceValue))
             device.interfaceName = ifaceValue.AsString();
 
         DBusValue stateValue;
-        if (m_bus.GetProperty(kNmService, devicePath, kNmDeviceIface, "State", stateValue))
-            device.connected = stateValue.AsUInt() == 100; // NM_DEVICE_STATE_ACTIVATED
+        if (bus.GetProperty(kNmService, devicePath, kNmDeviceIface, "State", stateValue))
+        {
+            const auto state = stateValue.AsUInt();
+            device.connected = state == 100; // NM_DEVICE_STATE_ACTIVATED
+            device.connecting = state >= 40 && state < 100;
+        }
 
         DBusValue activeConnValue;
         std::string activeConnPath;
-        if (m_bus.GetProperty(kNmService, devicePath, kNmDeviceIface, "ActiveConnection", activeConnValue))
+        if (bus.GetProperty(kNmService, devicePath, kNmDeviceIface, "ActiveConnection", activeConnValue))
             activeConnPath = activeConnValue.AsString();
 
         if (!activeConnPath.empty() && activeConnPath != "/")
         {
             DBusValue idValue;
-            if (m_bus.GetProperty(kNmService, activeConnPath, kNmActiveIface, "Id", idValue))
+            if (bus.GetProperty(kNmService, activeConnPath, kNmActiveIface, "Id", idValue))
                 device.activeConnectionName = idValue.AsString();
         }
 
@@ -221,27 +245,27 @@ void NetworkManagerClient::RefreshDevices()
         if (hwIface)
         {
             DBusValue hwValue;
-            if (m_bus.GetProperty(kNmService, devicePath, hwIface, "HwAddress", hwValue))
+            if (bus.GetProperty(kNmService, devicePath, hwIface, "HwAddress", hwValue))
                 device.macAddress = hwValue.AsString();
         }
 
         DBusValue ip4PathValue;
-        if (m_bus.GetProperty(kNmService, devicePath, kNmDeviceIface, "Ip4Config", ip4PathValue))
-            device.ipv4 = ReadIpConfig(m_bus, ip4PathValue.AsString(), kNmIp4Iface);
+        if (bus.GetProperty(kNmService, devicePath, kNmDeviceIface, "Ip4Config", ip4PathValue))
+            device.ipv4 = ReadIpConfig(bus, ip4PathValue.AsString(), kNmIp4Iface);
 
         DBusValue ip6PathValue;
-        if (m_bus.GetProperty(kNmService, devicePath, kNmDeviceIface, "Ip6Config", ip6PathValue))
-            device.ipv6 = ReadIpConfig(m_bus, ip6PathValue.AsString(), kNmIp6Iface);
+        if (bus.GetProperty(kNmService, devicePath, kNmDeviceIface, "Ip6Config", ip6PathValue))
+            device.ipv6 = ReadIpConfig(bus, ip6PathValue.AsString(), kNmIp6Iface);
 
         if (kind == NetworkDeviceKind::WiFi)
         {
             std::string activeApPath;
             DBusValue activeApValue;
-            if (m_bus.GetProperty(kNmService, devicePath, kNmWirelessIface, "ActiveAccessPoint", activeApValue))
+            if (bus.GetProperty(kNmService, devicePath, kNmWirelessIface, "ActiveAccessPoint", activeApValue))
                 activeApPath = activeApValue.AsString();
 
             DBusValue apsValue;
-            if (m_bus.GetProperty(kNmService, devicePath, kNmWirelessIface, "AccessPoints", apsValue))
+            if (bus.GetProperty(kNmService, devicePath, kNmWirelessIface, "AccessPoints", apsValue))
             {
                 for (auto& apPathValue : apsValue.Items())
                 {
@@ -254,16 +278,16 @@ void NetworkManagerClient::RefreshDevices()
                     ap.isActiveConnection = (apPath == activeApPath);
 
                     DBusValue ssidValue;
-                    if (m_bus.GetProperty(kNmService, apPath, kNmApIface, "Ssid", ssidValue))
+                    if (bus.GetProperty(kNmService, apPath, kNmApIface, "Ssid", ssidValue))
                         ap.ssid = BytesToString(ssidValue);
 
                     DBusValue strengthValue;
-                    if (m_bus.GetProperty(kNmService, apPath, kNmApIface, "Strength", strengthValue))
+                    if (bus.GetProperty(kNmService, apPath, kNmApIface, "Strength", strengthValue))
                         ap.strength = static_cast<std::uint8_t>(strengthValue.AsUInt());
 
                     DBusValue wpaValue, rsnValue;
-                    m_bus.GetProperty(kNmService, apPath, kNmApIface, "WpaFlags", wpaValue);
-                    m_bus.GetProperty(kNmService, apPath, kNmApIface, "RsnFlags", rsnValue);
+                    bus.GetProperty(kNmService, apPath, kNmApIface, "WpaFlags", wpaValue);
+                    bus.GetProperty(kNmService, apPath, kNmApIface, "RsnFlags", rsnValue);
                     ap.secured = AccessPointIsSecured(
                         static_cast<std::uint32_t>(wpaValue.AsUInt()),
                         static_cast<std::uint32_t>(rsnValue.AsUInt())
@@ -285,12 +309,12 @@ void NetworkManagerClient::RefreshDevices()
     }
 }
 
-void NetworkManagerClient::RefreshSavedConnections()
+void NetworkSnapshot::RefreshSavedConnections(DBusClient& bus)
 {
     m_savedConnections.clear();
 
     std::vector<DBusValue> reply;
-    if (!m_bus.Call(kNmService, kNmSettingsPath, kNmSettingsIface, "ListConnections", {}, &reply) || reply.empty())
+    if (!bus.Call(kNmService, kNmSettingsPath, kNmSettingsIface, "ListConnections", {}, &reply) || reply.empty())
         return;
 
     // Build a path -> active-connection map once, from the manager's
@@ -299,13 +323,13 @@ void NetworkManagerClient::RefreshSavedConnections()
     std::vector<std::pair<std::string, std::string>> activeBySettingsPath; // settingsPath -> activeConnectionPath
 
     DBusValue activeConnsValue;
-    if (m_bus.GetProperty(kNmService, kNmManagerPath, kNmManagerIface, "ActiveConnections", activeConnsValue))
+    if (bus.GetProperty(kNmService, kNmManagerPath, kNmManagerIface, "ActiveConnections", activeConnsValue))
     {
         for (auto& activePathValue : activeConnsValue.Items())
         {
             std::string activePath = activePathValue.AsString();
             DBusValue connValue;
-            if (m_bus.GetProperty(kNmService, activePath, kNmActiveIface, "Connection", connValue))
+            if (bus.GetProperty(kNmService, activePath, kNmActiveIface, "Connection", connValue))
                 activeBySettingsPath.emplace_back(connValue.AsString(), activePath);
         }
     }
@@ -317,7 +341,8 @@ void NetworkManagerClient::RefreshSavedConnections()
             continue;
 
         std::vector<DBusValue> settingsReply;
-        if (!m_bus.Call(kNmService, connPath, kNmConnectionIface, "GetSettings", {}, &settingsReply) || settingsReply.empty())
+        if (!bus.Call(kNmService, connPath, kNmConnectionIface, "GetSettings", {}, &settingsReply) ||
+            settingsReply.empty())
             continue;
 
         const DBusValue& settings = settingsReply.front();
@@ -347,6 +372,54 @@ void NetworkManagerClient::RefreshSavedConnections()
         [](const SavedConnection& a, const SavedConnection& b) { return a.id < b.id; });
 }
 
+}
+
+void NetworkManagerClient::Refresh()
+{
+    if (!m_bus.Available()) return;
+    if (m_asyncSnapshots && m_ops.IsBusy("snapshot"))
+    {
+        m_again = true;
+        return;
+    }
+    auto snapshot = std::make_shared<NetworkSnapshot>();
+    auto publish = [this, snapshot]
+    {
+        m_service = snapshot->online;
+        m_devices = std::move(snapshot->m_devices);
+        m_savedConnections = std::move(snapshot->m_savedConnections);
+        m_networkingEnabled = std::move(snapshot->m_networkingEnabled);
+        m_wirelessEnabled = std::move(snapshot->m_wirelessEnabled);
+        m_wwanEnabled = std::move(snapshot->m_wwanEnabled);
+    };
+    if (!m_asyncSnapshots)
+    {
+        snapshot->Read(m_bus);
+        publish();
+        return;
+    }
+    // The job owns only the snapshot and a private bus. Publish on the
+    // event loop and coalesce signals received during a slow refresh.
+    m_ops.Submit(
+        "snapshot",
+        [snapshot](DBusClient& bus)
+        {
+            snapshot->Read(bus);
+            return OperationResult{true, {}};
+        },
+        [this, publish](const OperationResult&)
+        {
+            publish();
+            if (m_changeHandler) m_changeHandler();
+            if (m_again)
+            {
+                m_again = false;
+                Refresh();
+            }
+        },
+        3);
+}
+
 const std::vector<NetworkDevice>& NetworkManagerClient::Devices() const
 {
     return m_devices;
@@ -361,43 +434,76 @@ bool NetworkManagerClient::NetworkingEnabled() const { return m_networkingEnable
 bool NetworkManagerClient::WirelessEnabled() const { return m_wirelessEnabled; }
 bool NetworkManagerClient::WwanEnabled() const { return m_wwanEnabled; }
 
-void NetworkManagerClient::SetAirplaneMode(bool enabled)
+// ---------------------------------------------------------------------
+// Operations, written once against an explicit D-Bus connection and an
+// explicit copy of the data they need.
+//
+// The window-facing methods further down run them two ways: the
+// synchronous ones on this client's own connection (kept for the
+// scripted harness and any caller that really can block), the *Async
+// ones on a worker thread's PRIVATE connection with a snapshot taken at
+// submission time. These functions touch no member of the client, which
+// is what makes the second use thread-safe: everything they read or
+// write is a parameter.
+// ---------------------------------------------------------------------
+
+namespace
 {
-    // "Airplane mode" here means "every NetworkManager-managed radio
-    // off" - enabled=true turns radios off, matching the usual
-    // physical-switch meaning of the phrase, which is the inverse of
-    // the WirelessEnabled/WwanEnabled property sense.
-    bool radiosOn = !enabled;
-    m_bus.SetProperty(kNmService, kNmManagerPath, kNmManagerIface, "WirelessEnabled", DBusValue::MakeBool(radiosOn));
-    m_bus.SetProperty(kNmService, kNmManagerPath, kNmManagerIface, "WwanEnabled", DBusValue::MakeBool(radiosOn));
+
+std::string OrUnknown(const std::string& error)
+{
+    return error.empty() ? std::string("unknown error") : error;
 }
 
-void NetworkManagerClient::SetWirelessEnabled(bool enabled)
+OperationResult NmSetRadios(DBusClient& bus, bool wifiOn, bool setWwan, bool wwanOn)
 {
-    m_bus.SetProperty(kNmService, kNmManagerPath, kNmManagerIface, "WirelessEnabled", DBusValue::MakeBool(enabled));
+    // Both radios are always attempted (as the synchronous version
+    // always did); the first failure is what gets reported.
+    std::string wifiError;
+    bool wifiOk = bus.SetProperty(kNmService, kNmManagerPath, kNmManagerIface, "WirelessEnabled", DBusValue::MakeBool(wifiOn), &wifiError);
+
+    std::string wwanError;
+    bool wwanOk = !setWwan || bus.SetProperty(kNmService, kNmManagerPath, kNmManagerIface, "WwanEnabled", DBusValue::MakeBool(wwanOn), &wwanError);
+
+    if (!wifiOk)
+        return OperationResult::Failure(std::string("Turning Wi-Fi ") + (wifiOn ? "on" : "off") + " failed: " + OrUnknown(wifiError));
+
+    if (!wwanOk)
+        return OperationResult::Failure("Changing mobile data failed: " + OrUnknown(wwanError));
+
+    return OperationResult::Success();
 }
 
-void NetworkManagerClient::RequestWiFiScan()
+OperationResult NmRequestWiFiScan(DBusClient& bus, const std::vector<std::string>& wifiDevicePaths)
 {
-    for (auto& device : m_devices)
+    std::string firstError;
+    bool any = false;
+
+    for (const std::string& path : wifiDevicePaths)
     {
-        if (device.kind != NetworkDeviceKind::WiFi)
-            continue;
+        std::string error;
 
-        m_bus.Call(kNmService, device.objectPath, kNmWirelessIface, "RequestScan",
-            { DBusValue::MakeDict({}) });
+        if (bus.Call(kNmService, path, kNmWirelessIface, "RequestScan", { DBusValue::MakeDict({}) }, nullptr, &error))
+            any = true;
+        else if (firstError.empty())
+            firstError = error;
     }
+
+    if (!wifiDevicePaths.empty() && !any)
+        return OperationResult::Failure("Scanning for networks failed: " + OrUnknown(firstError));
+
+    return OperationResult::Success();
 }
 
-bool NetworkManagerClient::HasUsableSavedSecret(const std::string& ssid)
+bool NmHasUsableSavedSecret(DBusClient& bus, const std::vector<SavedConnection>& savedConnections, const std::string& ssid)
 {
-    for (auto& saved : m_savedConnections)
+    for (auto& saved : savedConnections)
     {
         if (saved.type != "802-11-wireless")
             continue;
 
         std::vector<DBusValue> settingsReply;
-        if (!m_bus.Call(kNmService, saved.objectPath, kNmConnectionIface, "GetSettings", {}, &settingsReply) || settingsReply.empty())
+        if (!bus.Call(kNmService, saved.objectPath, kNmConnectionIface, "GetSettings", {}, &settingsReply) || settingsReply.empty())
             continue;
 
         const DBusValue& wifiSection = settingsReply.front().Get("802-11-wireless");
@@ -410,7 +516,7 @@ bool NetworkManagerClient::HasUsableSavedSecret(const std::string& ssid)
         // own header comment for why those are deliberately separate
         // calls).
         std::vector<DBusValue> secretsReply;
-        if (!m_bus.Call(kNmService, saved.objectPath, kNmConnectionIface, "GetSecrets",
+        if (!bus.Call(kNmService, saved.objectPath, kNmConnectionIface, "GetSecrets",
                 { DBusValue::MakeString("802-11-wireless-security") }, &secretsReply) || secretsReply.empty())
             return false;
 
@@ -421,7 +527,8 @@ bool NetworkManagerClient::HasUsableSavedSecret(const std::string& ssid)
     return false; // no saved connection at all for this SSID
 }
 
-void NetworkManagerClient::ConnectToAccessPoint(
+OperationResult NmConnectToAccessPoint(
+    DBusClient& bus, const std::vector<SavedConnection>& savedConnections,
     const std::string& devicePath, const std::string& apPath,
     const std::string& ssid, const std::string& password)
 {
@@ -429,13 +536,13 @@ void NetworkManagerClient::ConnectToAccessPoint(
     // exact SSID, exactly like clicking a known network in nm-applet
     // does - it carries over any previously-entered credentials
     // rather than asking again.
-    for (auto& saved : m_savedConnections)
+    for (auto& saved : savedConnections)
     {
         if (saved.type != "802-11-wireless")
             continue;
 
         std::vector<DBusValue> settingsReply;
-        if (!m_bus.Call(kNmService, saved.objectPath, kNmConnectionIface, "GetSettings", {}, &settingsReply) || settingsReply.empty())
+        if (!bus.Call(kNmService, saved.objectPath, kNmConnectionIface, "GetSettings", {}, &settingsReply) || settingsReply.empty())
             continue;
 
         const DBusValue& wifiSection = settingsReply.front().Get("802-11-wireless");
@@ -495,13 +602,18 @@ void NetworkManagerClient::ConnectToAccessPoint(
 
                 topLevel["802-11-wireless-security"] = DBusValue::MakeVariant(DBusValue::MakeDict(std::move(securitySection)));
 
-                m_bus.Call(kNmService, saved.objectPath, kNmConnectionIface, "Update",
-                    { DBusValue::MakeDict(std::move(topLevel)) });
+                std::string updateError;
+                if (!bus.Call(kNmService, saved.objectPath, kNmConnectionIface, "Update",
+                        { DBusValue::MakeDict(std::move(topLevel)) }, nullptr, &updateError))
+                    return OperationResult::Failure("Saving the new password failed: " + (updateError.empty() ? std::string("unknown error") : updateError));
             }
 
-            m_bus.Call(kNmService, kNmManagerPath, kNmManagerIface, "ActivateConnection",
-                { DBusValue::MakeObjectPath(saved.objectPath), DBusValue::MakeObjectPath(devicePath), DBusValue::MakeObjectPath(apPath) });
-            return;
+            std::string activateError;
+            bool activated = bus.Call(kNmService, kNmManagerPath, kNmManagerIface, "ActivateConnection",
+                { DBusValue::MakeObjectPath(saved.objectPath), DBusValue::MakeObjectPath(devicePath), DBusValue::MakeObjectPath(apPath) },
+                nullptr, &activateError);
+            return activated ? OperationResult::Success("Connecting to " + ssid)
+                             : OperationResult::Failure("Connecting to " + ssid + " failed: " + (activateError.empty() ? std::string("unknown error") : activateError));
         }
     }
 
@@ -532,38 +644,218 @@ void NetworkManagerClient::ConnectToAccessPoint(
         topLevel.emplace("802-11-wireless-security", DBusValue::MakeVariant(DBusValue::MakeDict(std::move(securitySection))));
     }
 
-    m_bus.Call(kNmService, kNmManagerPath, kNmManagerIface, "AddAndActivateConnection",
+    std::string addError;
+    bool added = bus.Call(kNmService, kNmManagerPath, kNmManagerIface, "AddAndActivateConnection",
         { DBusValue::MakeDict(std::move(topLevel)),
-          DBusValue::MakeObjectPath(devicePath), DBusValue::MakeObjectPath(apPath) });
+          DBusValue::MakeObjectPath(devicePath), DBusValue::MakeObjectPath(apPath) },
+        nullptr, &addError);
+    return added ? OperationResult::Success("Connecting to " + ssid)
+                 : OperationResult::Failure("Connecting to " + ssid + " failed: " + (addError.empty() ? std::string("unknown error") : addError));
+}
+
+OperationResult NmActivateSavedConnection(DBusClient& bus, const std::string& connectionPath, const std::string& devicePath)
+{
+    std::string error;
+    bool ok = bus.Call(kNmService, kNmManagerPath, kNmManagerIface, "ActivateConnection",
+        { DBusValue::MakeObjectPath(connectionPath), DBusValue::MakeObjectPath(devicePath), DBusValue::MakeObjectPath("/") },
+        nullptr, &error);
+
+    return ok ? OperationResult::Success("Connecting") : OperationResult::Failure("Connecting failed: " + OrUnknown(error));
+}
+
+OperationResult NmDeactivateConnection(DBusClient& bus, const std::vector<SavedConnection>& savedConnections, const std::string& connectionPath)
+{
+    for (auto& saved : savedConnections)
+    {
+        if (saved.objectPath == connectionPath && !saved.activeConnectionPath.empty())
+        {
+            std::string error;
+            bool ok = bus.Call(kNmService, kNmManagerPath, kNmManagerIface, "DeactivateConnection",
+                { DBusValue::MakeObjectPath(saved.activeConnectionPath) }, nullptr, &error);
+
+            return ok ? OperationResult::Success("Disconnected") : OperationResult::Failure("Disconnecting failed: " + OrUnknown(error));
+        }
+    }
+
+    return OperationResult::Success(); // nothing active to deactivate
+}
+
+OperationResult NmForgetConnection(DBusClient& bus, const std::string& connectionPath)
+{
+    std::string error;
+    bool ok = bus.Call(kNmService, connectionPath, kNmConnectionIface, "Delete", {}, nullptr, &error);
+
+    return ok ? OperationResult::Success("Network forgotten") : OperationResult::Failure("Forgetting the network failed: " + OrUnknown(error));
+}
+
+OperationResult NmDisconnectDevice(DBusClient& bus, const std::string& devicePath)
+{
+    std::string error;
+    bool ok = bus.Call(kNmService, devicePath, kNmDeviceIface, "Disconnect", {}, nullptr, &error);
+
+    return ok ? OperationResult::Success("Disconnected") : OperationResult::Failure("Disconnecting failed: " + OrUnknown(error));
+}
+
+std::vector<std::string> WiFiDevicePaths(const std::vector<NetworkDevice>& devices)
+{
+    std::vector<std::string> paths;
+
+    for (auto& device : devices)
+    {
+        if (device.kind == NetworkDeviceKind::WiFi)
+            paths.push_back(device.objectPath);
+    }
+
+    return paths;
+}
+
+}
+
+// --- synchronous versions: same behaviour as always, on this client's own connection ---
+
+void NetworkManagerClient::SetAirplaneMode(bool enabled)
+{
+    // "Airplane mode" here means "every NetworkManager-managed radio
+    // off" - enabled=true turns radios off, matching the usual
+    // physical-switch meaning of the phrase, which is the inverse of
+    // the WirelessEnabled/WwanEnabled property sense.
+    NmSetRadios(m_bus, !enabled, true, !enabled);
+}
+
+void NetworkManagerClient::SetWirelessEnabled(bool enabled)
+{
+    NmSetRadios(m_bus, enabled, false, false);
+}
+
+void NetworkManagerClient::RequestWiFiScan()
+{
+    NmRequestWiFiScan(m_bus, WiFiDevicePaths(m_devices));
+}
+
+bool NetworkManagerClient::HasUsableSavedSecret(const std::string& ssid)
+{
+    return NmHasUsableSavedSecret(m_bus, m_savedConnections, ssid);
+}
+
+void NetworkManagerClient::ConnectToAccessPoint(
+    const std::string& devicePath, const std::string& apPath,
+    const std::string& ssid, const std::string& password)
+{
+    NmConnectToAccessPoint(m_bus, m_savedConnections, devicePath, apPath, ssid, password);
 }
 
 void NetworkManagerClient::ActivateSavedConnection(const std::string& connectionPath, const std::string& devicePath)
 {
-    m_bus.Call(kNmService, kNmManagerPath, kNmManagerIface, "ActivateConnection",
-        { DBusValue::MakeObjectPath(connectionPath), DBusValue::MakeObjectPath(devicePath), DBusValue::MakeObjectPath("/") });
+    NmActivateSavedConnection(m_bus, connectionPath, devicePath);
 }
 
 void NetworkManagerClient::DeactivateConnection(const std::string& connectionPath)
 {
-    for (auto& saved : m_savedConnections)
-    {
-        if (saved.objectPath == connectionPath && !saved.activeConnectionPath.empty())
-        {
-            m_bus.Call(kNmService, kNmManagerPath, kNmManagerIface, "DeactivateConnection",
-                { DBusValue::MakeObjectPath(saved.activeConnectionPath) });
-            return;
-        }
-    }
+    NmDeactivateConnection(m_bus, m_savedConnections, connectionPath);
 }
 
 void NetworkManagerClient::ForgetConnection(const std::string& connectionPath)
 {
-    m_bus.Call(kNmService, connectionPath, kNmConnectionIface, "Delete", {});
+    NmForgetConnection(m_bus, connectionPath);
 }
 
 void NetworkManagerClient::DisconnectDevice(const std::string& devicePath)
 {
-    m_bus.Call(kNmService, devicePath, kNmDeviceIface, "Disconnect", {});
+    NmDisconnectDevice(m_bus, devicePath);
+}
+
+// --- asynchronous versions: worker thread, private connection, snapshot of the data ---
+
+// Lanes (see OperationWorker): connection work, radio/scan toggles, and
+// the secret lookup - which can wait on a keyring prompt, i.e. on the
+// user - never queue behind each other.
+constexpr int kRadioLane = 1;
+constexpr int kSecretLane = 2;
+
+std::string NetworkManagerClient::DeviceKey(const std::string& devicePath) { return "device:" + devicePath; }
+std::string NetworkManagerClient::ConnectionKey(const std::string& connectionPath) { return "connection:" + connectionPath; }
+std::string NetworkManagerClient::RadioKey() { return "radio"; }
+std::string NetworkManagerClient::ScanKey() { return "scan"; }
+
+bool NetworkManagerClient::IsBusy(const std::string& key) const { return m_ops.IsBusy(key); }
+bool NetworkManagerClient::AnyOperationPending() const { return m_ops.Busy(); }
+int NetworkManagerClient::OperationFd() const { return m_ops.Fd(); }
+void NetworkManagerClient::DispatchOperations() { m_ops.Dispatch(); }
+
+bool NetworkManagerClient::SetAirplaneModeAsync(bool enabled, Completion done)
+{
+    return m_ops.Submit(RadioKey(), [enabled](DBusClient& bus) { return NmSetRadios(bus, !enabled, true, !enabled); }, std::move(done), kRadioLane);
+}
+
+bool NetworkManagerClient::SetWirelessEnabledAsync(bool enabled, Completion done)
+{
+    return m_ops.Submit(RadioKey(), [enabled](DBusClient& bus) { return NmSetRadios(bus, enabled, false, false); }, std::move(done), kRadioLane);
+}
+
+bool NetworkManagerClient::RequestWiFiScanAsync(Completion done)
+{
+    std::vector<std::string> paths = WiFiDevicePaths(m_devices);
+    return m_ops.Submit(ScanKey(), [paths](DBusClient& bus) { return NmRequestWiFiScan(bus, paths); }, std::move(done), kRadioLane);
+}
+
+bool NetworkManagerClient::HasUsableSavedSecretAsync(const std::string& ssid, std::function<void(bool usable)> done)
+{
+    // The secret lookup can wait on a keyring/secret-agent prompt, i.e.
+    // on the user - the worst thing to do on the UI thread. `usable`
+    // is delivered through the result's ok flag.
+    std::vector<SavedConnection> saved = m_savedConnections;
+
+    return m_ops.Submit("secret:" + ssid,
+        [saved, ssid](DBusClient& bus)
+        {
+            return NmHasUsableSavedSecret(bus, saved, ssid) ? OperationResult::Success() : OperationResult::Failure(std::string());
+        },
+        [done = std::move(done)](const OperationResult& result) { if (done) done(result.ok); },
+        kSecretLane);
+}
+
+bool NetworkManagerClient::ConnectToAccessPointAsync(
+    const std::string& devicePath, const std::string& apPath,
+    const std::string& ssid, const std::string& password, Completion done)
+{
+    std::vector<SavedConnection> saved = m_savedConnections;
+
+    return m_ops.Submit(DeviceKey(devicePath),
+        [saved, devicePath, apPath, ssid, password](DBusClient& bus)
+        {
+            return NmConnectToAccessPoint(bus, saved, devicePath, apPath, ssid, password);
+        },
+        std::move(done));
+}
+
+bool NetworkManagerClient::ActivateSavedConnectionAsync(const std::string& connectionPath, const std::string& devicePath, Completion done)
+{
+    return m_ops.Submit(ConnectionKey(connectionPath),
+        [connectionPath, devicePath](DBusClient& bus) { return NmActivateSavedConnection(bus, connectionPath, devicePath); },
+        std::move(done));
+}
+
+bool NetworkManagerClient::DeactivateConnectionAsync(const std::string& connectionPath, Completion done)
+{
+    std::vector<SavedConnection> saved = m_savedConnections;
+
+    return m_ops.Submit(ConnectionKey(connectionPath),
+        [saved, connectionPath](DBusClient& bus) { return NmDeactivateConnection(bus, saved, connectionPath); },
+        std::move(done));
+}
+
+bool NetworkManagerClient::ForgetConnectionAsync(const std::string& connectionPath, Completion done)
+{
+    return m_ops.Submit(ConnectionKey(connectionPath),
+        [connectionPath](DBusClient& bus) { return NmForgetConnection(bus, connectionPath); },
+        std::move(done));
+}
+
+bool NetworkManagerClient::DisconnectDeviceAsync(const std::string& devicePath, Completion done)
+{
+    return m_ops.Submit(DeviceKey(devicePath),
+        [devicePath](DBusClient& bus) { return NmDisconnectDevice(bus, devicePath); },
+        std::move(done));
 }
 
 void NetworkManagerClient::SetChangeHandler(ChangeHandler handler)

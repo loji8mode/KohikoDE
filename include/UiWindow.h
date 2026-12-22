@@ -8,6 +8,7 @@
 
 #include <X11/Xlib.h>
 #include <X11/Xft/Xft.h>
+#include <cairo/cairo.h>
 
 #include <chrono>
 #include <cstdint>
@@ -38,10 +39,14 @@ public:
     UiWindow(const UiWindow&) = delete;
     UiWindow& operator=(const UiWindow&) = delete;
 
-    bool Create(const std::string& title, const std::string& wmClass, int width, int height);
+    bool Create(const std::string& title, const std::string& wmClass, int width, int height, ::Window parent = 0,
+                Display* shared = nullptr);
 
     // Ownership of the whole widget tree - Redraw() draws `root` and
     // every descendant; input events are hit-tested against it.
+    bool KeyboardFocus() const { return m_tab >= 0; }
+    bool Focused(const Widget& widget) const;
+    bool Hover(const Widget& widget) const { return widget.bounds.Contains(m_pointer); }
     void SetRoot(std::unique_ptr<Widget> root);
     Widget* Root() const { return m_root.get(); }
 
@@ -75,6 +80,7 @@ public:
     // AppInstanceLock) exposes exactly the Fd()/Dispatch() shape this
     // is meant for - e.g. `window.WatchFd(bus.Fd(), [&]{ bus.Dispatch(); });`
     void WatchFd(int fd, FdCallback callback);
+    void UnwatchFd(int fd);
 
     using TimerCallback = std::function<void()>;
 
@@ -95,7 +101,19 @@ public:
     // this window runs - what level meters and the Bluetooth/Wi-Fi
     // "scanning..." spinner animation use, since neither has an fd of
     // its own to wait on.
-    void SetInterval(int intervalMs, TimerCallback callback);
+    // Opaque handle for CancelInterval().
+    using TimerId = std::size_t;
+
+    TimerId SetInterval(int intervalMs, TimerCallback callback);
+
+    // Stops a timer registered with SetInterval(): it never fires
+    // again. Safe to call from inside any callback, including that
+    // timer's own (it is only flagged here and erased by Run() once it
+    // is done iterating). This is what lets a window run a timer ONLY
+    // while there is something for it to do - a toast on screen, an
+    // operation in flight - instead of waking the process 10 times a
+    // second for as long as the window exists.
+    void CancelInterval(TimerId id);
 
     // Called for every X event Run()'s own loop sees, right after this
     // window's own HandleEvent() - regardless of which window the
@@ -123,9 +141,11 @@ public:
     // outright - see ClearFocus()'s comment). See e.g. AudioWindow's
     // throttled-rebuild timer for the pattern this is meant to
     // support.
+    bool Pressed() const { return m_pressedWidget != nullptr; }
     bool IsInteracting() const { return m_pressedWidget != nullptr || m_focusedWidget != nullptr; }
 
     void Run();
+    void RunModal(::Window parent, EditClipboard& clipboard);
     void Quit() { m_running = false; }
 
     // Brings this window to the front and gives it input focus -
@@ -137,16 +157,21 @@ public:
 
     void FillRect(const Rect& rect, std::uint32_t colorHex);
     void FillRoundedRect(const Rect& rect, std::uint32_t colorHex, int radius);
-    void DrawBorder(const Rect& rect, std::uint32_t colorHex, int thickness = 1);
+    void DrawBorder(const Rect& rect, std::uint32_t colorHex, int thickness = 1, int radius = 4);
     void DrawText(int x, int baseline, const std::string& utf8Text, std::uint32_t colorHex);
+    enum class TextStyle { Body, Heading, Title, Secondary };
+    void DrawStyled(const Rect&, const std::string&, std::uint32_t, TextStyle);
     void DrawTextClipped(const Rect& rect, const std::string& utf8Text, std::uint32_t colorHex, Label::Align align);
-    void DrawIcon(const Rect& rect, const std::string& iconName);
+    void DrawIcon(const Rect& rect, const std::string& iconName, bool application = false);
+    void CopyImage(Pixmap source, const Rect& rect);
+    cairo_t* PaintContext() const;
     void SetClip(const Rect& rect);
     void ClearClip();
 
     int TextWidth(const std::string& utf8Text) const { return m_font.TextWidth(utf8Text); }
     int TextHeight() const { return m_font.Height(); }
     int TextAscent() const { return m_font.Ascent(); }
+    const std::string& FontPattern() const { return m_fontPattern; }
     Font& GetFont() { return m_font; }
 
     Display* GetDisplay() const { return m_display; }
@@ -180,12 +205,25 @@ public:
 private:
 
     void Redraw();
+    std::vector<Widget*> Controls() const;
+    void Edit(const EditKey&, const XKeyEvent&, const std::string& paste = {});
+    XIM m_im = nullptr;
+    XIC m_ic = nullptr;
+    EditClipboard m_clip;
+    int m_tab = -1;
+    std::string m_tip;
+    TimerId m_tipTimer = 0;
+    void HideTip();
+    Point m_pointer{-1, -1};
+    std::vector<Rect> m_clips;
+    void ApplyClip();
     void HandleEvent(XEvent& event);
     void ResizeBacking(int width, int height);
 
     struct FdWatch { int fd; FdCallback callback; };
-    struct Timer { std::chrono::milliseconds interval; std::chrono::steady_clock::time_point next; TimerCallback callback; };
+    struct Timer { std::chrono::milliseconds interval; std::chrono::steady_clock::time_point next; TimerCallback callback; TimerId id; bool cancelled; };
 
+    bool m_borrowed = false;
     Display* m_display = nullptr;
     int m_screen = 0;
     ::Window m_window = 0;
@@ -195,7 +233,10 @@ private:
     Visual* m_visual = nullptr;
     Colormap m_colormap = 0;
 
-    Font m_font;
+    Font m_font, m_headingFont, m_titleFont, m_secondaryFont;
+    int m_configWatch = -1;
+    std::string m_fontPattern;
+    void ReadTheme();
     UiTheme m_theme;
     std::unique_ptr<UiIconCache> m_iconCache;
 
@@ -217,6 +258,7 @@ private:
 
     std::vector<FdWatch> m_fdWatches;
     std::vector<Timer> m_timers;
+    TimerId m_nextTimerId = 1;
     ResizeHandler m_resizeHandler;
     EventHandler m_extraEventHandler;
 

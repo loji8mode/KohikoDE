@@ -1,17 +1,28 @@
 #pragma once
 
+#include "Applications.h"
+#include "AutostartPlan.h"
+#include "TextEdit.h"
 #include "ConfigSchema.h"
 #include "ConfigWriter.h"
 #include "Font.h"
+#include "WindowRuleDraft.h"
 #include "Types.h"
+#include "NotificationPreferences.h"
 
 #include <X11/Xlib.h>
 
+#include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace Kohiko
 {
+class OperationWorker;
+class UiIconCache;
+struct WallpaperThumbnail;
+class Config;
 
 // Kohiko Settings: the GUI half of "Configuration GUI" from the spec.
 // Unlike every other Kohiko-drawn window (Bar/Launcher/Notepad/
@@ -74,10 +85,17 @@ private:
     // Which sub-control of a structured row a raw block's caretRow/
     // caretCol refer to - only meaningful while the focused
     // RawBlockPanel has kind != RawText (see RawBlockPanel::Kind and
-    // LayoutAndDrawStructuredBlock()). Action isn't included here:
-    // it's a click-to-cycle button (mirroring CycleEnumField()), not
-    // a text cell, so it never holds the caret.
-    enum class StructuredCell { Class, Instance, Title, Output, Workspace };
+    // LayoutAndDrawStructuredBlock()). A window rule's Horizontal/
+    // Vertical/Mode choices aren't included here: they're click-to-cycle
+    // buttons (mirroring CycleEnumField()), not text cells, so they
+    // never hold the caret.
+    //
+    // Class is a window rule's first selector cell: the application key
+    // (`app:`), or - for a hand-written legacy rule that uses it - the
+    // `class:` substring; see WindowRuleDraft::firstCellIsClass(). Role is
+    // the window kind's `role:` text (a window rule's second line; its
+    // `type:` choice is a click-to-cycle button like Horizontal/Vertical).
+    enum class StructuredCell { Class, Instance, Title, Role, Output, Workspace };
 
     struct RawBlockPanel
     {
@@ -116,12 +134,16 @@ private:
         // Unused (left empty) for a RawText panel.
         struct RowRects
         {
-            Rect actionRect{};     // WindowRule only
-            Rect classRect{};      // WindowRule only
-            Rect instanceRect{};   // WindowRule only
-            Rect titleRect{};      // WindowRule only
-            Rect outputRect{};     // Monitor only
-            Rect workspaceRect{};  // WindowRule (only when its action is Workspace) and Monitor
+            Rect classRect{};       // WindowRule only: the application (app:/class:) cell
+            Rect instanceRect{};    // WindowRule only
+            Rect titleRect{};       // WindowRule only
+            Rect roleRect{};        // WindowRule only: the window kind's role: text cell
+            Rect typeRect{};        // WindowRule only: click-to-cycle Any/normal/dialog/utility/...
+            Rect horizontalRect{};  // WindowRule only: click-to-cycle Default/Left/Right
+            Rect verticalRect{};    // WindowRule only: click-to-cycle Default/Top/Bottom
+            Rect modeRect{};        // WindowRule only: click-to-cycle Default/Tiled/Floating/Fullscreen
+            Rect outputRect{};      // Monitor only
+            Rect workspaceRect{};   // WindowRule and Monitor
             Rect removeRect{};
         };
         std::vector<RowRects> rowRects;
@@ -131,27 +153,8 @@ private:
         Rect textAreaRect{}; // RawText panels only
     };
 
-    // A windowrule= line's structured fields, parsed leniently from
-    // (and re-serialized exactly back to) one RawBlockPanel::lines
-    // entry - see ParseWindowRuleDraft()/SerializeWindowRuleDraft().
-    // Deliberately its own lightweight, tolerant-of-partial-input type
-    // rather than reusing WindowRule::Parse() directly: that parser
-    // lowercases pattern values (correct for matching at runtime, but
-    // it would silently mangle whatever case the user is mid-typing
-    // here) and rejects anything incomplete outright, whereas a row
-    // being actively edited is expected to pass through invalid
-    // in-between states (e.g. no selector at all yet).
-    struct WindowRuleDraft
-    {
-        int actionIndex = 1; // index into kWindowRuleActionTokens; 1 = "tile"
-        std::string workspaceText; // digits typed after "workspace:" - only meaningful when actionIndex names the Workspace action
-        std::string classText;
-        std::string instanceText;
-        std::string titleText;
-    };
-
     // A monitor= line's structured fields - see WindowRuleDraft's
-    // comment above for why this exists instead of MonitorRule::Parse().
+    // comment (WindowRuleDraft.h) for why this exists instead of MonitorRule::Parse().
     struct MonitorRuleDraft
     {
         std::string outputText;
@@ -222,9 +225,85 @@ private:
         int clickX) const;
 
     void InsertCodepoint(const std::string& utf8Codepoint);
-    void HandleFieldKey(const XKeyEvent& event, KeySym keysym, const std::string& typed);
+    void EditValue(const EditKey& key, const XKeyEvent& event, bool pasted = false);
+    void DrawInput(const Rect& rect, const std::string& value, int start, int baseline, size_t caret);
+    void DrawSearch(int x, int& y, int width);
+    void DrawNotifications(int x, int& y, int width);
+    bool NotificationsVisible() const;
+    bool HandleNotificationSettingsClick(Point point);
+    void LoadNotificationSettings();
+    bool SaveNotificationSettings(const std::string& appId);
+    void ChooseColor(Field& field);
+    bool IsInteractiveField(const Field& field) const;
+    std::string InteractiveSummary(const Field& field) const;
+    void EditInteractiveField(Field& field);
+    Field& Setting(const std::string& key);
+    void StageSetting(const std::string& key, std::string value);
+    void InteractiveButton(Rect rect, const std::string& label, std::function<void()> action, bool enabled = true);
+    void DrawKeyboardLayouts(int x, int& y, int width);
+    void EditKeyboardSwitch(Field& field);
+    std::string KeyboardSwitchSummary(const Field& field) const;
+    void ChangeKeyboardLayout(int index, int operation);
+    int SettingsWorkspaceCount();
+    void DrawKeybindings(int x, int& y, int width);
+    void ManageKeybindings();
+    void RestoreKeybindings();
+    std::string KeybindingConflict(const RawBlockPanel& panel);
+    void EditMouseBinding(Field& field);
+    bool m_advancedKeybindings = false;
+    void DrawAutostart(int x, int& y, int width);
+    void LoadStartupApps();
+    struct StartupRow
+    {
+        StartupEntry entry;
+        int index = -1;
+        std::string legacyKey;
+        bool editable = true;
+    };
+    std::vector<StartupRow> StartupRows();
+    void EditStartup(std::optional<StartupRow> row, bool custom = false);
+    void SetStartup(const StartupRow& row, std::optional<StartupEntry> entry);
+    bool m_advancedStartup = false, m_loadingStartupApps = false, m_startupAppsLoaded = false;
+    std::vector<IndexedApp> m_startupApps;
+    std::unique_ptr<OperationWorker> m_settingsWorker;
+    std::unique_ptr<UiIconCache> m_settingsIcons;
+    void DrawWallpaper(int x, int& y, int width);
+    void DrawWallpaperOverrides(int x, int& y, int width, bool workspace);
+    void EditWallpaperOverride(bool workspace, const std::string& target, bool editMode);
+    void ClearWallpaperOverride(bool workspace, const std::string& target);
+    std::string m_wallpaperMonitor, m_wallpaperWorkspace, m_wallpaperPreviewPath;
+    std::vector<std::string> m_wallpaperOutputs;
+    std::shared_ptr<WallpaperThumbnail> m_wallpaperPreview;
+    bool m_wallpaperOutputsLoaded = false;
+    bool m_advancedWallpaper = false;
+    struct InteractiveAction { Rect rect; std::function<void()> use; };
+    std::vector<InteractiveAction> m_interactiveActions;
+    std::string m_xkbRules;
+    TextEdit m_edit;
+    EditClipboard m_clip;
+    Pixmap m_frame = 0;
+    Rect m_rebuild{};
+    struct LocationAction { Rect rect; std::string key, path; };
+    std::vector<LocationAction> m_locationActions;
+    Rect m_addFolder{}, m_addExclusion{}, m_searchAdvancedRect{}, m_generalAdvancedRect{};
+    bool m_searchAdvanced = false, m_generalAdvanced = false;
+    int m_focusedAction = -1;
+    std::vector<Rect> KeyboardActions() const;
+    std::vector<std::string> LocationPaths(const std::string& key) const;
+    void SetLocationPaths(const std::string& key, const std::vector<std::string>& paths);
+    void DrawSwitch(Rect rect, bool enabled);
+    void ConfigureTheme(const Config& config);
+    std::vector<std::string> m_locations;
+    struct NotificationHit { Rect rect; std::string app; };
+    std::vector<NotificationApp> m_notificationApps;
+    std::vector<NotificationHit> m_notificationHits;
+    NotificationPreferences m_notificationPrefs;
+    std::string m_notificationStatus;
+    Rect m_notificationPreview, m_notificationRestore;
+    std::string m_value;
+    int m_start = 0;
+    bool m_selecting = false;
     void HandleRawBlockKey(const XKeyEvent& event, KeySym keysym, const std::string& typed);
-    void HandleSearchKey(const XKeyEvent& event, KeySym keysym, const std::string& typed);
 
     // Structured windowrule=/monitor= editing (panel.kind != RawText)
     // - see RawBlockPanel::Kind's comment and LayoutAndDrawStructuredBlock().
@@ -239,10 +318,9 @@ private:
     std::string StructuredCellText(const RawBlockPanel& panel, std::size_t row, StructuredCell cell) const;
     void SetStructuredCellText(RawBlockPanel& panel, std::size_t row, StructuredCell cell, const std::string& value);
 
-    // The text-cell Tab order for `panel.lines[row]` - Class/
-    // Instance/Title (+ Workspace, only when that row's action is
-    // "Workspace") for a WindowRule panel, or Output/Workspace for a
-    // Monitor one. Used by both MoveStructuredFocus() and mouse-click
+    // The text-cell Tab order for `panel.lines[row]` - Class(app)/
+    // Instance/Title/Workspace for a WindowRule panel, or Output/
+    // Workspace for a Monitor one. Used by both MoveStructuredFocus() and mouse-click
     // handling to agree on the same set of tabbable cells.
     std::vector<StructuredCell> StructuredCellOrder(const RawBlockPanel& panel, std::size_t row) const;
 
@@ -251,10 +329,12 @@ private:
     // the adjacent row when it runs off either end of the current one.
     void MoveStructuredFocus(RawBlockPanel& panel, int direction);
 
-    // Advances a row's action to the next entry in kWindowRuleActionTokens
-    // (WindowRule panels only) - the click-to-cycle button mirrors
-    // CycleEnumField()'s own interaction model.
-    void CycleStructuredAction(RawBlockPanel& panel, std::size_t row);
+    // Advances one of a window rule row's click-to-cycle choices -
+    // `which`: 0 Horizontal (Default/Left/Right), 1 Vertical (Default/
+    // Top/Bottom), 2 Mode (Default/Tiled/Floating/Fullscreen) - to its
+    // next value, wrapping back to Default. (WindowRule panels only;
+    // mirrors CycleEnumField()'s own interaction model.)
+    void CycleStructuredChoice(RawBlockPanel& panel, std::size_t row, int which);
 
     // A single freshly-created row for "+ Add rule"/"+ Add monitor
     // rule" - "tile" with no selector yet for WindowRule (matching
@@ -264,12 +344,11 @@ private:
     // into the old raw-text editor was.
     std::string DefaultStructuredLine(RawBlockPanel::Kind kind) const;
 
-    WindowRuleDraft ParseWindowRuleDraft(const std::string& line) const;
-    std::string SerializeWindowRuleDraft(const WindowRuleDraft& draft) const;
     MonitorRuleDraft ParseMonitorRuleDraft(const std::string& line) const;
     std::string SerializeMonitorRuleDraft(const MonitorRuleDraft& draft) const;
 
-    void ToggleBoolField(Field& field) const;
+    void ToggleBoolField(Field& field);
+    bool FileSearchEnabled() const;
     void CycleEnumField(Field& field) const;
 
     void ValidateField(Field& field) const;
@@ -289,9 +368,13 @@ private:
     // a change actually applied. Fields with a validation error are
     // left exactly as typed (and still flagged) rather than being
     // silently dropped or blocking the fields that *did* validate.
-    void Save();
+    bool DefaultsVisible() const;
+    void LoadDefaults();
+    void SaveDefaults();
+    void DrawDefaults(int x, int& y, int width);
+    bool Save(Field* immediate = nullptr);
     void ResetVisibleToDefault();
-    void ReloadRunningKohiko() const;
+    bool ReloadRunningKohiko(const char* action = "reload", std::string* result = nullptr) const;
     void ShowStatus(const std::string& message);
 
     // --- layout & drawing -----------------------------------------------------------
@@ -319,7 +402,7 @@ private:
     // selected category's fields, or (while m_searchText is non-empty)
     // every field/panel anywhere matching it. What Reset to Default
     // and the layout pass both iterate.
-    std::vector<Field*> VisibleFields();
+    std::vector<Field*> VisibleFields(bool advanced = false);
     std::vector<RawBlockPanel*> VisibleRawBlocks();
 
     static std::string HumanizeKey(const std::string& key);
@@ -333,6 +416,7 @@ private:
     ::Window m_window = 0;
     GC m_gc = nullptr;
     Font m_font;
+    Font m_titleFont;
     Font m_boldFont; // section/category headings - see Initialize()
     XftDraw* m_xftDraw = nullptr;
     XIM m_xim = nullptr;
@@ -349,6 +433,11 @@ private:
 
     // --- content -----------------------------------------------------------------
 
+    struct AppHit { Rect rect; int row; int option; };
+    std::vector<Applications::Choice> m_defaults;
+    std::vector<std::string> m_selectedHandlers;
+    std::vector<AppHit> m_appHits;
+    int m_expandedHandler = -1;
     std::vector<Category> m_categories;
     std::vector<Field> m_fields;
     std::vector<RawBlockPanel> m_rawBlocks;
@@ -389,6 +478,7 @@ private:
 
     // --- colors (same palette convention as Bar/Notepad/LockScreen) ----------------
 
+    unsigned long m_accentTextPixel = 0;
     unsigned long m_backgroundPixel = 0;
     unsigned long m_panelPixel = 0;
     unsigned long m_foregroundPixel = 0;

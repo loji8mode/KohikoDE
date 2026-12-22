@@ -25,14 +25,23 @@ void XAtoms::Initialize()
 
     NET_ACTIVE_WINDOW        = XInternAtom(display, "_NET_ACTIVE_WINDOW", False);
     NET_WM_STATE             = XInternAtom(display, "_NET_WM_STATE", False);
+    NET_WM_STATE_MAXIMIZED_VERT = XInternAtom(display, "_NET_WM_STATE_MAXIMIZED_VERT", False);
+    NET_WM_STATE_MAXIMIZED_HORZ = XInternAtom(display, "_NET_WM_STATE_MAXIMIZED_HORZ", False);
+    NET_WM_STATE_MODAL = XInternAtom(display, "_NET_WM_STATE_MODAL", False);
+    NET_WM_STATE_ABOVE = XInternAtom(display, "_NET_WM_STATE_ABOVE", False);
+    NET_WM_STATE_HIDDEN = XInternAtom(display, "_NET_WM_STATE_HIDDEN", False);
+    WM_CHANGE_STATE = XInternAtom(display, "WM_CHANGE_STATE", False);
+    WM_STATE = XInternAtom(display, "WM_STATE", False);
     NET_WM_STATE_FULLSCREEN  = XInternAtom(display, "_NET_WM_STATE_FULLSCREEN", False);
     NET_CURRENT_DESKTOP      = XInternAtom(display, "_NET_CURRENT_DESKTOP", False);
+    NET_NUMBER_OF_DESKTOPS   = XInternAtom(display, "_NET_NUMBER_OF_DESKTOPS", False);
     NET_WM_DESKTOP           = XInternAtom(display, "_NET_WM_DESKTOP", False);
     NET_WM_NAME              = XInternAtom(display, "_NET_WM_NAME", False);
     NET_WM_PID               = XInternAtom(display, "_NET_WM_PID", False);
 
     NET_WM_WINDOW_TYPE            = XInternAtom(display, "_NET_WM_WINDOW_TYPE", False);
     NET_WM_WINDOW_TYPE_NORMAL     = XInternAtom(display, "_NET_WM_WINDOW_TYPE_NORMAL", False);
+    KDE_NET_WM_WINDOW_TYPE_OVERRIDE = XInternAtom(display, "_KDE_NET_WM_WINDOW_TYPE_OVERRIDE", False);
     NET_WM_WINDOW_TYPE_DIALOG     = XInternAtom(display, "_NET_WM_WINDOW_TYPE_DIALOG", False);
     NET_WM_WINDOW_TYPE_UTILITY    = XInternAtom(display, "_NET_WM_WINDOW_TYPE_UTILITY", False);
     NET_WM_WINDOW_TYPE_SPLASH     = XInternAtom(display, "_NET_WM_WINDOW_TYPE_SPLASH", False);

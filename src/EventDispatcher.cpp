@@ -34,10 +34,19 @@ void EventDispatcher::Dispatch(
         return;
     }
 
+    if (m_windowManager.HandlePanelEvent(event)) return;
+
+    if (m_windowManager.LauncherView().EditEvent(event) || m_windowManager.NotepadView().EditEvent(event)) return;
+
     switch (event.type)
     {
         case MapRequest:
             m_windowManager.HandleMapRequest(event.xmaprequest);
+            break;
+
+        case ConfigureNotify:
+            if (event.xconfigure.window == m_windowManager.LauncherWindowId())
+                m_windowManager.LauncherView().Resize(event.xconfigure.width, event.xconfigure.height);
             break;
 
         case ConfigureRequest:
@@ -97,6 +106,7 @@ void EventDispatcher::Dispatch(
 
         case ButtonPress:
 
+    if (m_windowManager.HandleNotificationClick(event.xbutton)) break;
     if (event.xbutton.window ==
         m_windowManager.LauncherWindowId())
     {

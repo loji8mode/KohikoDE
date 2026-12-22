@@ -1,0 +1,51 @@
+_warn_legacy_manual_install() {
+    if [ -e /usr/local/bin/kohiko ] || [ -e /usr/local/bin/kohiko-session ]; then
+        cat <<'EOF'
+==> WARNING: A manual KohikoDE installation was detected under /usr/local.
+    Because /usr/local/bin precedes /usr/bin in PATH, old binaries may
+    shadow this package. See MIGRATION.md or remove the manual files with:
+      sudo rm -f /usr/local/bin/kohiko /usr/local/bin/kohiko-open \
+        /usr/local/bin/kohikoctl /usr/local/bin/kohiko-settings \
+        /usr/local/bin/kohiko-choose-window /usr/local/bin/kohiko-clipboard \
+        /usr/local/bin/kohiko-audio /usr/local/bin/kohiko-network \
+        /usr/local/bin/kohiko-bluetooth /usr/local/bin/kohiko-audio-tray \
+        /usr/local/bin/kohiko-network-tray /usr/local/bin/kohiko-bluetooth-tray \
+        /usr/local/bin/kohiko-session /usr/local/libexec/kohiko/xdg-open
+    Your ~/.config/kohiko and ~/.local/share/kohiko data are untouched.
+EOF
+    fi
+}
+
+_print_notes() {
+    cat <<'EOF'
+==> KohikoDE 1.0.0 quick start:
+    - Display manager: select "Kohiko" at login.
+    - startx: add `exec /usr/bin/kohiko-session` to ~/.xinitrc.
+    - Optional user config seed (as your normal user):
+        mkdir -p ~/.config/kohiko
+        cp -n /usr/share/kohiko/default.conf ~/.config/kohiko/kohiko.conf
+    - Optional headless Bluetooth pairing agent (requires bluez-tools):
+        systemctl --user enable --now kohiko-bt-agent.service
+EOF
+}
+
+post_install() {
+    _warn_legacy_manual_install
+    _print_notes
+}
+
+post_upgrade() {
+    _warn_legacy_manual_install
+    cat <<'EOF'
+==> KohikoDE upgraded. Log out and back in to restart the session cleanly.
+    User configuration and Adaptive/Rules preferences are preserved.
+EOF
+}
+
+post_remove() {
+    cat <<'EOF'
+==> KohikoDE removed. User files in ~/.config/kohiko and ~/.local/share/kohiko
+    were left untouched. To disable the optional user Bluetooth agent:
+        systemctl --user disable --now kohiko-bt-agent.service
+EOF
+}

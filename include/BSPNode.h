@@ -22,6 +22,11 @@ public:
 
     virtual ~BSPNode() = default;
 
+    // Recomputed in the layout counting pass. Iconic leaves retain
+    // their insertion point without reserving visible desktop space.
+    bool HasVisibleLeaf() const { return m_visible; }
+    void SetHasVisibleLeaf(bool visible) { m_visible = visible; }
+
     virtual bool IsLeaf() const = 0;
 
     const Rect& Geometry() const
@@ -48,6 +53,7 @@ public:
 
 private:
 
+    bool m_visible = true;
     Rect m_geometry;
 
     BSPSplit* m_parent = nullptr;

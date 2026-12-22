@@ -1,4 +1,5 @@
 #pragma once
+#include <map>
 
 #include "AppConfigStore.h"
 #include "AppInstanceLock.h"
@@ -6,6 +7,8 @@
 #include "PipeWireClient.h"
 #include "UiScrollView.h"
 #include "UiWindow.h"
+
+#include <optional>
 
 namespace Kohiko
 {
@@ -43,6 +46,8 @@ private:
     enum class Page { Main, Advanced };
 
     void RebuildChrome();
+    void WatchPipeWire();
+    void RetryPipeWire();
     void RebuildPage();
     int RebuildMainPage(Widget& content, int contentWidth);
     int RebuildAdvancedPage(Widget& content, int contentWidth);
@@ -51,7 +56,8 @@ private:
     // Devices or Input Devices) to `content`, starting at `y`
     // (already absolute-in-content), and returns the y position just
     // past it.
-    int AppendDeviceSection(Widget& content, int y, int contentWidth, const std::string& headerText, bool wantSource);
+    int AppendDeviceSection(Widget& content, int y, int contentWidth, const std::string& headerText,
+                            bool wantSource, bool playback = false);
 
     std::unique_ptr<Widget> BuildDeviceRow(const AudioNode& node, const Rect& rowBounds, bool narrow, bool showDivider);
     std::unique_ptr<Widget> BuildMeterCard(bool isSource, const Rect& cardBounds);
@@ -75,10 +81,22 @@ private:
     // depending on which app happens to notice the change first.
     NotificationCenter m_notifications;
 
+    // Runs only while a toast is on screen (see EnsureNotificationTick()).
+    std::optional<UiWindow::TimerId> m_notificationTimer;
+    void EnsureNotificationTick();
+
     Page m_page = Page::Main;
     ScrollView* m_scrollView = nullptr;
 
-    bool m_pipewireDirty = false;
+    struct Binding
+    {
+        Slider* slider = nullptr;
+        Button* mute = nullptr;
+    };
+    std::map<unsigned, Binding> m_bindings;
+    std::vector<AudioNode> m_snapshot;
+    std::optional<UiWindow::TimerId> m_update, m_meter, m_reconnect;
+    void ScheduleUpdate();
 
     // Tracks the default output's description across rebuilds purely
     // to detect a genuine *change* (as opposed to every routine

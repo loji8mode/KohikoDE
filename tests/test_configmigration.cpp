@@ -2,6 +2,7 @@
 // Build & run: see the "test-configmigration" target in the Makefile.
 
 #include "ConfigMigration.h"
+#include "ConfigSchema.h"
 #include "ConfigWriter.h"
 
 #include <cassert>
@@ -9,7 +10,11 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <cctype>
+#include <set>
+#include <sstream>
 #include <string>
+#include <vector>
 
 using namespace Kohiko;
 
@@ -30,6 +35,17 @@ void Check(bool condition, const char* what)
         std::printf("  FAIL: %s\n", what);
         std::exit(1);
     }
+}
+
+bool SchemaHas(const std::string& key)
+{
+    for (const ConfigOption& option : ConfigSchema::All())
+    {
+        if (option.key == key)
+            return true;
+    }
+
+    return false;
 }
 
 std::string ReadFile(const std::filesystem::path& path)
@@ -135,6 +151,87 @@ int main()
               "...and the file's content is byte-for-byte identical");
         Check(std::filesystem::last_write_time(configPath) == mtimeBefore,
               "...and its mtime wasn't touched (no unnecessary write)");
+    }
+
+    Check(SchemaHas("general.window_management_mode"), "mode is editable through Settings");
+    for (auto [legacy, expected] : std::vector<std::pair<std::string, std::string>>{
+            {"", "Rules"}, {"true", "Adaptive"}, {"yes", "Adaptive"},
+            {"false", "Rules"}, {"invalid", "Rules"}})
+    {
+        std::string original =
+            "# custom settings\nbind=SUPER+a exec one\nbind=SUPER+b exec two\n"
+            "windowrule=float class:Example\nmonitor=DP-1,workspace=2\n"
+            "workspace.count=5\nsession.restore_priority=session\n"
+            "bar.background=0x0a0a0a\nunknown=value\n";
+        if (!legacy.empty())
+            original += "general.adaptive_placement=" + legacy + "\n";
+        WriteFile(configPath, original);
+        Check(ConfigMigration::MigrateIfNeeded(configPath.string()), "legacy migration");
+        ConfigWriter result;
+        result.Load(configPath.string());
+        Check(result.GetScalar("general.window_management_mode") == expected, "mapped the old mode");
+        Check(ReadFile(configPath).starts_with(original), "repeated directives and preferences preserved");
+        Check(ReadFile(configPath.string() + ".bak") == original, "exact backup");
+        Check(!ConfigMigration::MigrateIfNeeded(configPath.string()), "idempotent");
+    }
+    {
+        auto blocked = tempDir / "blocked";
+        WriteFile(blocked, "custom=value\n");
+        std::filesystem::create_directory(blocked.string() + ".bak");
+        Check(!ConfigMigration::MigrateIfNeeded(blocked.string()), "backup failure stops migration");
+        Check(ReadFile(blocked) == "custom=value\n", "source untouched on backup failure");
+        Check(std::filesystem::exists(configPath.string() + ".bak.1"), "older snapshot preserved");
+    }
+
+    std::printf("\n-- Shipped defaults must not conflict with each other (autostart) --\n");
+    {
+        // The real reproducer for duplicate launches: ConfigMigration
+        // appends a missing key's SCHEMA default to an existing config,
+        // so if that default names programs that the shipped config
+        // already launches from workspace<N>= lines, every migrated
+        // config launched them twice. Compared against the actual
+        // shipped config/default.conf, so the two can't drift apart again.
+        std::string defaultsPath = "config/default.conf";
+        std::ifstream shipped(defaultsPath);
+
+        if (!shipped)
+            std::printf("  (skipped: %s not found - run from the repository root)\n", defaultsPath.c_str());
+        else
+        {
+            std::set<std::string> workspaceLaunched;
+            std::string line;
+
+            while (std::getline(shipped, line))
+            {
+                if (line.rfind("workspace", 0) != 0 || line.find('=') == std::string::npos)
+                    continue;
+
+                std::string key = line.substr(0, line.find('='));
+                if (key.size() < 10 || !std::isdigit(static_cast<unsigned char>(key[9])))
+                    continue;
+
+                std::istringstream programs(line.substr(line.find('=') + 1));
+                std::string program;
+                while (programs >> program)
+                    workspaceLaunched.insert(program);
+            }
+
+            std::string schemaDefault;
+            for (const ConfigOption& option : ConfigSchema::All())
+                if (option.key == "auto_start_programs")
+                    schemaDefault = option.defaultValue;
+
+            std::istringstream defaults(schemaDefault);
+            std::string program;
+            std::string overlap;
+            while (defaults >> program)
+                if (workspaceLaunched.count(program))
+                    overlap += program + " ";
+
+            Check(!workspaceLaunched.empty(), "(sanity) the shipped config does launch programs from workspace<N>= lines");
+            Check(overlap.empty(),
+                  ("auto_start_programs' schema default shares no program with the shipped workspace<N>= lines (overlap: [" + overlap + "])").c_str());
+        }
     }
 
     std::printf("\nALL %d CHECKS PASSED.\n", g_pass);

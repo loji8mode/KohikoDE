@@ -1,6 +1,6 @@
 #include "LauncherScoring.h"
 
-#include "Utils.h"
+#include <glib.h>
 
 #include <algorithm>
 #include <array>
@@ -9,6 +9,24 @@
 
 namespace Kohiko::Scoring
 {
+
+std::string Fold(const std::string& text)
+{
+    if (g_str_is_ascii(text.c_str()))
+    {
+        auto lower = text;
+        for (auto& ch : lower) ch = g_ascii_tolower(ch);
+        return lower;
+    }
+    auto valid = g_utf8_make_valid(text.data(), text.size());
+    auto folded = g_utf8_casefold(valid, -1);
+    auto normalized = g_utf8_normalize(folded, -1, G_NORMALIZE_ALL_COMPOSE);
+    std::string result(normalized);
+    g_free(normalized);
+    g_free(folded);
+    g_free(valid);
+    return result;
+}
 
 // Splits an already-lower-cased field into "words" the way a person
 // reading it out loud would - not just whitespace (SplitWhitespace()
@@ -22,7 +40,7 @@ std::vector<std::string> SplitWords(
 
     for (char c : fieldLower)
     {
-        if (std::isalnum(static_cast<unsigned char>(c)))
+        if (static_cast<unsigned char>(c) >= 128 || std::isalnum(static_cast<unsigned char>(c)))
         {
             current += c;
             continue;
@@ -174,9 +192,9 @@ int LevenshteinDistance(
     for (std::size_t i = 0; i <= shorter.size(); ++i)
         previousRow[i] = static_cast<int>(i);
 
+    std::vector<int> currentRow(shorter.size() + 1);
     for (std::size_t j = 1; j <= longer.size(); ++j)
     {
-        std::vector<int> currentRow(shorter.size() + 1);
         currentRow[0] = static_cast<int>(j);
 
         for (std::size_t i = 1; i <= shorter.size(); ++i)
@@ -188,7 +206,7 @@ int LevenshteinDistance(
             currentRow[i] = std::min({deletionCost, insertionCost, substitutionCost});
         }
 
-        previousRow = std::move(currentRow);
+        previousRow.swap(currentRow);
     }
 
     return previousRow[shorter.size()];
@@ -202,7 +220,7 @@ int FuzzyMatch(
     // which is just noise - fuzzy search only kicks in once there's
     // enough of a query to make an edit-distance comparison mean
     // something (bullet 8's own example, "firfox", is 6 characters).
-    if (queryLower.size() < 3 || fieldLower.empty())
+    if (queryLower.size() < 3 || queryLower.size() > 64 || fieldLower.empty())
         return kNoMatch;
 
     // A query and a field whose lengths are already wildly different
@@ -211,7 +229,7 @@ int FuzzyMatch(
     int lengthGap = std::abs(static_cast<int>(fieldLower.size()) - static_cast<int>(queryLower.size()));
     int maxDistance = std::max(1, static_cast<int>(queryLower.size()) / 3);
 
-    if (lengthGap > maxDistance + 2)
+    if (lengthGap > maxDistance || !g_str_is_ascii(queryLower.c_str()) || !g_str_is_ascii(fieldLower.c_str()))
         return kNoMatch;
 
     int distance = LevenshteinDistance(queryLower, fieldLower);
@@ -263,31 +281,25 @@ int BestFieldMatch(
     if (queryLower.empty() || fieldLower.empty())
         return kNoMatch;
 
-    int best = kNoMatch;
-
-    auto consider = [&best](int candidate)
-    {
-        if (candidate != kNoMatch && candidate > best)
-            best = candidate;
-    };
-
-    consider(ExactMatch(queryLower, fieldLower));
-    consider(PrefixMatch(queryLower, fieldLower));
-    consider(WordPrefixMatch(queryLower, wordsLower));
-    consider(SubstringMatch(queryLower, fieldLower));
-    consider(SubsequenceMatch(queryLower, fieldLower));
-    consider(FuzzyMatch(queryLower, fieldLower));
-
-    return best;
+    int exact = ExactMatch(queryLower, fieldLower);
+    if (exact != kNoMatch) return exact;
+    int prefix = PrefixMatch(queryLower, fieldLower);
+    if (prefix != kNoMatch) return prefix;
+    int word = WordPrefixMatch(queryLower, wordsLower);
+    if (word != kNoMatch) return word;
+    int substring = SubstringMatch(queryLower, fieldLower);
+    if (substring != kNoMatch) return substring;
+    if (!g_str_is_ascii(queryLower.c_str())) return kNoMatch;
+    return std::max(SubsequenceMatch(queryLower, fieldLower), FuzzyMatch(queryLower, fieldLower));
 }
 
-int BestFieldMatch(
-    const std::string& queryLower,
-    const std::string& fieldLower)
+int BestFieldMatch(const std::string& queryLower, const std::string& fieldLower)
 {
-    if (queryLower.empty() || fieldLower.empty())
-        return kNoMatch;
-
+    // Avoid allocating and tokenizing every searchable field on every key.
+    if (queryLower.empty() || fieldLower.empty()) return kNoMatch;
+    auto pos = fieldLower.find(queryLower);
+    if (pos == std::string::npos || pos == 0)
+        return BestFieldMatch(queryLower, fieldLower, {});
     return BestFieldMatch(queryLower, fieldLower, SplitWords(fieldLower));
 }
 
@@ -341,23 +353,25 @@ void PrepareForSearch(
 {
     for (auto& app : apps)
     {
-        app.nameLower = Utils::Lower(app.name);
-        app.genericNameLower = Utils::Lower(app.genericName);
-        app.commentLower = Utils::Lower(app.comment);
-        app.execLower = Utils::Lower(app.execBinary.empty() ? app.exec : app.execBinary);
+        app.nameLower = Fold(app.name);
+        app.originalLower = app.originalName == app.name ? "" : Fold(app.originalName);
+        app.idLower = Fold(app.desktopId);
+        app.genericNameLower = Fold(app.genericName);
+        app.commentLower = Fold(app.comment);
+        app.execLower = Fold(app.execBinary.empty() ? app.exec : app.execBinary);
         app.nameHumpInitials = HumpInitials(app.name);
 
         app.keywordsLower.clear();
         app.keywordsLower.reserve(app.keywords.size());
 
         for (const auto& keyword : app.keywords)
-            app.keywordsLower.push_back(Utils::Lower(keyword));
+            app.keywordsLower.push_back(Fold(keyword));
 
         app.categoriesLower.clear();
         app.categoriesLower.reserve(app.categories.size());
 
         for (const auto& category : app.categories)
-            app.categoriesLower.push_back(Utils::Lower(category));
+            app.categoriesLower.push_back(Fold(category));
     }
 }
 
@@ -384,6 +398,14 @@ constexpr float kCommentWeight = 0.22f;
 constexpr int kSecondaryFieldBonus = 18;
 constexpr int kMaxSecondaryBonus = 70;
 
+// Descriptions and categories can be paragraphs long. Scattered letters
+// in this metadata obscure real name matches, especially for short queries.
+int Metadata(const std::string& query, const std::string& field)
+{
+    if (field.find(query) == std::string::npos) return kNoMatch;
+    return BestFieldMatch(query, field);
+}
+
 int BestOf(
     const std::string& queryLower,
     const std::vector<std::string>& fieldsLower)
@@ -392,7 +414,7 @@ int BestOf(
 
     for (const auto& field : fieldsLower)
     {
-        int candidate = BestFieldMatch(queryLower, field);
+        int candidate = Metadata(queryLower, field);
 
         if (candidate > best)
             best = candidate;
@@ -424,7 +446,7 @@ int ScoreApp(
         // by how much the person actually uses it (bullet: "list
         // everything" behaviour for an empty query, preserved from
         // the previous implementation).
-        return bonusTotal - lengthPenalty;
+        return 1000 + bonusTotal - lengthPenalty;
     }
 
     // Name gets two extra shots on top of the plain text algorithms:
@@ -432,6 +454,14 @@ int ScoreApp(
     // (AcronymMatch) and as a skip-tolerant subsequence
     // (CamelCaseMatch) - see bullets 4 and 5.
     int nameScore = BestFieldMatch(queryLower, app.nameLower);
+    nameScore = std::max(nameScore, BestFieldMatch(queryLower, app.originalLower));
+    // Keep ranking bands disjoint even with maximum history and popularity.
+    if (nameScore == 1000) return 5000 + bonusTotal - lengthPenalty;
+    if (queryLower == app.idLower || (queryLower.ends_with(".desktop") &&
+        !app.idLower.empty() && queryLower.size() == app.idLower.size() + 8 && queryLower.starts_with(app.idLower)))
+        return 4100 + bonusTotal;
+
+    if (nameScore >= 820) return 2500 + nameScore + bonusTotal - lengthPenalty;
     nameScore = std::max(nameScore, AcronymMatch(queryLower, app.nameHumpInitials));
     nameScore = std::max(nameScore, CamelCaseMatch(queryLower, app.nameHumpInitials));
 
@@ -441,16 +471,17 @@ int ScoreApp(
         float weight;
     };
 
-    std::array<WeightedField, 5> fields =
+    std::array<WeightedField, 6> fields =
     {
         WeightedField{nameScore, kNameWeight},
-        WeightedField{BestFieldMatch(queryLower, app.genericNameLower), kGenericNameWeight},
+        WeightedField{SubstringMatch(queryLower, app.idLower), 0.70f},
+        WeightedField{Metadata(queryLower, app.genericNameLower), kGenericNameWeight},
         WeightedField{BestOf(queryLower, app.keywordsLower), kKeywordWeight},
-        WeightedField{BestFieldMatch(queryLower, app.execLower), kExecWeight},
+        WeightedField{Metadata(queryLower, app.execLower), kExecWeight},
         WeightedField{BestOf(queryLower, app.categoriesLower), kCategoryWeight},
     };
 
-    int commentScore = BestFieldMatch(queryLower, app.commentLower);
+    int commentScore = Metadata(queryLower, app.commentLower);
 
     int bestWeighted = kNoMatch;
     int matchedFieldCount = 0;
@@ -481,7 +512,7 @@ int ScoreApp(
         kMaxSecondaryBonus,
         (matchedFieldCount - 1) * kSecondaryFieldBonus);
 
-    return bestWeighted + secondaryBonus + bonusTotal - lengthPenalty;
+    return std::max(0, bestWeighted + secondaryBonus + bonusTotal - lengthPenalty);
 }
 
 }

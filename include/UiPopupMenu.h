@@ -1,63 +1,75 @@
 #pragma once
 
 #include "Font.h"
+#include "Types.h"
 #include "UiTheme.h"
 
-#include <X11/Xlib.h>
-
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace Kohiko
 {
-
-// A small override-redirect popup menu - what every tray widget's
-// right-click (or, for the audio tray, left-click) quick menu is, and
-// available to kohiko-audio/network/bluetooth themselves for any
-// future right-click context menu. Runs its own short, self-contained
-// modal loop (grabs the pointer/keyboard, processes X events itself
-// until something dismisses it, then returns) rather than integrating
-// into UiWindow's own poll() loop - a context menu is a brief, modal
-// interaction nothing else needs to stay responsive during, exactly
-// as blocking as the plain Xlib round-trips the rest of Kohiko
-// already makes (see DBusClient's header comment for the same
-// reasoning applied to D-Bus calls).
+// An override-redirect panel dispatched by the tray's existing event loop.
+// All pointer and keyboard grabs are released before running an action.
 class PopupMenu
 {
 public:
-
-    // `enabled=false` items are drawn muted and can't be clicked.
-    // `onClick` is ignored for a separator.
-    void AddItem(const std::string& label, std::function<void()> onClick, bool enabled = true);
+    ~PopupMenu();
+    void SetHeading(std::string title, std::string icon);
+    void AddHeading(std::string label);
+    void AddItem(const std::string& label, std::function<void()> action, bool enabled = true);
+    void AddRow(std::string label, std::string icon, std::string detail, std::string actionLabel,
+                std::function<void()> action = {}, std::optional<bool> toggle = {}, bool stayOpen = false);
+    void AddSlider(std::string label, float fraction, std::function<void(float)> change, int maxPercent = 100);
     void AddSeparator();
+    void SetBuilder(std::function<void(PopupMenu&)> builder);
+    void Refresh();
+    void SetPalette(const UiTheme& theme) { if (m_theme != theme) { m_theme = theme; if (IsOpen()) Draw(); } }
 
-    // Shows the menu with its top-left corner at (x, y) in root
-    // window coordinates, and blocks until it's dismissed - by
-    // clicking an item (which runs that item's onClick before
-    // returning), clicking outside the menu, or pressing Escape.
-    void Show(
-        Display* display,
-        int screen,
-        Visual* visual,
-        Colormap colormap,
-        Font& font,
-        const UiTheme& theme,
-        int x,
-        int y
-    );
+    bool Show(Display*, int screen, ::Window anchor, const Config&);
+    bool Handle(XEvent&);
+    bool IsOpen() const { return m_window != 0; }
+    void Close();
 
 private:
-
     struct Item
     {
-        std::string label;
-        std::function<void()> onClick;
-        bool enabled = true;
+        std::string label, icon, detail, actionLabel;
+        std::function<void()> action;
+        std::function<void(float)> change;
+        std::optional<bool> toggle;
+        bool stayOpen = false;
+        bool heading = false;
         bool separator = false;
+        float fraction = 0;
+        int maxPercent = 100;
     };
 
-    std::vector<Item> m_items;
-};
+    int Height(const Item&) const;
+    int At(int x, int y) const;
+    void Draw(Rect damage = {});
+    Rect Bounds(int contentHeight) const;
+    void ResizeFrame();
+    void Select(int dir);
+    void Activate(int index, int x);
+    void Scroll(int amount);
 
+    std::vector<Item> m_items;
+    std::function<void(PopupMenu&)> m_builder;
+    std::string m_heading, m_icon;
+    Display* m_display = nullptr;
+    int m_screen = 0;
+    ::Window m_window = 0;
+    GC m_gc = nullptr;
+    Pixmap m_frame = 0;
+    XftDraw* m_draw = nullptr;
+    UiTheme m_theme;
+    Font m_font, m_title;
+    Rect m_bounds{}, m_anchor{}, m_output{};
+    int m_offset = 0, m_contentHeight = 0;
+    int m_hovered = -1, m_pressed = -1;
+    bool m_keyboardGrab = false;
+};
 }

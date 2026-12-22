@@ -1,4 +1,5 @@
 #pragma once
+#include "TextEdit.h"
 
 #include "Font.h"
 #include "Types.h"
@@ -75,23 +76,12 @@ public:
     void HandleExpose();
 
     void Blink();
+    bool EditEvent(const XEvent&);
 
-private:
+  private:
 
     Rect ComputeGeometry(
         const Rect& monitorGeometry
-    ) const;
-
-    // Word boundary within m_lines[m_row], for Ctrl+Backspace /
-    // Ctrl+Delete - clamped to the line itself (0 / line.size()), so
-    // hitting either end just falls back to the plain BackSpace/Delete
-    // line-join behaviour rather than needing its own cross-line case.
-    std::size_t PreviousWordBoundary(
-        std::size_t col
-    ) const;
-
-    std::size_t NextWordBoundary(
-        std::size_t col
     ) const;
 
     void Redraw();
@@ -99,7 +89,6 @@ private:
     void Load();
     void Save();
 
-    std::string JoinedText() const;
 
 private:
 
@@ -123,9 +112,10 @@ private:
     bool m_open = false;
     bool m_loaded = false;
 
-    std::vector<std::string> m_lines{std::string()};
-    std::size_t m_row = 0;
-    std::size_t m_col = 0;
+    std::string m_text;
+    TextEdit m_edit;
+    EditClipboard m_clip;
+    size_t m_first = 0;
     bool m_caretOn = true;
 
     std::string m_savePath;

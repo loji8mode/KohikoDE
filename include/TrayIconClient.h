@@ -1,5 +1,7 @@
 #pragma once
 
+#include "PanelTrayRole.h"
+
 #include "Font.h"
 #include "UiTheme.h"
 
@@ -7,11 +9,13 @@
 
 #include <chrono>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace Kohiko
 {
+class PopupMenu;
 
 // Docks a small icon window into Kohiko's own system tray (see
 // include/SystemTray.h, which implements the *host* side of this same
@@ -37,7 +41,7 @@ public:
     TrayIconClient(const TrayIconClient&) = delete;
     TrayIconClient& operator=(const TrayIconClient&) = delete;
 
-    bool Create(int iconSize = 22);
+    bool Create(int iconSize = 22, PanelTrayRole role = PanelTrayRole::External);
 
     // Called on every redraw (after any RequestRedraw()) with the
     // window this widget owns, already sized iconSize x iconSize -
@@ -69,6 +73,7 @@ public:
 
     using FdCallback = std::function<void()>;
     void WatchFd(int fd, FdCallback callback);
+    void UnwatchFd(int fd);
 
     using TimerCallback = std::function<void()>;
 
@@ -102,6 +107,7 @@ public:
     using EventHandler = std::function<void(XEvent&)>;
     void SetEventHandler(EventHandler handler);
 
+    void LoadTheme();
     void RequestRedraw() { m_dirty = true; }
 
     // Clears this widget's own window to its real, live background
@@ -122,6 +128,7 @@ public:
     Visual* GetVisual() const { return m_visual; }
     Colormap GetColormap() const { return m_colormap; }
     Font& GetFont() { return m_font; }
+    void ShowPopup(std::unique_ptr<PopupMenu> popup);
     const UiTheme& Theme() const { return m_theme; }
 
 private:
@@ -156,7 +163,9 @@ private:
     bool m_docked = false;
 
     Font m_font;
+    int m_themeWatch = -1;
     UiTheme m_theme;
+    std::unique_ptr<PopupMenu> m_popup;
 
     // Bound directly to m_window (there's no off-screen backing
     // pixmap here the way Bar has - a DrawCallback already draws

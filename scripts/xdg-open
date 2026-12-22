@@ -1,0 +1,11 @@
+#!/bin/sh
+# Private to a Kohiko session. Never interpret an external target as
+# a kohiko-open operation (particularly a default association change).
+case "${1-}" in
+    --help|--manual|--version) exec /usr/bin/xdg-open "$@" ;;
+esac
+if [ "$#" -ne 1 ] || [ -z "$1" ]; then
+    echo "Usage: xdg-open FILE_OR_URI" >&2
+    exit 1
+fi
+exec "$(dirname -- "$0")/../../bin/kohiko-open" -- "$1"

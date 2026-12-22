@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Types.h"
+
 #include <X11/Xft/Xft.h>
 
 #include <string>
@@ -55,6 +57,9 @@ public:
     int TextWidth(
         const std::string& utf8Text
     ) const;
+
+    // Glyph bounds relative to the drawing origin and baseline.
+    Rect InkBounds(const std::string& utf8Text) const;
 
     void DrawString(
         XftDraw* draw,

@@ -1,4 +1,5 @@
 #include "WallpaperManager.h"
+#include "WallpaperRuleConfig.h"
 
 #include "Config.h"
 #include "ImageRenderer.h"
@@ -24,73 +25,34 @@ namespace Kohiko
 
 namespace
 {
-
-
-bool ParseWallpaperRule(
-    const std::string& text,
-    ImageScaleMode defaultMode,
-    std::string& outId,
-    std::string& outPath,
-    ImageScaleMode& outMode)
+std::string ResolveInstalledWallpaperPath(const std::string& path)
 {
-    std::size_t firstComma = text.find(',');
+    if (path.empty())
+        return path;
 
-    if (firstComma == std::string::npos)
-        return false;
+    std::error_code error;
+    if (std::filesystem::exists(path, error) && !error)
+        return path;
 
-    std::string id = Utils::Trim(text.substr(0, firstComma));
-
-    if (id.empty())
-        return false;
-
-    std::string path;
-    ImageScaleMode mode = defaultMode;
-    bool gotPath = false;
-
-    std::string rest = text.substr(firstComma + 1);
-    std::size_t pos = 0;
-
-    while (pos <= rest.size())
+    static constexpr const char* kLocalPrefix = "/usr/local/share/kohiko/wallpapers/";
+    static constexpr const char* kSystemPrefix = "/usr/share/kohiko/wallpapers/";
+    if (path.rfind(kLocalPrefix, 0) == 0)
     {
-        std::size_t comma = rest.find(',', pos);
-        std::string token = Utils::Trim(
-            (comma == std::string::npos) ? rest.substr(pos) : rest.substr(pos, comma - pos));
-
-        std::size_t eq = token.find('=');
-
-        if (eq != std::string::npos)
-        {
-            std::string key = Utils::Trim(token.substr(0, eq));
-            std::string value = Utils::Trim(token.substr(eq + 1));
-
-            if (key == "path" && !value.empty())
-            {
-                path = value;
-                gotPath = true;
-            }
-            else if (key == "mode")
-            {
-                mode = ImageRenderer::ParseMode(value, mode);
-            }
-        }
-
-        if (comma == std::string::npos)
-            break;
-
-        pos = comma + 1;
+        const std::string fallback = std::string(kSystemPrefix) + path.substr(std::char_traits<char>::length(kLocalPrefix));
+        error.clear();
+        if (std::filesystem::exists(fallback, error) && !error)
+            return fallback;
     }
-
-    if (!gotPath)
-        return false;
-
-    outId = id;
-    outPath = path;
-    outMode = mode;
-
-    return true;
+    else if (path.rfind(kSystemPrefix, 0) == 0)
+    {
+        const std::string fallback = std::string(kLocalPrefix) + path.substr(std::char_traits<char>::length(kSystemPrefix));
+        error.clear();
+        if (std::filesystem::exists(fallback, error) && !error)
+            return fallback;
+    }
+    return path;
 }
-
-}
+} // namespace
 
 WallpaperManager::WallpaperManager() = default;
 
@@ -118,6 +80,7 @@ void WallpaperManager::Configure(
     const Config& config)
 {
     m_defaultPath = config.GetString("wallpaper.default", "");
+    m_lockPath = config.GetString("lockscreen.background_image");
     m_defaultMode = ImageRenderer::ParseMode(config.GetString("wallpaper.mode", "fill"), ImageScaleMode::Fill);
     m_backgroundColor = std::strtoul(
         config.GetString("wallpaper.background_color", "0x000000").c_str(), nullptr, 0);
@@ -127,33 +90,24 @@ void WallpaperManager::Configure(
 
     for (const std::string& line : config.GetAll("wallpaper.monitor"))
     {
-        std::string outputName, path;
-        ImageScaleMode mode;
-
-        if (ParseWallpaperRule(line, m_defaultMode, outputName, path, mode))
-            m_monitorRules[outputName] = { path, mode }; // a later line for the same output wins
+        if (auto rule = ParseWallpaperOverride(line))
+            m_monitorRules[rule->target] = {rule->path, ImageRenderer::ParseMode(rule->mode, m_defaultMode)};
     }
 
     for (const std::string& line : config.GetAll("wallpaper.workspace"))
     {
-        std::string idText, path;
-        ImageScaleMode mode;
-
-        if (!ParseWallpaperRule(line, m_defaultMode, idText, path, mode))
-            continue;
-
-        try
+        if (auto rule = ParseWallpaperOverride(line))
         {
-            int id = std::stoi(idText);
-
-            if (id >= 1)
-                m_workspaceRules[id] = { path, mode }; // a later line for the same workspace wins
-        }
-        catch (const std::exception&)
-        {
-            // Not a valid integer - skip this one line rather than
-            // the whole config, same future-proofing philosophy as
-            // everywhere else this parses.
+            try
+            {
+                const int id = std::stoi(rule->target);
+                if (id >= 1)
+                    m_workspaceRules[id] = {rule->path, ImageRenderer::ParseMode(rule->mode, m_defaultMode)};
+            }
+            catch (const std::exception&)
+            {
+                // A malformed numbered override leaves other rules intact.
+            }
         }
     }
 }
@@ -168,15 +122,15 @@ WallpaperManager::Resolved WallpaperManager::ResolveFor(
         auto it = m_workspaceRules.find(workspace->Id());
 
         if (it != m_workspaceRules.end())
-            return { it->second.path, it->second.mode };
+            return { ResolveInstalledWallpaperPath(it->second.path), it->second.mode };
     }
 
     auto it = m_monitorRules.find(monitor.Name());
 
     if (it != m_monitorRules.end())
-        return { it->second.path, it->second.mode };
+        return { ResolveInstalledWallpaperPath(it->second.path), it->second.mode };
 
-    return { m_defaultPath, m_defaultMode };
+    return { ResolveInstalledWallpaperPath(m_defaultPath), m_defaultMode };
 }
 
 unsigned long WallpaperManager::BackgroundColor() const
@@ -282,6 +236,13 @@ void WallpaperManager::ApplyToRoot(
 
                 XFreePixmap(display, rendered);
             }
+            else if (m_currentRootPixmap && geometry.x >= 0 && geometry.y >= 0 &&
+                     geometry.Right() <= m_lastCompositedWidth && geometry.Bottom() <= m_lastCompositedHeight)
+            {
+                XCopyArea(display, m_currentRootPixmap, composite, gc, geometry.x, geometry.y,
+                    static_cast<unsigned int>(geometry.width), static_cast<unsigned int>(geometry.height),
+                    geometry.x, geometry.y);
+            }
         }
 
         XFreeGC(display, gc);
@@ -305,6 +266,7 @@ void WallpaperManager::ApplyToRoot(
     // this - see its own comment for why calling it unconditionally on
     // every ApplyToRoot() (including a call the skip-check above just
     // turned into a no-op, or one Poll() itself triggered) is safe.
+    if (!m_lockPath.empty()) resolvedPaths.push_back(m_lockPath);
     RefreshWatches(resolvedPaths);
 }
 

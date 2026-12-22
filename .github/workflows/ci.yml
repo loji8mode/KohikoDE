@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+    steps:
+      - name: Install build and test dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            git make cmake ninja pkgconf gcc \
+            libx11 libxext libxft fontconfig imlib2 pam libxrandr libxss \
+            dbus glib2 gdk-pixbuf2 sqlite shared-mime-info xdg-utils \
+            libpipewire pipewire librsvg cairo ttf-dejavu \
+            xorg-server-xvfb xorg-xauth xorg-xprop xorg-xwininfo xdotool \
+            python python-xlib python-pillow python-dbus python-gobject
+
+      - uses: actions/checkout@v4
+
+      - name: Build with Make
+        run: make -j"$(nproc)" all
+
+      - name: Verify version consistency
+        run: sh tests/test_version_consistency.sh ./kohiko ./kohikoctl
+
+      - name: Run mocked Arch installer safety checks
+        run: bash tests/test_install_arch.sh
+
+      - name: Verify staged Make install (PREFIX=/usr/local and PREFIX=/usr)
+        run: |
+          stage_local=$(mktemp -d)
+          stage_usr=$(mktemp -d)
+          make DESTDIR="$stage_local" install
+          make DESTDIR="$stage_usr" PREFIX=/usr LIBEXECDIR=/usr/lib/kohiko install
+          test -x "$stage_usr/usr/bin/kohiko"
+          test -x "$stage_usr/usr/lib/kohiko/xdg-open"
+          test -f "$stage_usr/usr/share/licenses/kohikode/LICENSE"
+          grep -qx 'Exec=/usr/bin/kohiko-session' "$stage_usr/usr/share/xsessions/kohiko.desktop"
+          rm -rf "$stage_local" "$stage_usr"
+
+      - name: Configure and build with CMake/Ninja
+        run: |
+          cmake -S . -B build-cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-cmake -j"$(nproc)"
+
+      - name: Run unit tests via CTest (non-hardware subset)
+        run: |
+          xvfb-run -a ctest --test-dir build-cmake --output-on-failure --timeout 120 \
+            -E 'PipeWire|NetworkManager|BlueZ'

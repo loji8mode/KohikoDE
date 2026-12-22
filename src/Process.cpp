@@ -1,12 +1,43 @@
 #include "Process.h"
 
 #include <cstdlib>
+#include <glib.h>
+#include <csignal>
 #include <fstream>
 #include <sstream>
 #include <unistd.h>
 
 namespace Kohiko
 {
+
+pid_t Process::SpawnArgs(const std::vector<std::string>& args, const std::string& display)
+{
+    if (args.empty() || args.front().empty()) return -1;
+    std::vector<char*> argv;
+    for (const auto& arg : args) argv.push_back(const_cast<char*>(arg.c_str()));
+    argv.push_back(nullptr);
+    auto pid = fork();
+    if (!pid)
+    {
+        setsid();
+        std::signal(SIGCHLD, SIG_DFL);
+        if (!display.empty()) setenv("DISPLAY", display.c_str(), 1);
+        execvp(argv[0], argv.data());
+        _exit(127);
+    }
+    return pid;
+}
+
+pid_t Process::SpawnWithPath(const std::string& program, const std::string& path, const std::string& display)
+{
+    char** parsed = nullptr;
+    if (!g_shell_parse_argv(program.c_str(), nullptr, &parsed, nullptr)) return -1;
+    std::vector<std::string> args;
+    for (int i = 0; parsed[i]; ++i) args.emplace_back(parsed[i]);
+    g_strfreev(parsed);
+    args.push_back(path);
+    return SpawnArgs(args, display);
+}
 
 pid_t Process::Spawn(
     const std::string& command,

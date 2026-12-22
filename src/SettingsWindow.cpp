@@ -1,9 +1,26 @@
+#include "OperationWorker.h"
+#include "ConfigPath.h"
 #include "SettingsWindow.h"
+#include "NativeDialogs.h"
+#include "SettingsDialogs.h"
+#include "KeyboardLayoutConfig.h"
+#include "SearchPaths.h"
+#include "UiTheme.h"
+#include "UiDrawing.h"
+#include "UiIconCache.h"
+#include <fstream>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/inotify.h>
+#include "WindowRule.h"
 
 #include "Config.h"
+#include "ManagementMode.h"
+#include <filesystem>
 #include "Process.h"
 #include "Utils.h"
 
+#include <Imlib2.h>
 #include <X11/Xatom.h>
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
@@ -29,11 +46,10 @@ constexpr int kWindowDefaultHeight = 680;
 constexpr int kWindowMinWidth      = 560;
 constexpr int kWindowMinHeight     = 420;
 
-constexpr int kSidebarWidth     = 190;
 constexpr int kTopBarHeight     = 46;
 constexpr int kBottomBarHeight  = 54;
 constexpr int kRowPaddingX      = 18;
-constexpr int kRowHeight        = 38;
+constexpr int kRowHeight = 35;
 constexpr int kGroupHeaderGap   = 26;
 constexpr int kWidgetWidth      = 260;
 constexpr int kCheckboxSize     = 18;
@@ -46,25 +62,22 @@ constexpr int kRawBlockMaxLines = 10;
 
 constexpr int kStructuredRowH        = 30; // one rule per row, plus a little breathing room
 constexpr int kStructuredRowGap      = 6;
-constexpr int kStructuredActionW     = 108; // WindowRule's click-to-cycle action button
 constexpr int kStructuredRemoveW     = 24;  // the "x" remove button, every row
 constexpr int kStructuredWorkspaceW  = 56;  // narrow - just a couple of digits
+constexpr int kStructuredWorkspaceLabelW = 104; // a window rule's "Workspace" cell: wide enough for its own placeholder
+constexpr int kStructuredRoleW       = 250; // a window rule's window-kind role: cell
+constexpr int kStructuredChoiceW     = 172; // a window rule's Horizontal/Vertical click-to-cycle buttons
 constexpr int kStructuredFieldGap    = 6;
 constexpr int kStructuredAddButtonW  = 140;
 constexpr int kStructuredAddButtonH  = 26;
 
-// index into both arrays below; also SettingsWindow::WindowRuleDraft::
-// actionIndex's own valid range is 0..kWindowRuleActionCount (that
-// last one, kWindowRuleActionCount itself, is the sentinel "action is
-// workspace:<N>" state - it has no *fixed* token of its own, hence
-// living just past the end of these two arrays rather than in them).
-constexpr int kWindowRuleActionCount = 4;
-constexpr int kWindowRuleWorkspaceAction = kWindowRuleActionCount;
-
-const std::array<const char*, kWindowRuleActionCount> kWindowRuleActionTokens =
-    {"float", "tile", "fullscreen", "nofullscreen"};
-const std::array<const char*, kWindowRuleActionCount> kWindowRuleActionLabels =
-    {"Float", "Tile", "Fullscreen", "No Fullscreen"};
+// A window rule's click-to-cycle choices, in the order they cycle
+// (index 0 is always "Default" = no opinion). The order matches
+// WindowRule::Horizontal/Vertical/Mode exactly, so a draft's index IS
+// the enum value.
+const std::array<const char*, 3> kHorizontalLabels = {"Default", "Left", "Right"};
+const std::array<const char*, 3> kVerticalLabels   = {"Default", "Top", "Bottom"};
+const std::array<const char*, 4> kModeLabels       = {"Default", "Tiled", "Floating", "Fullscreen"};
 
 unsigned long ParseColorLiteral(
     const std::string& text,
@@ -112,6 +125,7 @@ bool ContainsCaseInsensitive(
 }
 
 SettingsWindow::SettingsWindow()
+    : m_settingsWorker(std::make_unique<OperationWorker>())
 {
 }
 
@@ -120,6 +134,8 @@ SettingsWindow::~SettingsWindow()
     if (!m_display)
         return;
 
+    m_settingsWorker.reset();
+    m_settingsIcons.reset();
     if (m_xic)
         XDestroyIC(m_xic);
 
@@ -129,9 +145,11 @@ SettingsWindow::~SettingsWindow()
     if (m_xftDraw)
         XftDrawDestroy(m_xftDraw);
 
+    m_titleFont.Unload();
     m_font.Unload();
     m_boldFont.Unload();
 
+    if (m_frame) XFreePixmap(m_display, m_frame);
     if (m_gc)
         XFreeGC(m_display, m_gc);
 
@@ -142,6 +160,24 @@ SettingsWindow::~SettingsWindow()
 }
 
 // --- setup --------------------------------------------------------------------
+
+void SettingsWindow::ConfigureTheme(const Config& config)
+{
+    auto theme = UiTheme::From(config);
+    m_backgroundPixel = theme.background;
+    m_foregroundPixel = theme.foreground;
+    m_accentPixel = theme.accent;
+    m_fieldPixel = theme.field;
+    m_accentTextPixel = theme.accentForeground;
+    m_errorPixel = theme.danger;
+    m_borderPixel = theme.border;
+    m_panelPixel = theme.surface;
+    m_mutedPixel = theme.muted;
+
+    m_font.Load(m_display, m_screen, NativeFont(config, 14));
+    m_boldFont.Load(m_display, m_screen, NativeFont(config, 14, "semibold"));
+    m_titleFont.Load(m_display, m_screen, NativeFont(config, 21, "bold"));
+}
 
 bool SettingsWindow::Initialize()
 {
@@ -155,47 +191,32 @@ bool SettingsWindow::Initialize()
 
     m_screen = DefaultScreen(m_display);
 
-    const char* home = std::getenv("HOME");
-    m_configPath = (home ? std::string(home) : std::string(".")) + "/.config/kohiko/kohiko.conf";
+    m_configPath = Kohiko::ConfigPath();
 
     Config config;
 
-    if (!config.Load(m_configPath))
+    std::error_code error;
+    if (std::filesystem::exists(m_configPath, error) || error)
     {
-        std::fprintf(
-            stderr,
-            "kohiko-settings: couldn't read %s - run Kohiko at least once first "
-            "(it creates this file from config/default.conf on first launch).\n",
-            m_configPath.c_str());
-        return false;
+        if (!config.Load(m_configPath) || !m_writer.Load(m_configPath))
+        {
+            std::fprintf(stderr, "kohiko-settings: could not read %s\n", m_configPath.c_str());
+            return false;
+        }
     }
-
-    if (!m_writer.Load(m_configPath))
-    {
-        std::fprintf(stderr, "kohiko-settings: couldn't open %s for editing\n", m_configPath.c_str());
-        return false;
-    }
-
-    m_backgroundPixel = ParseColorLiteral(config.GetString("bar.background", "0x1e1e2e"), 0x1e1e2e);
-    m_foregroundPixel = ParseColorLiteral(config.GetString("bar.foreground", "0xcdd6f4"), 0xcdd6f4);
-    m_accentPixel     = ParseColorLiteral(config.GetString("bar.active", "0x89b4fa"), 0x89b4fa);
-    m_fieldPixel      = ParseColorLiteral(config.GetString("lockscreen.field_color", "0x313244"), 0x313244);
-    m_errorPixel      = ParseColorLiteral(config.GetString("lockscreen.error_color", "0xf38ba8"), 0xf38ba8);
-    m_borderPixel     = ParseColorLiteral(config.GetString("general.border_color_inactive", "0x45475a"), 0x45475a);
-    m_panelPixel      = BlendPixels(m_backgroundPixel, m_fieldPixel, 0.5f);
-    m_mutedPixel      = BlendPixels(m_foregroundPixel, m_backgroundPixel, 0.45f);
 
     BuildFields();
     BuildWorkspaceFields();
     BuildRawBlocks();
+    m_xkbRules = ReadKeyboardRules(m_display).rules;
 
     CreateWindow();
 
     m_gc = XCreateGC(m_display, m_window, 0, nullptr);
+    m_settingsIcons = std::make_unique<UiIconCache>(m_display, DefaultVisual(m_display, m_screen),
+                                                   DefaultColormap(m_display, m_screen), m_window);
 
-    std::string fontPattern = config.GetString("general.font", "monospace:pixelsize=14");
-    m_font.Load(m_display, m_screen, fontPattern);
-    m_boldFont.Load(m_display, m_screen, fontPattern + ":bold");
+    ConfigureTheme(config);
 
     m_xftDraw = XftDrawCreate(
         m_display, m_window,
@@ -229,7 +250,8 @@ void SettingsWindow::CreateWindow()
 
     XSetWindowAttributes attrs{};
     attrs.background_pixel = m_backgroundPixel;
-    attrs.event_mask = ExposureMask | KeyPressMask | ButtonPressMask | StructureNotifyMask;
+    attrs.event_mask =
+        ExposureMask | KeyPressMask | ButtonPressMask | Button1MotionMask | StructureNotifyMask | FocusChangeMask;
 
     m_window = XCreateWindow(
         m_display,
@@ -285,6 +307,20 @@ void SettingsWindow::SetWmProperties()
 std::string SettingsWindow::HumanizeKey(
     const std::string& key)
 {
+    if (key == "bar.active") return "Accent color";
+    if (key == "bar.background") return "Background color";
+    if (key == "bar.foreground") return "Text color";
+    if (key == "general.font") return "Desktop font";
+    if (key == "ui.font") return "Interface font";
+    if (key == "launcher.file_search") return "Search files and folders";
+    if (key == "bar.show_cpu") return "CPU utilization";
+    if (key == "bar.show_cpu_temperature") return "CPU temperature";
+    if (key == "bar.show_keyboard_layout") return "Keyboard layout indicator";
+    if (key == "keyboard.layout_toggle") return "Layout switching";
+    if (key == "mouse.swap") return "Move or swap window";
+    if (key == "mouse.resize") return "Resize window";
+    if (key == "notifications.enabled") return "Desktop notifications";
+    if (key == "notifications.timeout_ms") return "Timeout override (ms)";
     // "lockscreen.show_clock" -> "Show clock" - drop the namespace
     // prefix (everything through the last '.' before the final
     // segment - or, for something like "auto_start_programs" with no
@@ -316,21 +352,15 @@ void SettingsWindow::BuildFields()
     // this loop's tail) so a future schema addition never silently
     // fails to show up just because SettingsWindow.cpp wasn't updated
     // in lockstep.
-    static const std::vector<std::pair<std::string, bool>> kOrder =
-    {
-        {"General", false},
-        {"Appearance", false},
-        {"Launcher", false},
-        {"Bar", false},
-        {"Input", true},
-        {"Monitors", true},
-        {"Workspaces", false},
-        {"Window Rules", true},
-        {"Power", false},
-        {"Notepad", false},
-        {"Scratchpad", false},
-        {"Developer", true},
-        {"Lock Screen", false},
+    static const std::vector<std::pair<std::string, bool>> kOrder = {
+        {"General", false},     {"Default Applications", false},
+        {"Appearance", false},  {"Launcher & Search", false},
+             {"Bar", false},
+        {"Input", true},        {"Monitors", true},
+        {"Workspaces", false},  {"Autostart", false},
+        {"Window Rules", true}, {"Power", false},
+        {"Notepad", false},     {"Scratchpad", false},
+        {"Developer", true},    {"Lock Screen", false},
     };
 
     for (const auto& [name, hasRawBlock] : kOrder)
@@ -351,7 +381,9 @@ void SettingsWindow::BuildFields()
         Field field;
         field.option = &option;
 
-        if (option.type == ConfigValueType::Boolean)
+        if (option.key == ModeKey)
+            field.loadedValue = ModeName(ReadMode(config));
+        else if (option.type == ConfigValueType::Boolean)
         {
             bool defaultBool = (option.defaultValue == "true");
             field.loadedValue = config.GetBool(option.key, defaultBool) ? "true" : "false";
@@ -368,7 +400,12 @@ void SettingsWindow::BuildFields()
 
 void SettingsWindow::BuildWorkspaceFields()
 {
-    m_focusedField = nullptr; // about to invalidate every Field::option this vector's growth might reallocate past
+    for (auto& workspace : m_workspaceFields)
+        if (m_focusedField == &workspace)
+        {
+            ClearFocus();
+            break;
+        }
     m_workspaceFields.clear();
     m_workspaceOptionStorage.clear();
 
@@ -395,17 +432,19 @@ void SettingsWindow::BuildWorkspaceFields()
     for (int n = 1; n <= count; ++n)
     {
         ConfigOption option;
-        option.category = "Workspaces";
-        option.group = "Per-workspace autostart";
+        option.category = "Autostart";
+        option.group = "Launch on a workspace";
         option.key = "workspace" + std::to_string(n);
         option.type = ConfigValueType::String;
         option.defaultValue = "";
         option.description =
-            "Space-separated programs launched once, automatically, that land "
-            "specifically on workspace " + std::to_string(n) + " once their window "
-            "actually shows up - same mechanism as General's auto_start_programs, "
-            "just pinned to this workspace instead of wherever's current. Leave "
-            "empty to autostart nothing here.";
+            "Space-separated programs launched once per login session, like "
+            "the list above, whose window then opens on workspace " +
+            std::to_string(n) + " (once it actually shows up - however long "
+            "that takes). A Window Rule for the same application takes "
+            "precedence over this. If a program is also in the list above "
+            "or has its own ~/.config/autostart entry, it is started only "
+            "once, here. Leave empty to launch nothing on this workspace.";
 
         m_workspaceOptionStorage.push_back(std::move(option));
     }
@@ -436,10 +475,24 @@ void SettingsWindow::BuildRawBlocks()
     {
         {
             "windowrule", "Window Rules", "Window rules", "windowrule=",
-            "One rule per row: an action, plus whichever of class:/instance:/"
-            "title: you want it to match on (any combination - a blank field "
-            "is left out entirely). `kohikoctl dispatch client` shows a "
-            "window's actual class/instance/title to match against.",
+            "Manual moves never edit these rules. One rule per row: the "
+            "application (its WM_CLASS, matched exactly - press Super+Shift+W "
+            "on a window to fill one in), then any of Workspace, Horizontal "
+            "(Left/Right), Vertical (Top/Bottom) and Mode (Tiled/Floating/"
+            "Fullscreen); Default means \"no opinion\" for that choice. "
+            "Position moves a newly opened window toward that edge of the "
+            "layout (or of the screen, if floating). Role and Type "
+            "(a window's WM_WINDOW_ROLE and window type) narrow a rule to "
+            "one KIND of an application's windows - a browser and its "
+            "Picture-in-Picture overlay share a class but not a role, so "
+            "give each its own row; leave both empty for a rule about "
+            "every window of the application. instance:/title: narrow "
+            "a rule too. The more specific rule wins each choice it makes; "
+            "a choice it leaves at Default falls back to the less specific "
+            "rule, and a rule whose role/type a window doesn't have never "
+            "applies to it. Rules apply to windows opened afterwards, "
+            "and only changing them here, in the Super+Shift+W dialog or "
+            "in kohiko.conf ever changes one.",
             RawBlockPanel::Kind::WindowRule
         },
         {
@@ -460,6 +513,11 @@ void SettingsWindow::BuildRawBlocks()
             "<name>=<command> per line - referenced elsewhere as `exec <name>` "
             "(a bind= line, or `kohikoctl dispatch exec <name>`). \"terminal\" "
             "and \"browser\" are used by Kohiko's default keybindings.",
+            RawBlockPanel::Kind::RawText
+        },
+        {
+            "startup", "Autostart", "Advanced startup entries", "autostart.entry=",
+            "Each entry describes one application or custom command for the next session.",
             RawBlockPanel::Kind::RawText
         },
         {
@@ -509,157 +567,383 @@ namespace Kohiko
 void SettingsWindow::Run()
 {
     Redraw();
-
+    int fd = -1;
+    auto cache = SearchPaths::Cache();
+    auto appsPath = NotificationAppsPath();
+    std::filesystem::path watched;
     while (m_running)
     {
+        const bool searchPage = m_categories[m_selectedCategory].name == "Launcher & Search" &&
+                                m_searchText.empty() && FileSearchEnabled();
+        const bool notificationPage = NotificationsVisible() && !appsPath.empty();
+        const auto next = searchPage ? cache : notificationPage ? appsPath.parent_path() : std::filesystem::path{};
+        if (watched != next)
+        {
+            if (fd >= 0) close(fd);
+            fd = -1;
+            watched = next;
+            if (!watched.empty())
+            {
+                std::error_code ec;
+                if (notificationPage) std::filesystem::create_directories(watched, ec);
+                fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+                if (fd >= 0 && inotify_add_watch(fd, watched.c_str(), IN_MOVED_TO) < 0)
+                {
+                    close(fd);
+                    fd = -1;
+                }
+            }
+        }
+        if (!XPending(m_display))
+        {
+            pollfd fds[] = {{ConnectionNumber(m_display), POLLIN, 0}, {fd, POLLIN, 0}, {m_settingsWorker->Fd(), POLLIN, 0}};
+            if (poll(fds, 3, -1) < 0) continue;
+            if (fds[2].revents & POLLIN) m_settingsWorker->Dispatch();
+            if (fds[1].revents)
+            {
+                alignas(inotify_event) char buf[4096];
+                bool changed = false;
+                ssize_t n;
+                while ((n = read(fd, buf, sizeof(buf))) > 0)
+                    for (ssize_t i = 0; i < n;)
+                    {
+                        auto e = reinterpret_cast<inotify_event*>(buf + i);
+                        if (e->len && (searchPage ? !std::strcmp(e->name, "status") :
+                                                        appsPath.filename() == e->name)) changed = true;
+                        i += sizeof(*e) + e->len;
+                    }
+                if (changed)
+                {
+                    if (searchPage) m_locations = SearchPaths::Volumes();
+                    if (notificationPage) m_notificationApps = ReadNotificationApps();
+                    Redraw();
+                }
+            }
+            if (!XPending(m_display)) continue;
+        }
         XEvent event;
         XNextEvent(m_display, &event);
         HandleEvent(event);
     }
+    if (fd >= 0) close(fd);
 }
 
 void SettingsWindow::HandleEvent(
     const XEvent& event)
 {
+    std::string paste;
+    if (m_clip.Handle(event, m_window, paste))
+    {
+        if (!paste.empty())
+        {
+            EditValue({NoSymbol, paste}, {}, true);
+            Redraw();
+        }
+        return;
+    }
     switch (event.type)
     {
-        case Expose:
+    case FocusIn:
+        if (m_xic) XSetICFocus(m_xic);
+        break;
+    case FocusOut:
+        if (m_xic) XUnsetICFocus(m_xic);
+        m_clip.Cancel();
+        break;
+    case MotionNotify:
+        if (m_selecting && (event.xmotion.state & Button1Mask))
+        {
+            m_edit.PointAt(m_value, m_font, event.xmotion.x - m_start, true);
+            if (m_searchFocused) m_searchCaret = m_edit.caret;
+            if (m_focusedField) m_fieldCaret = m_edit.caret;
+            if (m_focusedRawBlock) m_focusedRawBlock->caretCol = m_edit.caret;
+            Redraw();
+        }
+        break;
+    case Expose:
 
-            if (event.xexpose.count == 0)
-                Redraw();
+        if (event.xexpose.count == 0) Redraw();
 
-            break;
+        break;
 
-        case ConfigureNotify:
+    case ConfigureNotify:
 
-            if (event.xconfigure.width != m_geometry.width || event.xconfigure.height != m_geometry.height)
-            {
-                m_geometry.width = event.xconfigure.width;
-                m_geometry.height = event.xconfigure.height;
-                Redraw();
-            }
+        if (event.xconfigure.width != m_geometry.width || event.xconfigure.height != m_geometry.height)
+        {
+            if (m_frame) XFreePixmap(m_display, m_frame);
+            m_frame = 0;
+            m_geometry.width = event.xconfigure.width;
+            m_geometry.height = event.xconfigure.height;
+            Redraw();
+        }
 
-            break;
+        break;
 
-        case KeyPress:
-            HandleKeyPress(event.xkey);
-            break;
+    case KeyPress:
+        HandleKeyPress(event.xkey);
+        break;
 
-        case ButtonPress:
-            HandleButtonPress(event.xbutton);
-            break;
+    case ButtonPress:
+        m_selecting = false;
+        HandleButtonPress(event.xbutton);
+        if (event.xbutton.button == Button1 && (m_focusedField || m_focusedRawBlock || m_searchFocused))
+            m_selecting = true;
+        break;
 
-        case ClientMessage:
+    case ClientMessage:
 
-            if (static_cast<Atom>(event.xclient.data.l[0]) == m_wmDeleteWindow)
-                m_running = false;
+        if (static_cast<Atom>(event.xclient.data.l[0]) == m_wmDeleteWindow) m_running = false;
 
-            break;
+        break;
 
-        default:
-            break;
+    default:
+        break;
     }
+}
+
+std::vector<Rect> SettingsWindow::KeyboardActions() const
+{
+    std::vector<Rect> actions;
+    for (const auto& action : m_interactiveActions) actions.push_back(action.rect);
+    if (!m_searchText.empty()) return actions;
+    const auto& category = m_categories[m_selectedCategory].name;
+    if (category == "General") return {m_generalAdvancedRect};
+    if (category == "Notifications")
+    {
+        std::vector<Rect> actions{m_notificationPreview, m_notificationRestore};
+        for (const auto& hit : m_notificationHits) actions.push_back(hit.rect);
+        return actions;
+    }
+    if (category != "Launcher & Search") return actions;
+    actions.push_back(m_addFolder);
+    if (FileSearchEnabled()) actions.push_back(m_rebuild);
+    for (const auto& location : m_locationActions) actions.push_back(location.rect);
+    actions.push_back(m_addExclusion);
+    actions.push_back(m_searchAdvancedRect);
+    return actions;
 }
 
 void SettingsWindow::HandleKeyPress(
     const XKeyEvent& event)
 {
-    char buffer[32];
-    KeySym keysym = NoSymbol;
-    XKeyEvent mutableEvent = event; // Xutf8LookupString wants a non-const pointer
-    int len;
-
-    if (m_xic)
+    auto key = EditKey::Lookup(m_xic, event);
+    auto keysym = key.sym;
+    if ((event.state & ControlMask) && keysym == XK_s)
     {
-        Status status;
-        len = Xutf8LookupString(m_xic, &mutableEvent, buffer, sizeof(buffer) - 1, &keysym, &status);
-    }
-    else
-    {
-        len = XLookupString(&mutableEvent, buffer, sizeof(buffer) - 1, &keysym, nullptr);
-    }
-
-    if (len < 0)
-        len = 0;
-
-    buffer[len] = '\0';
-    std::string typed(buffer, static_cast<std::size_t>(len));
-
-    // Strip control characters (Enter/Backspace/Tab/... already
-    // arrive as `keysym`, not as text worth inserting).
-    std::string cleanTyped;
-    for (char c : typed)
-    {
-        auto uc = static_cast<unsigned char>(c);
-        if (uc >= 0x20 && uc != 0x7f)
-            cleanTyped += c;
-    }
-
-    if (keysym == XK_Tab)
-    {
-        // Cycles focus forward: search -> fields/raw blocks in this
-        // category (in layout order) -> back to search. A small
-        // keyboard-only convenience on top of click-to-focus, not a
-        // full tab-order implementation (Shift+Tab isn't handled -
-        // going backwards isn't common enough here to be worth the
-        // extra bookkeeping for a settings dialog with a handful of
-        // fields per screen).
-        std::vector<Field*> fields = VisibleFields();
-        std::vector<RawBlockPanel*> blocks = VisibleRawBlocks();
-
-        if (m_searchFocused)
-        {
-            m_searchFocused = false;
-
-            if (!fields.empty())
-                FocusField(fields.front(), true);
-            else if (!blocks.empty())
-                FocusRawBlock(blocks.front());
-        }
-        else if (m_focusedField)
-        {
-            auto it = std::find(fields.begin(), fields.end(), m_focusedField);
-            std::size_t index = (it == fields.end()) ? fields.size() : static_cast<std::size_t>(it - fields.begin());
-
-            if (index + 1 < fields.size())
-                FocusField(fields[index + 1], true);
-            else if (!blocks.empty())
-                FocusRawBlock(blocks.front());
-            else
-                ClearFocus();
-        }
-        else if (m_focusedRawBlock && m_focusedRawBlock->kind != RawBlockPanel::Kind::RawText)
-        {
-            // A structured windowrule=/monitor= row has its own,
-            // finer-grained Tab order across its individual cells -
-            // see MoveStructuredFocus(). Only once that runs out (its
-            // own last cell, on its own last row) does plain Tab
-            // fall through to defocusing, same as every other case
-            // here - there's nothing after the raw blocks to tab
-            // into.
-            MoveStructuredFocus(*m_focusedRawBlock, +1);
-        }
+        if (DefaultsVisible())
+            SaveDefaults();
         else
-        {
-            ClearFocus();
-        }
-
+            Save();
+        return;
+    }
+    if ((event.state & ControlMask) && keysym == XK_f)
+    {
+        ClearFocus();
+        m_searchFocused = true;
+        m_edit.caret = m_searchCaret = m_searchText.size();
         Redraw();
         return;
     }
-
-    if (m_searchFocused)
-        HandleSearchKey(event, keysym, cleanTyped);
-    else if (m_focusedField)
-        HandleFieldKey(event, keysym, cleanTyped);
-    else if (m_focusedRawBlock && m_focusedRawBlock->kind != RawBlockPanel::Kind::RawText)
-        HandleStructuredBlockKey(event, keysym, cleanTyped);
-    else if (m_focusedRawBlock)
-        HandleRawBlockKey(event, keysym, cleanTyped);
-    else
+    if ((event.state & ControlMask) && (keysym == XK_Page_Up || keysym == XK_Page_Down))
+    {
+        int next =
+            std::clamp(m_selectedCategory + (keysym == XK_Page_Up ? -1 : 1), 0, int(m_categories.size()) - 1);
+        XButtonEvent click{};
+        click.x = 4;
+        click.y = m_categoryRects[next].y + 4;
+        click.button = Button1;
+        HandleButtonPress(click);
         return;
-
+    }
+    if (keysym == XK_Escape && DefaultsVisible() && m_expandedHandler >= 0)
+    {
+        m_expandedHandler = -1;
+        Redraw();
+        return;
+    }
+    const auto actions = KeyboardActions();
+    if ((keysym == XK_Return || keysym == XK_KP_Enter || keysym == XK_space) &&
+        m_focusedAction >= 0 && m_focusedAction < int(actions.size()))
+    {
+        Rect target = actions[m_focusedAction];
+        XButtonEvent click{};
+        click.x = target.x + target.width / 2;
+        click.y = target.y + target.height / 2;
+        click.button = Button1;
+        HandleButtonPress(click);
+        return;
+    }
+    if (keysym == XK_Tab || keysym == XK_ISO_Left_Tab)
+    {
+        auto fields = VisibleFields();
+        auto blocks = VisibleRawBlocks();
+        bool back = event.state & ShiftMask;
+        auto it = std::find(fields.begin(), fields.end(), m_focusedField);
+        if (m_focusedRawBlock && m_focusedRawBlock->kind != RawBlockPanel::Kind::RawText &&
+            !m_focusedRawBlock->lines.empty())
+        {
+            MoveStructuredFocus(*m_focusedRawBlock, back ? -1 : 1);
+            m_edit.Reset();
+        }
+        else
+        {
+            int actionStart = 1 + int(fields.size() + blocks.size());
+            int count = actionStart + int(actions.size());
+            int index = m_focusedAction >= 0 && m_focusedAction < int(actions.size())
+                        ? actionStart + m_focusedAction
+                        : m_searchFocused ? 0
+                        : it != fields.end() ? 1 + int(it - fields.begin())
+                        : m_focusedRawBlock
+                            ? 1 + int(fields.size()) +
+                                  int(std::find(blocks.begin(), blocks.end(), m_focusedRawBlock) - blocks.begin())
+                        : back ? 0
+                               : -1;
+            index = (index + count + (back ? -1 : 1)) % count;
+            ClearFocus();
+            if (!index)
+            {
+                m_searchFocused = true;
+                m_searchCaret = m_searchText.size();
+            }
+            else if (index <= int(fields.size()))
+            {
+                auto field = fields[index - 1];
+                FocusField(field, true);
+                auto rect = field->widgetRect;
+                if (rect.y < m_contentRect.y)
+                    m_scrollOffset = std::max(0, m_scrollOffset + rect.y - m_contentRect.y - 4);
+                if (rect.Bottom() > m_contentRect.Bottom())
+                    m_scrollOffset += rect.Bottom() - m_contentRect.Bottom() + 4;
+            }
+            else if (index < actionStart)
+                FocusRawBlock(blocks[index - fields.size() - 1]);
+            else
+            {
+                m_focusedAction = index - actionStart;
+                auto rect = actions[m_focusedAction];
+                if (rect.y < m_contentRect.y)
+                    m_scrollOffset = std::max(0, m_scrollOffset + rect.y - m_contentRect.y - 4);
+                if (rect.Bottom() > m_contentRect.Bottom())
+                    m_scrollOffset += rect.Bottom() - m_contentRect.Bottom() + 4;
+            }
+        }
+    }
+    else if (keysym == XK_Escape)
+    {
+        if (m_searchFocused)
+        {
+            m_searchText.clear();
+            m_searchCaret = 0;
+            m_scrollOffset = 0;
+        }
+        ClearFocus();
+    }
+    else if (m_focusedField && IsInteractiveField(*m_focusedField))
+    {
+        if (keysym == XK_space || keysym == XK_Return || keysym == XK_KP_Enter)
+            EditInteractiveField(*m_focusedField);
+    }
+    else if (m_focusedField && (m_focusedField->option->type == ConfigValueType::Boolean ||
+                                m_focusedField->option->type == ConfigValueType::Enum))
+    {
+        if (keysym == XK_space || keysym == XK_Return)
+        {
+            if (m_focusedField->option->type == ConfigValueType::Boolean)
+                ToggleBoolField(*m_focusedField);
+            else
+                CycleEnumField(*m_focusedField);
+        }
+    }
+    else if (keysym == XK_Return || keysym == XK_KP_Enter)
+    {
+        if (m_focusedRawBlock)
+        {
+            if (m_focusedRawBlock->kind == RawBlockPanel::Kind::RawText)
+                HandleRawBlockKey(event, keysym, {});
+            else
+                HandleStructuredBlockKey(event, keysym, {});
+            m_edit.Reset();
+        }
+        else
+        {
+            if (m_focusedField && m_focusedField->option->key == "workspace.count")
+                BuildWorkspaceFields();
+            else if (m_focusedField && m_focusedField->option->type == ConfigValueType::Color)
+                ChooseColor(*m_focusedField);
+            ClearFocus();
+        }
+    }
+    else
+        EditValue(key, event);
     Redraw();
+}
+
+void SettingsWindow::EditValue(const EditKey& key, const XKeyEvent& event, bool pasted)
+{
+    auto edit = [&](std::string& value, size_t& pos, bool token = false)
+    {
+        if (m_edit.caret != pos) m_edit.Reset(pos);
+        auto input = key;
+        if (token)
+            std::erase_if(
+                input.text, [&](unsigned char c)
+                { return std::isspace(c) || (m_focusedCell == StructuredCell::Workspace && !std::isdigit(c)); });
+        if (pasted)
+        {
+            if (!input.text.empty()) m_edit.Insert(value, input.text);
+        }
+        else
+            m_edit.Key(value, input, event, m_clip);
+        pos = m_edit.caret;
+    };
+    if (m_searchFocused)
+    {
+        edit(m_searchText, m_searchCaret);
+        m_scrollOffset = 0;
+    }
+    else if (m_focusedField)
+    {
+        auto type = m_focusedField->option->type;
+        if (type == ConfigValueType::Boolean || type == ConfigValueType::Enum) return;
+        edit(m_focusedField->currentValue, m_fieldCaret);
+        ValidateField(*m_focusedField);
+    }
+    else if (m_focusedRawBlock)
+    {
+        auto& p = *m_focusedRawBlock;
+        if (p.caretRow >= p.lines.size()) return;
+        if (p.kind == RawBlockPanel::Kind::RawText)
+        {
+            auto& line = p.lines[p.caretRow];
+            if (key.sym == XK_Up || key.sym == XK_Down ||
+                (m_edit.anchor == m_edit.caret &&
+                 ((!p.caretCol && (key.sym == XK_BackSpace || key.sym == XK_Left)) ||
+                  (p.caretCol == line.size() && (key.sym == XK_Delete || key.sym == XK_Right)))))
+            {
+                HandleRawBlockKey(event, key.sym, {});
+                m_edit.Reset(p.caretCol);
+                return;
+            }
+            edit(line, p.caretCol);
+        }
+        else
+        {
+            auto value = StructuredCellText(p, p.caretRow, m_focusedCell);
+            edit(value, p.caretCol, true);
+            SetStructuredCellText(p, p.caretRow, m_focusedCell, value);
+        }
+        p.lineErrors.resize(p.lines.size());
+        ValidateRawBlockLine(p, p.lines[p.caretRow], p.lineErrors[p.caretRow]);
+    }
+}
+
+void SettingsWindow::ChooseColor(Field& field)
+{
+    if (auto value = PickColor(m_display, m_window, m_clip, ParseColorLiteral(field.currentValue, m_accentPixel)))
+    {
+        field.currentValue = *value;
+        ValidateField(field);
+    }
 }
 
 void SettingsWindow::HandleButtonPress(
@@ -681,6 +965,11 @@ void SettingsWindow::HandleButtonPress(
             m_selectedCategory = static_cast<int>(i);
             m_searchText.clear();
             m_searchCaret = 0;
+            m_expandedHandler = -1;
+            m_statusMessage.clear();
+            if (DefaultsVisible()) LoadDefaults();
+            if (NotificationsVisible()) LoadNotificationSettings();
+            if (m_categories[i].name == "Launcher & Search" && FileSearchEnabled()) m_locations = SearchPaths::Volumes();
             m_scrollOffset = 0;
             ClearFocus();
             Redraw();
@@ -691,19 +980,122 @@ void SettingsWindow::HandleButtonPress(
     // Search box
     if (m_searchRect.Contains(click))
     {
-        ClearFocus();
+        if (!m_searchFocused) ClearFocus();
         m_searchFocused = true;
-        m_searchCaret = m_searchText.size();
+        m_edit.PointAt(m_searchText, m_font, click.x - m_searchRect.x - 32, false);
+        m_searchCaret = m_edit.caret;
         Redraw();
         return;
     }
 
+    if (DefaultsVisible())
+    {
+        if (m_saveButtonRect.Contains(click)) { SaveDefaults(); return; }
+        if (m_resetButtonRect.Contains(click))
+        {
+            m_selectedHandlers.clear();
+            LoadDefaults();
+            m_expandedHandler = -1;
+            ShowStatus("Reloaded application preferences.");
+            return;
+        }
+        if (!m_contentRect.Contains(click)) return;
+        for (auto hit : m_appHits)
+        {
+            if (!hit.rect.Contains(click)) continue;
+            if (hit.option < 0)
+                m_expandedHandler = m_expandedHandler == hit.row ? -1 : hit.row;
+            else
+            {
+                m_selectedHandlers[hit.row] = m_defaults[hit.row].handlers[hit.option].id;
+                m_expandedHandler = -1;
+                m_statusMessage = "Click Save to apply your choice.";
+            }
+            ClearFocus();
+            Redraw();
+            return;
+        }
+        return;
+    }
+
+    if (NotificationsVisible() && m_contentRect.Contains(click) && HandleNotificationSettingsClick(click))
+        return;
+
+    if (m_contentRect.Contains(click) && m_searchText.empty() && m_categories[m_selectedCategory].name == "Launcher & Search")
+    {
+        if (m_rebuild.Contains(click))
+        {
+            if (!FileSearchEnabled()) return;
+            ShowStatus(ReloadRunningKohiko("reloadlauncher")
+                           ? "Rebuild requested for saved locations."
+                           : "Could not reach Kohiko.");
+            return;
+        }
+        if (m_searchAdvancedRect.Contains(click))
+        {
+            m_searchAdvanced = !m_searchAdvanced;
+            ClearFocus();
+            Redraw();
+            return;
+        }
+        if (m_addFolder.Contains(click) || m_addExclusion.Contains(click))
+        {
+            ClearFocus();
+            const std::string key = m_addFolder.Contains(click) ? "launcher.search_directories"
+                                                               : "launcher.excluded_directories";
+            if (auto path = PickFolder(m_display, m_window, m_clip, m_locations))
+            {
+                auto paths = LocationPaths(key);
+                if (std::find(paths.begin(), paths.end(), *path) == paths.end()) paths.push_back(*path);
+                SetLocationPaths(key, paths);
+                m_statusMessage.clear();
+            }
+            Redraw();
+            return;
+        }
+        for (const auto& action : m_locationActions)
+        {
+            if (!action.rect.Contains(click)) continue;
+            auto paths = LocationPaths(action.key);
+            if (!std::erase(paths, action.path) && action.key == "launcher.disabled_volumes")
+                paths.push_back(action.path);
+            SetLocationPaths(action.key, paths);
+            if (action.key == "launcher.search_directories")
+            {
+                auto disabled = LocationPaths("launcher.disabled_volumes");
+                std::erase(disabled, action.path);
+                SetLocationPaths("launcher.disabled_volumes", disabled);
+            }
+            ClearFocus();
+            m_statusMessage.clear();
+            Redraw();
+            return;
+        }
+    }
+    if (m_searchText.empty() && m_categories[m_selectedCategory].name == "General"
+        && m_contentRect.Contains(click) && m_generalAdvancedRect.Contains(click))
+    {
+        m_generalAdvanced = !m_generalAdvanced;
+        ClearFocus();
+        Redraw();
+        return;
+    }
     // Bottom bar buttons
     if (m_saveButtonRect.Contains(click))  { Save();  return; }
     if (m_resetButtonRect.Contains(click)) { ResetVisibleToDefault(); return; }
 
     if (!m_contentRect.Contains(click))
         return;
+
+    for (const auto& action : m_interactiveActions)
+        if (m_contentRect.Contains(click) && action.rect.Contains(click))
+        {
+            auto execute = action.use;
+            ClearFocus();
+            execute();
+            Redraw();
+            return;
+        }
 
     for (Field* field : VisibleFields())
     {
@@ -718,6 +1110,13 @@ void SettingsWindow::HandleButtonPress(
         {
             m_searchFocused = false;
 
+            if (IsInteractiveField(*field))
+            {
+                EditInteractiveField(*field);
+                Redraw();
+                return;
+            }
+
             switch (field->option->type)
             {
                 case ConfigValueType::Boolean:
@@ -726,12 +1125,22 @@ void SettingsWindow::HandleButtonPress(
                     break;
 
                 case ConfigValueType::Enum:
-                    CycleEnumField(*field);
+                    if (field->option->key == ModeKey)
+                        field->currentValue =
+                            click.x < field->widgetRect.x + field->widgetRect.width / 2 ? "Rules" : "Adaptive";
+                    else
+                        CycleEnumField(*field);
                     ClearFocus();
                     break;
 
                 default:
-                    FocusFieldAtClick(field, click);
+                    if (field->option->type == ConfigValueType::Color && click.x < field->widgetRect.x + 26)
+                    {
+                        ClearFocus();
+                        ChooseColor(*field);
+                    }
+                    else
+                        FocusFieldAtClick(field, click);
                     break;
             }
 
@@ -796,6 +1205,10 @@ void SettingsWindow::FocusRawBlock(
 
 void SettingsWindow::ClearFocus()
 {
+    m_focusedAction = -1;
+    m_clip.Cancel();
+    m_edit.Reset();
+    m_selecting = false;
     m_focusedField = nullptr;
     m_focusedRawBlock = nullptr;
     m_fieldCaret = 0;
@@ -835,7 +1248,7 @@ void SettingsWindow::FocusFieldAtClick(
     Field* field,
     const Point& click)
 {
-    ClearFocus();
+    if (m_focusedField != field) ClearFocus();
     m_focusedField = field;
 
     // Same left edge DrawField() itself starts text at - see its
@@ -846,7 +1259,8 @@ void SettingsWindow::FocusFieldAtClick(
     if (field->option->type == ConfigValueType::Color)
         textX = field->widgetRect.x + 4 + 18 + 8;
 
-    m_fieldCaret = CaretIndexForClick(field->currentValue, textX, click.x);
+    m_edit.PointAt(field->currentValue, m_font, click.x - textX, false);
+    m_fieldCaret = m_edit.caret;
 }
 
 void SettingsWindow::FocusRawBlockAtClick(
@@ -913,10 +1327,18 @@ bool SettingsWindow::HandleStructuredBlockClick(
             return true;
         }
 
-        if (panel.kind == RawBlockPanel::Kind::WindowRule && row.actionRect.Contains(click))
+        if (panel.kind == RawBlockPanel::Kind::WindowRule)
         {
-            CycleStructuredAction(panel, i);
-            return true;
+            int which = row.horizontalRect.Contains(click) ? 0
+                      : row.verticalRect.Contains(click)   ? 1
+                      : row.modeRect.Contains(click)       ? 2
+                      : row.typeRect.Contains(click)       ? 3 : -1;
+
+            if (which >= 0)
+            {
+                CycleStructuredChoice(panel, i, which);
+                return true;
+            }
         }
 
         struct CellHit { Rect rect; StructuredCell cell; };
@@ -928,9 +1350,8 @@ bool SettingsWindow::HandleStructuredBlockClick(
             cellHits.push_back({row.classRect, StructuredCell::Class});
             cellHits.push_back({row.instanceRect, StructuredCell::Instance});
             cellHits.push_back({row.titleRect, StructuredCell::Title});
-
-            if (ParseWindowRuleDraft(panel.lines[i]).actionIndex == kWindowRuleWorkspaceAction)
-                cellHits.push_back({row.workspaceRect, StructuredCell::Workspace});
+            cellHits.push_back({row.roleRect, StructuredCell::Role});
+            cellHits.push_back({row.workspaceRect, StructuredCell::Workspace});
         }
         else
         {
@@ -956,98 +1377,6 @@ bool SettingsWindow::HandleStructuredBlockClick(
     }
 
     return true; // inside the panel but not any one control - see this method's own header comment
-}
-
-void SettingsWindow::HandleFieldKey(
-    const XKeyEvent& event,
-    KeySym keysym,
-    const std::string& typed)
-{
-    Field& field = *m_focusedField;
-    std::string& value = field.currentValue;
-
-    switch (keysym)
-    {
-        case XK_Escape:
-            ClearFocus();
-            return;
-
-        case XK_Return:
-        case XK_KP_Enter:
-            ValidateField(field);
-
-            if (field.option->key == "workspace.count")
-                BuildWorkspaceFields();
-
-            ClearFocus();
-            return;
-
-        case XK_BackSpace:
-
-            if (m_fieldCaret > 0)
-            {
-                if (event.state & ControlMask)
-                {
-                    std::size_t start = value.find_last_not_of(' ', m_fieldCaret > 0 ? m_fieldCaret - 1 : 0);
-                    start = (start == std::string::npos) ? 0 : value.find_last_of(' ', start);
-                    start = (start == std::string::npos) ? 0 : start + 1;
-                    value.erase(start, m_fieldCaret - start);
-                    m_fieldCaret = start;
-                }
-                else
-                {
-                    std::size_t start = Utils::Utf8PrevBoundary(value, m_fieldCaret);
-                    value.erase(start, m_fieldCaret - start);
-                    m_fieldCaret = start;
-                }
-            }
-
-            break;
-
-        case XK_Delete:
-
-            if (m_fieldCaret < value.size())
-            {
-                std::size_t end = Utils::Utf8NextBoundary(value, m_fieldCaret);
-                value.erase(m_fieldCaret, end - m_fieldCaret);
-            }
-
-            break;
-
-        case XK_Left:
-
-            if (m_fieldCaret > 0)
-                m_fieldCaret = Utils::Utf8PrevBoundary(value, m_fieldCaret);
-
-            break;
-
-        case XK_Right:
-
-            if (m_fieldCaret < value.size())
-                m_fieldCaret = Utils::Utf8NextBoundary(value, m_fieldCaret);
-
-            break;
-
-        case XK_Home:
-            m_fieldCaret = 0;
-            break;
-
-        case XK_End:
-            m_fieldCaret = value.size();
-            break;
-
-        default:
-
-            for (char c : typed)
-            {
-                value.insert(value.begin() + static_cast<long>(m_fieldCaret), c);
-                ++m_fieldCaret;
-            }
-
-            break;
-    }
-
-    ValidateField(field);
 }
 
 void SettingsWindow::HandleRawBlockKey(
@@ -1187,10 +1516,7 @@ void SettingsWindow::HandleRawBlockKey(
         ValidateRawBlockLine(panel, panel.lines[i], panel.lineErrors[i]);
 }
 
-void SettingsWindow::HandleStructuredBlockKey(
-    const XKeyEvent&,
-    KeySym keysym,
-    const std::string& typed)
+void SettingsWindow::HandleStructuredBlockKey(const XKeyEvent&, KeySym keysym, const std::string&)
 {
     RawBlockPanel& panel = *m_focusedRawBlock;
 
@@ -1228,164 +1554,31 @@ void SettingsWindow::HandleStructuredBlockKey(
         return;
     }
 
-    // Tab never reaches here - it's intercepted by HandleKeyPress()'s
-    // own top-level dispatcher (see its comment) before this function
-    // is even called, exactly like it already was for every other
-    // focus target.
-
-    std::string cellText = StructuredCellText(panel, panel.caretRow, m_focusedCell);
-
-    switch (keysym)
-    {
-        case XK_BackSpace:
-            if (panel.caretCol > 0)
-            {
-                std::size_t start = Utils::Utf8PrevBoundary(cellText, panel.caretCol);
-                cellText.erase(start, panel.caretCol - start);
-                panel.caretCol = start;
-            }
-            break;
-
-        case XK_Delete:
-            if (panel.caretCol < cellText.size())
-            {
-                std::size_t end = Utils::Utf8NextBoundary(cellText, panel.caretCol);
-                cellText.erase(panel.caretCol, end - panel.caretCol);
-            }
-            break;
-
-        case XK_Left:
-            if (panel.caretCol > 0)
-                panel.caretCol = Utils::Utf8PrevBoundary(cellText, panel.caretCol);
-            else
-                MoveStructuredFocus(panel, -1);
-            return; // MoveStructuredFocus already leaves the panel in a fully valid state
-
-        case XK_Right:
-            if (panel.caretCol < cellText.size())
-                panel.caretCol = Utils::Utf8NextBoundary(cellText, panel.caretCol);
-            else
-                MoveStructuredFocus(panel, +1);
-            return;
-
-        case XK_Home:
-            panel.caretCol = 0;
-            break;
-
-        case XK_End:
-            panel.caretCol = cellText.size();
-            break;
-
-        default:
-            for (char c : typed)
-            {
-                // Neither windowrule= nor monitor='s grammar can
-                // represent a space inside one whitespace-delimited
-                // token, so it's silently swallowed here rather than
-                // producing a value that would come back split/
-                // mangled the next time this line gets parsed.
-                if (c == ' ')
-                    continue;
-
-                // The two numeric-only cells (windowrule='s
-                // workspace:<N> action and monitor='s workspace=<N>)
-                // only ever accept digits.
-                if (m_focusedCell == StructuredCell::Workspace &&
-                    !std::isdigit(static_cast<unsigned char>(c)))
-                    continue;
-
-                cellText.insert(cellText.begin() + static_cast<long>(panel.caretCol), c);
-                ++panel.caretCol;
-            }
-            break;
-    }
-
-    SetStructuredCellText(panel, panel.caretRow, m_focusedCell, cellText);
-
-    panel.lineErrors.assign(panel.lines.size(), std::string());
-
-    for (std::size_t i = 0; i < panel.lines.size(); ++i)
-        ValidateRawBlockLine(panel, panel.lines[i], panel.lineErrors[i]);
 }
 
-void SettingsWindow::HandleSearchKey(
-    const XKeyEvent&,
-    KeySym keysym,
-    const std::string& typed)
+bool SettingsWindow::FileSearchEnabled() const
 {
-    switch (keysym)
-    {
-        case XK_Escape:
-            m_searchText.clear();
-            m_searchCaret = 0;
-            m_searchFocused = false;
-            return;
-
-        case XK_Return:
-        case XK_KP_Enter:
-            m_searchFocused = false;
-            return;
-
-        case XK_BackSpace:
-
-            if (m_searchCaret > 0)
-            {
-                std::size_t start = Utils::Utf8PrevBoundary(m_searchText, m_searchCaret);
-                m_searchText.erase(start, m_searchCaret - start);
-                m_searchCaret = start;
-            }
-
-            break;
-
-        case XK_Delete:
-
-            if (m_searchCaret < m_searchText.size())
-            {
-                std::size_t end = Utils::Utf8NextBoundary(m_searchText, m_searchCaret);
-                m_searchText.erase(m_searchCaret, end - m_searchCaret);
-            }
-
-            break;
-
-        case XK_Left:
-
-            if (m_searchCaret > 0)
-                m_searchCaret = Utils::Utf8PrevBoundary(m_searchText, m_searchCaret);
-
-            break;
-
-        case XK_Right:
-
-            if (m_searchCaret < m_searchText.size())
-                m_searchCaret = Utils::Utf8NextBoundary(m_searchText, m_searchCaret);
-
-            break;
-
-        case XK_Home:
-            m_searchCaret = 0;
-            break;
-
-        case XK_End:
-            m_searchCaret = m_searchText.size();
-            break;
-
-        default:
-
-            for (char c : typed)
-            {
-                m_searchText.insert(m_searchText.begin() + static_cast<long>(m_searchCaret), c);
-                ++m_searchCaret;
-            }
-
-            m_scrollOffset = 0;
-            break;
-    }
+    for (const auto& field : m_fields)
+        if (field.option->key == "launcher.file_search") return field.loadedValue == "true";
+    return false;
 }
 
-void SettingsWindow::ToggleBoolField(
-    Field& field) const
+void SettingsWindow::ToggleBoolField(Field& field)
 {
     field.currentValue = (field.currentValue == "true") ? "false" : "true";
+    const bool search = field.option->key == "launcher.file_search";
+    const bool panel = field.option->key.starts_with("bar.show_");
+    if (!search && !panel && field.option->key != "notifications.enabled") return;
+    if (!Save(&field))
+    {
+        field.currentValue = field.loadedValue;
+        return;
+    }
+    if (search && FileSearchEnabled()) m_locations = SearchPaths::Volumes();
+    if (!search && !panel) m_notificationPrefs.enabled = field.currentValue == "true";
+    ShowStatus(ReloadRunningKohiko(search ? "reloadsearch" : panel ? "reloadpanel" : "reloadnotifications")
+        ? (search ? "Search preference saved." : panel ? "Panel preference saved." : "Notification preference saved.")
+        : "Saved. Could not reach Kohiko to apply this change.");
 }
 
 void SettingsWindow::CycleEnumField(
@@ -1407,6 +1600,14 @@ void SettingsWindow::ValidateField(
 {
     const std::string& value = field.currentValue;
     field.error.clear();
+    if ((field.option->key == "bar.clock_format" || field.option->key == "bar.date_format") &&
+        value != field.loadedValue)
+        field.error = ValidateClockFormat(value);
+    if (field.option->key == "launcher.search_directories" ||
+        field.option->key == "launcher.excluded_directories" || field.option->key == "launcher.disabled_volumes")
+        for (auto& path : Utils::Split(value, ';'))
+            if (!Utils::Trim(path).empty() && !SearchPaths::Allowed(Utils::Trim(path)))
+                field.error = "Use absolute personal paths separated by semicolons";
 
     switch (field.option->type)
     {
@@ -1422,7 +1623,8 @@ void SettingsWindow::ValidateField(
 
             try
             {
-                std::stoi(value, &pos);
+                if (!Config::ValidInteger(field.option->key, std::stoi(value, &pos)))
+                    field.error = "Out of range";
             }
             catch (...)
             {
@@ -1475,6 +1677,8 @@ void SettingsWindow::ValidateField(
 
             try
             {
+                if (Utils::ParsePercent(value, -1) < 0)
+                    field.error = "Expected 1-100%";
                 std::stof(number, &pos);
             }
             catch (...)
@@ -1527,31 +1731,15 @@ void SettingsWindow::ValidateRawBlockLine(
 
     if (panel.id == "windowrule")
     {
-        std::istringstream stream(line);
-        std::string action;
-        stream >> action;
+        // The window manager's own parser decides: whatever it would
+        // refuse to load (and log a warning for) is flagged right here,
+        // with its own wording, so this editor and Kohiko can never
+        // disagree about what a rule means.
+        WindowRule parsed;
+        std::string error;
 
-        static const std::vector<std::string> kActions = {"float", "tile", "fullscreen", "nofullscreen"};
-        bool validAction = std::find(kActions.begin(), kActions.end(), action) != kActions.end();
-
-        if (!validAction && action.rfind("workspace:", 0) == 0)
-        {
-            std::string number = action.substr(std::strlen("workspace:"));
-            validAction = !number.empty() && std::all_of(number.begin(), number.end(), ::isdigit);
-        }
-
-        if (!validAction)
-        {
-            outError = "Unknown action \"" + action + "\"";
-            return;
-        }
-
-        if (line.find("class:") == std::string::npos &&
-            line.find("instance:") == std::string::npos &&
-            line.find("title:") == std::string::npos)
-        {
-            outError = "Needs at least one of class:/instance:/title:";
-        }
+        if (!WindowRule::Parse(line, parsed, &error))
+            outError = error.empty() ? std::string("Not a valid rule") : error;
     }
     else if (panel.id == "monitor")
     {
@@ -1574,72 +1762,6 @@ void SettingsWindow::ValidateRawBlockLine(
         if (eq == std::string::npos || eq == 0)
             outError = "Expected \"<name>=<command>\"";
     }
-}
-
-SettingsWindow::WindowRuleDraft SettingsWindow::ParseWindowRuleDraft(
-    const std::string& line) const
-{
-    WindowRuleDraft draft;
-
-    std::vector<std::string> tokens = Utils::SplitWhitespace(line);
-
-    if (!tokens.empty())
-    {
-        std::string actionLower = Utils::Lower(tokens[0]);
-
-        if (actionLower.rfind("workspace:", 0) == 0)
-        {
-            draft.actionIndex = kWindowRuleWorkspaceAction;
-            draft.workspaceText = tokens[0].substr(std::strlen("workspace:"));
-        }
-        else
-        {
-            for (int i = 0; i < kWindowRuleActionCount; ++i)
-            {
-                if (actionLower == kWindowRuleActionTokens[i])
-                {
-                    draft.actionIndex = i;
-                    break;
-                }
-            }
-            // An unrecognized first token (mid-edit, or a hand-typed
-            // line this editor's never seen before) just keeps the
-            // default (Tile) rather than rejecting anything - this is
-            // a lenient *editing* parser, not the strict one
-            // ValidateRawBlockLine() already runs separately.
-        }
-    }
-
-    for (std::size_t i = 1; i < tokens.size(); ++i)
-    {
-        std::size_t colon = tokens[i].find(':');
-
-        if (colon == std::string::npos || colon == 0)
-            continue;
-
-        std::string key = Utils::Lower(tokens[i].substr(0, colon));
-        std::string value = tokens[i].substr(colon + 1); // case preserved - see WindowRuleDraft's comment
-
-        if (key == "class")         draft.classText = value;
-        else if (key == "instance") draft.instanceText = value;
-        else if (key == "title")    draft.titleText = value;
-    }
-
-    return draft;
-}
-
-std::string SettingsWindow::SerializeWindowRuleDraft(
-    const WindowRuleDraft& draft) const
-{
-    std::string line = (draft.actionIndex == kWindowRuleWorkspaceAction)
-        ? ("workspace:" + draft.workspaceText)
-        : std::string(kWindowRuleActionTokens[draft.actionIndex]);
-
-    if (!draft.classText.empty())    line += " class:" + draft.classText;
-    if (!draft.instanceText.empty()) line += " instance:" + draft.instanceText;
-    if (!draft.titleText.empty())    line += " title:" + draft.titleText;
-
-    return line;
 }
 
 SettingsWindow::MonitorRuleDraft SettingsWindow::ParseMonitorRuleDraft(
@@ -1687,9 +1809,10 @@ std::string SettingsWindow::StructuredCellText(
 
     switch (cell)
     {
-        case StructuredCell::Class:     return draft.classText;
+        case StructuredCell::Class:     return draft.firstCellIsClass() ? draft.classText : draft.appText;
         case StructuredCell::Instance:  return draft.instanceText;
         case StructuredCell::Title:     return draft.titleText;
+        case StructuredCell::Role:      return draft.roleText;
         case StructuredCell::Workspace: return draft.workspaceText;
         default:                        return std::string();
     }
@@ -1719,9 +1842,16 @@ void SettingsWindow::SetStructuredCellText(
 
     switch (cell)
     {
-        case StructuredCell::Class:     draft.classText = value;     break;
+        case StructuredCell::Class:
+            // The first cell edits whichever selector this row already
+            // uses: the exact `app:` key (the default, and what new rows
+            // get) or - only for a hand-written legacy rule - `class:`.
+            if (draft.firstCellIsClass()) draft.classText = value;
+            else                          draft.appText = value;
+            break;
         case StructuredCell::Instance:  draft.instanceText = value;  break;
         case StructuredCell::Title:     draft.titleText = value;     break;
+        case StructuredCell::Role:      draft.roleText = value;      break;
         case StructuredCell::Workspace: draft.workspaceText = value; break;
         default: break;
     }
@@ -1736,13 +1866,9 @@ std::vector<SettingsWindow::StructuredCell> SettingsWindow::StructuredCellOrder(
     if (panel.kind == RawBlockPanel::Kind::Monitor)
         return {StructuredCell::Output, StructuredCell::Workspace};
 
-    std::vector<StructuredCell> order = {StructuredCell::Class, StructuredCell::Instance, StructuredCell::Title};
+    (void)row;
 
-    if (row < panel.lines.size() &&
-        ParseWindowRuleDraft(panel.lines[row]).actionIndex == kWindowRuleWorkspaceAction)
-        order.push_back(StructuredCell::Workspace);
-
-    return order;
+    return {StructuredCell::Class, StructuredCell::Instance, StructuredCell::Title, StructuredCell::Role, StructuredCell::Workspace};
 }
 
 void SettingsWindow::MoveStructuredFocus(
@@ -1787,22 +1913,20 @@ void SettingsWindow::MoveStructuredFocus(
     }
 }
 
-void SettingsWindow::CycleStructuredAction(
+void SettingsWindow::CycleStructuredChoice(
     RawBlockPanel& panel,
-    std::size_t row)
+    std::size_t row,
+    int which)
 {
     if (row >= panel.lines.size())
         return;
 
     WindowRuleDraft draft = ParseWindowRuleDraft(panel.lines[row]);
-    draft.actionIndex = (draft.actionIndex + 1) % (kWindowRuleActionCount + 1);
 
-    // Cycling off of Workspace clears its now-hidden text so it
-    // doesn't silently reappear, stale, if the user cycles back to
-    // Workspace later - a fresh field is less surprising than a
-    // number they don't remember typing.
-    if (draft.actionIndex != kWindowRuleWorkspaceAction)
-        draft.workspaceText.clear();
+    if (which == 0)      draft.horizontalIndex = (draft.horizontalIndex + 1) % 3;
+    else if (which == 1) draft.verticalIndex   = (draft.verticalIndex + 1) % 3;
+    else if (which == 2) draft.modeIndex       = (draft.modeIndex + 1) % 4;
+    else                 draft.typeText        = NextWindowTypeText(draft.typeText);
 
     panel.lines[row] = SerializeWindowRuleDraft(draft);
 
@@ -1815,7 +1939,11 @@ void SettingsWindow::CycleStructuredAction(
 std::string SettingsWindow::DefaultStructuredLine(
     RawBlockPanel::Kind kind) const
 {
-    return (kind == RawBlockPanel::Kind::Monitor) ? std::string(",workspace=1") : std::string("tile");
+    // A new window rule starts with every choice at Default and no
+    // application yet - an empty line. (Blank lines are just spacing
+    // as far as validation and saving go, so an untouched new row
+    // neither errors nor gets written.)
+    return (kind == RawBlockPanel::Kind::Monitor) ? std::string(",workspace=1") : std::string();
 }
 
 bool SettingsWindow::FieldDirty(
@@ -1847,15 +1975,141 @@ bool SettingsWindow::AnyDirty() const
 
 // --- commands -----------------------------------------------------------------
 
-void SettingsWindow::Save()
+bool SettingsWindow::DefaultsVisible() const
 {
+    return m_searchText.empty() && m_categories[m_selectedCategory].name == "Default Applications";
+}
+
+void SettingsWindow::LoadDefaults()
+{
+    // A pending selection survives navigation. Reload explicitly discards it.
+    for (size_t i = 0; i < m_selectedHandlers.size(); ++i)
+        if (m_selectedHandlers[i] != m_defaults[i].current) return;
+    try
+    {
+        m_defaults = Applications::Preferences();
+        m_selectedHandlers.clear();
+        for (auto& row : m_defaults) m_selectedHandlers.push_back(row.current);
+    }
+    catch (const std::exception& error) { m_statusMessage = error.what(); }
+}
+
+void SettingsWindow::SaveDefaults()
+{
+    try
+    {
+        for (size_t i = 0; i < m_defaults.size(); ++i)
+        {
+            auto& row = m_defaults[i];
+            if (row.current == m_selectedHandlers[i]) continue;
+            Applications::SetDefault(m_selectedHandlers[i], row.types);
+            row.current = m_selectedHandlers[i];
+        }
+        m_expandedHandler = -1;
+        ShowStatus("Saved application preferences.");
+    }
+    catch (const std::exception& error) { ShowStatus(error.what()); }
+}
+
+void SettingsWindow::DrawDefaults(int x, int& y, int width)
+{
+    m_appHits.clear();
+    DrawText(x, y + m_boldFont.Ascent(), "Default Applications", m_accentPixel);
+    y += 32;
+    int labelWidth = std::clamp(width / 3, 160, 240);
+    auto draw = [&](const Rect& box, std::string text, const std::string& icon, bool active) {
+        UiRound(m_display, m_frame, m_gc, box, active ? m_accentPixel : m_borderPixel);
+        UiRound(m_display, m_frame, m_gc, box.Shrunk(1), m_fieldPixel, 6);
+        if (!icon.empty() && box.y >= m_contentRect.y && box.Bottom() <= m_contentRect.Bottom())
+        {
+            if (auto image = imlib_load_image(icon.c_str()))
+            {
+                imlib_context_set_display(m_display);
+                imlib_context_set_visual(DefaultVisual(m_display, m_screen));
+                imlib_context_set_colormap(DefaultColormap(m_display, m_screen));
+                imlib_context_set_drawable(m_frame);
+                imlib_context_set_image(image);
+                imlib_render_image_on_drawable_at_size(box.x + 7, box.y + 6, 18, 18);
+                imlib_free_image();
+            }
+        }
+        while (!text.empty() && m_font.TextWidth(text) > box.width - 60)
+            text.resize(Utils::Utf8PrevBoundary(text, text.size()));
+        DrawText(box.x + 32, box.y + 15 + m_font.Ascent() / 2, text, m_foregroundPixel);
+    };
+    for (int i = 0; i < static_cast<int>(m_defaults.size()); ++i)
+    {
+        auto& row = m_defaults[i];
+        auto& id = m_selectedHandlers[i];
+        bool dirty = id != row.current;
+        DrawText(x, y + 15 + m_font.Ascent() / 2, row.label, dirty ? m_accentPixel : m_foregroundPixel);
+        Rect box{x + labelWidth, y, width - labelWidth, 30};
+        std::string name = row.handlers.empty() ? "No compatible application" : "Choose application";
+        std::string icon;
+        for (const auto& option : row.handlers)
+            if (option.id == id) { name = option.name; icon = option.icon; }
+        draw(box, name, icon, dirty || i == m_expandedHandler);
+        if (!row.handlers.empty())
+        {
+            int right = box.Right() - 15, mid = box.y + 14;
+            int dy = i == m_expandedHandler ? -4 : 4;
+            XSetForeground(m_display, m_gc, m_mutedPixel);
+            XDrawLine(m_display, m_frame, m_gc, right - 4, mid, right, mid + dy);
+            XDrawLine(m_display, m_frame, m_gc, right, mid + dy, right + 4, mid);
+            m_appHits.push_back({box, i, -1});
+        }
+        y += 40;
+        if (i != m_expandedHandler) continue;
+        for (int j = 0; j < static_cast<int>(row.handlers.size()); ++j)
+        {
+            auto& option = row.handlers[j];
+            Rect item{x + 12, y, width - 12, 30};
+            draw(item, option.name + "   " + option.id, option.icon, id == option.id);
+            m_appHits.push_back({item, i, j});
+            y += 34;
+        }
+        y += 6;
+    }
+}
+
+bool SettingsWindow::Save(Field* immediate)
+{
+    // A chooser or editor may have saved new rules since this window
+    // opened. Apply only our dirty controls to the current file.
+    ConfigWriter current;
+    std::error_code readError;
+    if (!current.Load(m_configPath) && (std::filesystem::exists(m_configPath, readError) || readError))
+    {
+        ShowStatus("Could not read current configuration.");
+        return false;
+    }
     int applied = 0;
     int skipped = 0;
+    bool reloadLive = false;
+    std::vector<Field*> savedFields;
+    std::vector<RawBlockPanel*> savedBlocks;
+    if (!immediate)
+    {
+        for (auto& panel : m_rawBlocks)
+        {
+            if (!RawBlockDirty(panel)) continue;
+            if (current.GetRawBlock(panel.prefix) != panel.loadedLines)
+            {
+                ShowStatus(panel.title + " changed on disk. Reopen Settings before editing those entries.");
+                return false;
+            }
+            if (panel.id == "bind")
+                if (auto conflict = KeybindingConflict(panel); !conflict.empty())
+                {
+                    ShowStatus(conflict);
+                    return false;
+                }
+        }
+    }
 
     auto applyField = [&](Field& field)
     {
-        if (!FieldDirty(field))
-            return;
+        if (immediate ? immediate != &field : !FieldDirty(field)) return;
 
         ValidateField(field);
 
@@ -1865,8 +2119,9 @@ void SettingsWindow::Save()
             return;
         }
 
-        m_writer.SetScalar(field.option->key, field.currentValue);
-        field.loadedValue = field.currentValue;
+        current.SetScalar(field.option->key, field.currentValue);
+        savedFields.push_back(&field);
+        reloadLive |= field.option->category != "Autostart";
         ++applied;
     };
 
@@ -1878,8 +2133,7 @@ void SettingsWindow::Save()
 
     for (RawBlockPanel& panel : m_rawBlocks)
     {
-        if (!RawBlockDirty(panel))
-            continue;
+        if (immediate || !RawBlockDirty(panel)) continue;
 
         bool anyError = std::any_of(
             panel.lineErrors.begin(), panel.lineErrors.end(),
@@ -1897,22 +2151,50 @@ void SettingsWindow::Save()
             if (!Utils::Trim(line).empty())
                 nonEmpty.push_back(line);
 
-        m_writer.ReplaceRawBlock(panel.prefix, nonEmpty);
-        panel.loadedLines = panel.lines;
+        current.ReplaceRawBlock(panel.prefix, nonEmpty);
+        savedBlocks.push_back(&panel);
+        reloadLive |= panel.category != "Autostart";
         ++applied;
     }
 
-    if (!m_writer.Save())
+    if (!applied)
+    {
+        ShowStatus(skipped ? "Correct the marked settings before saving." : "Nothing to save.");
+        return skipped == 0;
+    }
+
+    std::error_code error;
+    const auto directory = std::filesystem::path(m_configPath).parent_path();
+    if (!directory.empty())
+        std::filesystem::create_directories(directory, error);
+    if (error || !current.Save(m_configPath))
     {
         ShowStatus("Couldn't write " + m_configPath + " - check its permissions.");
-        return;
+        return false;
+    }
+
+    m_writer = std::move(current);
+    if (immediate)
+    {
+        immediate->loadedValue = immediate->currentValue;
+        return true;
+    }
+    for (auto* field : savedFields) field->loadedValue = field->currentValue;
+    for (auto* panel : savedBlocks)
+    {
+        panel->loadedLines = m_writer.GetRawBlock(panel->prefix);
+        panel->lines = panel->loadedLines;
+        panel->lineErrors.assign(panel->lines.size(), "");
     }
 
     // workspace.count itself may just have been saved - regenerate
     // the per-workspace fields to match before the next redraw.
     BuildWorkspaceFields();
 
-    ReloadRunningKohiko();
+    Config appearance;
+    if (appearance.Load(m_configPath)) ConfigureTheme(appearance);
+    const bool reloaded = !reloadLive || ReloadRunningKohiko();
+    if (NotificationsVisible()) LoadNotificationSettings();
 
     std::ostringstream message;
 
@@ -1922,6 +2204,8 @@ void SettingsWindow::Save()
     {
         message << "Saved " << applied << " change" << (applied == 1 ? "" : "s") << ".";
 
+        if (!reloaded) message << " Could not reach Kohiko to apply live changes.";
+        if (!reloadLive) message << " Startup changes apply to the next session.";
         if (skipped > 0)
             message << " " << skipped << " field" << (skipped == 1 ? " has" : "s have")
                     << " an error and " << (skipped == 1 ? "was" : "were") << " skipped.";
@@ -1933,11 +2217,13 @@ void SettingsWindow::Save()
     // merge was that you should never have to leave Settings, or
     // restart Kohiko, just to confirm a change actually took).
     ShowStatus(message.str());
+    return true;
 }
 
 void SettingsWindow::ResetVisibleToDefault()
 {
-    for (Field* field : VisibleFields())
+    ClearFocus();
+    for (Field* field : VisibleFields(true))
     {
         field->currentValue = field->option->defaultValue;
 
@@ -1950,33 +2236,163 @@ void SettingsWindow::ResetVisibleToDefault()
         ValidateField(*field);
     }
 
-    for (RawBlockPanel* panel : VisibleRawBlocks())
+    auto blocks = VisibleRawBlocks();
+    if (m_searchText.empty() && m_categories[m_selectedCategory].name == "Autostart" && !m_advancedStartup)
+        for (auto& raw : m_rawBlocks)
+            if (raw.id == "startup") blocks.push_back(&raw);
+    for (auto* raw : blocks)
     {
-        panel->lines.clear();
-        panel->lineErrors.clear();
+        if (raw->id == "bind" || raw->id == "wallpapermonitor" || raw->id == "wallpaperworkspace") continue;
+        raw->lines.clear();
+        raw->lineErrors.clear();
     }
 
-    ShowStatus("Reset to defaults - not yet saved. Click Save to write to disk.");
+    ShowStatus("Defaults staged. Save to apply.");
 }
 
-void SettingsWindow::ReloadRunningKohiko() const
+bool SettingsWindow::ReloadRunningKohiko(const char* action, std::string* result) const
 {
-    // Best-effort: kohikoctl silently no-ops (nonzero exit, ignored
-    // here) if Kohiko isn't actually running - e.g. someone poking at
-    // Kohiko Settings without a Kohiko session up at all. Reusing
-    // kohikoctl rather than talking IPCServer's protocol directly
-    // keeps this file from needing to know that protocol at all.
+    int output[2];
+    if (pipe2(output, O_CLOEXEC) < 0) return false;
     pid_t pid = fork();
-
     if (pid == 0)
     {
-        execlp("kohikoctl", "kohikoctl", "reload", static_cast<char*>(nullptr));
+        dup2(output[1], STDOUT_FILENO);
+        close(output[0]);
+        close(output[1]);
+        execlp("kohikoctl", "kohikoctl", action, static_cast<char*>(nullptr));
         _exit(127);
     }
-    else if (pid > 0)
+    close(output[1]);
+    if (pid < 0)
     {
-        int status = 0;
-        waitpid(pid, &status, 0);
+        close(output[0]);
+        return false;
+    }
+    std::string response;
+    char buffer[512];
+    ssize_t count;
+    while ((count = read(output[0], buffer, sizeof(buffer))) > 0)
+        if (response.size() < 2048) response.append(buffer, count);
+    close(output[0]);
+    int status = 0;
+    const bool ok = waitpid(pid, &status, 0) == pid && WIFEXITED(status) && !WEXITSTATUS(status) &&
+        !response.starts_with("error:");
+    if (result) *result = Utils::Trim(response);
+    return ok;
+}
+
+bool SettingsWindow::NotificationsVisible() const
+{
+    return m_searchText.empty() && m_categories[m_selectedCategory].name == "Notifications";
+}
+
+void SettingsWindow::LoadNotificationSettings()
+{
+    Config config;
+    config.Load(m_configPath);
+    m_notificationPrefs = NotificationPreferences::From(config);
+    m_notificationApps = ReadNotificationApps();
+    if (!ReloadRunningKohiko("notificationstatus", &m_notificationStatus))
+        m_notificationStatus = "Could not check the desktop notification provider.";
+}
+
+bool SettingsWindow::SaveNotificationSettings(const std::string& appId)
+{
+    ConfigWriter writer;
+    std::error_code error;
+    if (!writer.Load(m_configPath) && (std::filesystem::exists(m_configPath, error) || error))
+    {
+        ShowStatus("Could not read current configuration.");
+        return false;
+    }
+    Config config;
+    config.Load(m_configPath);
+    auto prefs = NotificationPreferences::From(config);
+    if (appId.empty())
+    {
+        prefs = {};
+        writer.SetScalar("notifications.enabled", "true");
+        writer.SetScalar("notifications.timeout_ms", "0");
+    }
+    else if (!prefs.disabled.erase(appId))
+        prefs.disabled.insert(appId);
+    writer.SetScalar("notifications.disabled_apps", prefs.DisabledList());
+    std::filesystem::create_directories(std::filesystem::path(m_configPath).parent_path(), error);
+    if (error || !writer.Save(m_configPath))
+    {
+        ShowStatus("Could not save notification preferences.");
+        return false;
+    }
+
+    m_writer = std::move(writer);
+    m_notificationPrefs = std::move(prefs);
+    for (auto& field : m_fields)
+        if (field.option->key == "notifications.disabled_apps" ||
+            (appId.empty() && field.option->category == "Notifications"))
+        {
+            field.currentValue = field.loadedValue = m_writer.GetScalar(field.option->key);
+            ValidateField(field);
+        }
+    ShowStatus(ReloadRunningKohiko("reloadnotifications") ? "Notification preferences saved."
+        : "Saved. Could not reach Kohiko to apply these preferences.");
+    return true;
+}
+
+bool SettingsWindow::HandleNotificationSettingsClick(Point point)
+{
+    if (m_notificationPreview.Contains(point))
+    {
+        if (!ReloadRunningKohiko("notificationpreview")) ShowStatus("Could not show the notification preview.");
+        return true;
+    }
+    if (m_notificationRestore.Contains(point))
+    {
+        SaveNotificationSettings({});
+        return true;
+    }
+    for (const auto& hit : m_notificationHits)
+        if (hit.rect.Contains(point))
+        {
+            SaveNotificationSettings(hit.app);
+            return true;
+        }
+    return false;
+}
+
+void SettingsWindow::DrawNotifications(int x, int& y, int width)
+{
+    m_notificationHits.clear();
+    y += 4;
+    DrawText(x, y + m_font.Ascent(), m_notificationStatus, m_mutedPixel);
+    y += 28;
+    m_notificationPreview = {x, y, 162, 32};
+    m_notificationRestore = {x + 172, y, 151, 32};
+    DrawButton(m_notificationPreview, "Show preview", true, false);
+    DrawButton(m_notificationRestore, "Restore defaults", false, false);
+    y += 53;
+    DrawText(x, y + m_boldFont.Ascent(), "Applications", m_accentPixel);
+    y += 29;
+    if (m_notificationApps.empty())
+    {
+        DrawText(x, y + m_font.Ascent(), "Apps appear here after they send a notification.", m_mutedPixel);
+        y += 29;
+    }
+    for (const auto& app : m_notificationApps)
+    {
+        Rect row{x, y, width, 40};
+        if (row.Bottom() >= m_contentRect.y && row.y < m_contentRect.Bottom())
+        {
+            UiRound(m_display, m_frame, m_gc, row, m_panelPixel);
+            UiSymbol(m_display, m_frame, m_gc, {x + 11, y + 11, 18, 18}, "bell", m_mutedPixel);
+            auto label = app.name.empty() ? app.id : app.name;
+            while (!label.empty() && m_font.TextWidth(label) > width - 110)
+                label.resize(Utils::Utf8PrevBoundary(label, label.size()));
+            DrawText(x + 43, y + (40 - m_font.Height()) / 2 + m_font.Ascent(), label, m_foregroundPixel);
+            DrawSwitch({row.Right() - 53, y + 9, 38, 22}, !m_notificationPrefs.disabled.contains(app.id));
+        }
+        m_notificationHits.push_back({row, app.id});
+        y += 46;
     }
 }
 
@@ -1990,7 +2406,7 @@ void SettingsWindow::ShowStatus(
 
 // --- visible-set helpers --------------------------------------------------------
 
-std::vector<SettingsWindow::Field*> SettingsWindow::VisibleFields()
+std::vector<SettingsWindow::Field*> SettingsWindow::VisibleFields(bool advanced)
 {
     std::vector<Field*> result;
     std::string needle = Utils::Lower(m_searchText);
@@ -1998,8 +2414,21 @@ std::vector<SettingsWindow::Field*> SettingsWindow::VisibleFields()
 
     auto matches = [&](const Field& f) -> bool
     {
+        if (f.option->key == "notifications.disabled_apps") return false;
+        if (!advanced && (f.option->key == "keyboard.layouts" || f.option->key == "keyboard.variants")) return false;
+        if (!advanced && !m_advancedStartup && f.option->category == "Autostart") return false;
+        if (!advanced && !m_advancedWallpaper && (f.option->key == "wallpaper.default" || f.option->key == "wallpaper.mode"))
+            return false;
         if (needle.empty())
-            return f.option->category == currentCategory;
+        {
+            if (f.option->category != currentCategory) return false;
+            const auto& key = f.option->key;
+            if (advanced) return true;
+            if (currentCategory == "Launcher & Search") return m_searchAdvanced || key == "launcher.file_search";
+            if (currentCategory == "General")
+                return m_generalAdvanced || key == ModeKey || key == "general.focus_follows_mouse";
+            return true;
+        }
 
         return ContainsCaseInsensitive(f.option->key, needle) ||
                ContainsCaseInsensitive(HumanizeKey(f.option->key), needle) ||
@@ -2025,6 +2454,9 @@ std::vector<SettingsWindow::RawBlockPanel*> SettingsWindow::VisibleRawBlocks()
 
     for (RawBlockPanel& panel : m_rawBlocks)
     {
+        if (panel.id == "bind" && !m_advancedKeybindings) continue;
+        if (panel.id == "startup" && !m_advancedStartup) continue;
+        if ((panel.id == "wallpapermonitor" || panel.id == "wallpaperworkspace") && !m_advancedWallpaper) continue;
         bool show = needle.empty()
             ? panel.category == currentCategory
             : (ContainsCaseInsensitive(panel.category, needle) ||
@@ -2054,43 +2486,36 @@ void SettingsWindow::DrawCheckbox(
     const Rect& rect,
     bool checked)
 {
-    XSetForeground(m_display, m_gc, m_fieldPixel);
-    XFillRectangle(m_display, m_window, m_gc, rect.x, rect.y, static_cast<unsigned int>(rect.width), static_cast<unsigned int>(rect.height));
-
-    XSetForeground(m_display, m_gc, checked ? m_accentPixel : m_borderPixel);
-    XDrawRectangle(m_display, m_window, m_gc, rect.x, rect.y, static_cast<unsigned int>(rect.width - 1), static_cast<unsigned int>(rect.height - 1));
-
-    if (checked)
-    {
-        int pad = 4;
-        XSetForeground(m_display, m_gc, m_accentPixel);
-        XFillRectangle(
-            m_display, m_window, m_gc,
-            rect.x + pad, rect.y + pad,
-            static_cast<unsigned int>(std::max(1, rect.width - 2 * pad)),
-            static_cast<unsigned int>(std::max(1, rect.height - 2 * pad)));
-    }
+    UiRound(m_display, m_frame, m_gc, rect, checked ? m_accentPixel : m_borderPixel, 4);
+    if (checked) UiSymbol(m_display, m_frame, m_gc, rect, "emblem-ok", m_accentTextPixel);
+    else UiRound(m_display, m_frame, m_gc, rect.Shrunk(1), m_fieldPixel, 3);
 }
 
-void SettingsWindow::DrawButton(
-    const Rect& rect,
-    const std::string& label,
-    bool enabled,
-    bool primary)
+void SettingsWindow::DrawSwitch(Rect rect, bool on)
+{
+    UiRound(m_display, m_frame, m_gc, rect, on ? m_accentPixel : m_borderPixel, rect.height / 2);
+    int knob = rect.height - 6;
+    UiRound(m_display, m_frame, m_gc,
+            {on ? rect.Right() - knob - 3 : rect.x + 3, rect.y + 3, knob, knob},
+            on ? m_accentTextPixel : m_foregroundPixel, knob / 2);
+}
+
+void SettingsWindow::DrawButton(const Rect& rect, const std::string& label, bool enabled, bool primary)
 {
     unsigned long background = !enabled ? m_panelPixel : (primary ? m_accentPixel : m_fieldPixel);
-
-    XSetForeground(m_display, m_gc, background);
-    XFillRectangle(m_display, m_window, m_gc, rect.x, rect.y, static_cast<unsigned int>(rect.width), static_cast<unsigned int>(rect.height));
-
-    XSetForeground(m_display, m_gc, m_borderPixel);
-    XDrawRectangle(m_display, m_window, m_gc, rect.x, rect.y, static_cast<unsigned int>(rect.width - 1), static_cast<unsigned int>(rect.height - 1));
-
-    unsigned long textPixel = !enabled ? m_mutedPixel : (primary ? m_backgroundPixel : m_foregroundPixel);
-    int textWidth = m_font.TextWidth(label);
+    UiRound(m_display, m_frame, m_gc, rect, background, 7);
+    unsigned long textPixel = !enabled ? m_mutedPixel : (primary ? m_accentTextPixel : m_foregroundPixel);
+    auto text = label;
+    if (m_font.TextWidth(text) > rect.width - 8)
+    {
+        while (!text.empty() && m_font.TextWidth(text + "…") > rect.width - 8)
+            text.resize(Utils::Utf8PrevBoundary(text, text.size()));
+        if (!text.empty()) text += "…";
+    }
+    int textWidth = m_font.TextWidth(text);
     int tx = rect.x + (rect.width - textWidth) / 2;
     int ty = rect.y + rect.height / 2 + m_font.Ascent() / 2;
-    DrawText(tx, ty, label, textPixel);
+    DrawText(tx, ty, text, textPixel);
 }
 
 std::vector<std::string> SettingsWindow::WrapText(
@@ -2130,14 +2555,38 @@ void SettingsWindow::Redraw()
     if (!m_xftDraw || !m_gc)
         return;
 
+    if (!m_frame)
+    {
+        m_frame = XCreatePixmap(m_display, m_window, m_geometry.width, m_geometry.height,
+                                DefaultDepth(m_display, m_screen));
+        XftDrawChange(m_xftDraw, m_frame);
+    }
+    UiPaintFrame frame(m_display, m_frame, DefaultVisual(m_display, m_screen),
+                       m_geometry.width, m_geometry.height);
     XSetForeground(m_display, m_gc, m_backgroundPixel);
-    XFillRectangle(m_display, m_window, m_gc, 0, 0, static_cast<unsigned int>(m_geometry.width), static_cast<unsigned int>(m_geometry.height));
+    XFillRectangle(m_display, m_frame, m_gc, 0, 0, static_cast<unsigned int>(m_geometry.width),
+                   static_cast<unsigned int>(m_geometry.height));
 
     int sidebarWidth = 0;
     LayoutAndDrawSidebar(sidebarWidth);
     LayoutAndDrawTopBar(sidebarWidth);
     LayoutAndDrawContent(sidebarWidth);
+    if (m_focusedAction >= 0)
+    {
+        auto actions = KeyboardActions();
+        if (m_focusedAction < int(actions.size()))
+        {
+            auto rect = actions[m_focusedAction].Shrunk(1);
+            if (rect.width > 0 && rect.height > 0 && rect.y >= m_contentRect.y &&
+                rect.Bottom() <= m_contentRect.Bottom())
+            {
+                XSetForeground(m_display, m_gc, m_accentPixel);
+                XDrawRectangle(m_display, m_frame, m_gc, rect.x, rect.y, rect.width - 1, rect.height - 1);
+            }
+        }
+    }
     LayoutAndDrawBottomBar();
+    XCopyArea(m_display, m_frame, m_window, m_gc, 0, 0, m_geometry.width, m_geometry.height, 0, 0);
 
     XFlush(m_display);
 }
@@ -2145,18 +2594,19 @@ void SettingsWindow::Redraw()
 void SettingsWindow::LayoutAndDrawSidebar(
     int& outWidth)
 {
-    int width = std::clamp(m_geometry.width / 5, 140, 220);
+    int width = std::clamp(m_geometry.width / 5, 176, 220);
     outWidth = width;
 
     m_sidebarRect = Rect{0, 0, width, m_geometry.height};
 
     XSetForeground(m_display, m_gc, m_panelPixel);
-    XFillRectangle(m_display, m_window, m_gc, 0, 0, static_cast<unsigned int>(width), static_cast<unsigned int>(m_geometry.height));
+    XFillRectangle(m_display, m_frame, m_gc, 0, 0, static_cast<unsigned int>(width),
+                   static_cast<unsigned int>(m_geometry.height));
 
     m_categoryRects.clear();
 
     int y = 12;
-    int rowH = 34;
+    int rowH = std::min(34, (m_geometry.height - 18) / static_cast<int>(m_categories.size()));
 
     for (std::size_t i = 0; i < m_categories.size(); ++i)
     {
@@ -2166,12 +2616,20 @@ void SettingsWindow::LayoutAndDrawSidebar(
 
         if (selected)
         {
-            XSetForeground(m_display, m_gc, m_accentPixel);
-            XFillRectangle(m_display, m_window, m_gc, 0, y, 3, static_cast<unsigned int>(rowH));
+            UiRound(m_display, m_frame, m_gc, {9, y + 1, width - 18, rowH - 2},
+                    UiTheme::Mix(m_panelPixel, m_accentPixel, 26));
+            UiRound(m_display, m_frame, m_gc, {9, y + 7, 3, rowH - 14}, m_accentPixel, 1);
         }
 
+        const auto& label = m_categories[i].name;
+        const char* icon = label == "Appearance" ? "preferences-desktop-theme"
+            : label == "Launcher & Search" ? "edit-find" : label == "Notifications" ? "bell" : label == "Input" ? "input-keyboard"
+            : label == "Monitors" || label == "Workspaces" ? "display"
+            : label == "Default Applications" || label == "Autostart" ? "application-x-executable"
+            : label == "Lock Screen" ? "network-lock" : "settings";
         unsigned long textPixel = selected ? m_foregroundPixel : m_mutedPixel;
-        DrawText(16, y + rowH / 2 + m_font.Ascent() / 2, m_categories[i].name, textPixel);
+        UiSymbol(m_display, m_frame, m_gc, {20, y + (rowH - 16) / 2, 16, 16}, icon, textPixel);
+        DrawText(45, y + rowH / 2 + m_font.Ascent() / 2, label, textPixel);
 
         y += rowH;
     }
@@ -2180,27 +2638,195 @@ void SettingsWindow::LayoutAndDrawSidebar(
 void SettingsWindow::LayoutAndDrawTopBar(
     int sidebarWidth)
 {
-    m_searchRect = Rect{sidebarWidth + 16, 10, std::max(100, m_geometry.width - sidebarWidth - 32), kTopBarHeight - 20};
+    const int available = m_geometry.width - sidebarWidth;
+    const std::string heading = m_searchText.empty() ? m_categories[m_selectedCategory].name : "Search results";
+    const int start = sidebarWidth + kRowPaddingX;
+    const int searchWidth = std::clamp(available / 3, 116, 280);
+    m_searchRect = {m_geometry.width - 16 - searchWidth, 7, searchWidth, kTopBarHeight - 12};
+    XRectangle clip{short(start), 0, static_cast<unsigned short>(std::max(1, m_searchRect.x - start - 10)),
+                    kTopBarHeight};
+    XftDrawSetClipRectangles(m_xftDraw, 0, 0, &clip, 1);
+    TextColor title(m_display, DefaultVisual(m_display, m_screen), DefaultColormap(m_display, m_screen),
+                    m_foregroundPixel);
+    m_titleFont.DrawString(m_xftDraw, start, 29, heading, title.Get());
+    XftDrawSetClip(m_xftDraw, nullptr);
 
-    XSetForeground(m_display, m_gc, m_fieldPixel);
-    XFillRectangle(m_display, m_window, m_gc, m_searchRect.x, m_searchRect.y, static_cast<unsigned int>(m_searchRect.width), static_cast<unsigned int>(m_searchRect.height));
-
-    XSetForeground(m_display, m_gc, m_searchFocused ? m_accentPixel : m_borderPixel);
-    XDrawRectangle(m_display, m_window, m_gc, m_searchRect.x, m_searchRect.y, static_cast<unsigned int>(m_searchRect.width - 1), static_cast<unsigned int>(m_searchRect.height - 1));
-
-    bool showPlaceholder = m_searchText.empty() && !m_searchFocused;
-    std::string display = showPlaceholder ? "Search settings..." : m_searchText;
-    unsigned long pixel = showPlaceholder ? m_mutedPixel : m_foregroundPixel;
-
+    if (m_searchFocused) UiRound(m_display, m_frame, m_gc, m_searchRect, m_accentPixel);
+    UiRound(m_display, m_frame, m_gc, m_searchFocused ? m_searchRect.Shrunk(1) : m_searchRect, m_fieldPixel);
+    UiSymbol(m_display, m_frame, m_gc, {m_searchRect.x + 8, m_searchRect.y + 9, 16, 16},
+             "edit-find", m_mutedPixel);
     int baseline = m_searchRect.y + m_searchRect.height / 2 + m_font.Ascent() / 2;
-    DrawText(m_searchRect.x + 10, baseline, display, pixel);
-
     if (m_searchFocused)
+        DrawInput(m_searchRect, m_searchText, m_searchRect.x + 32, baseline, m_searchCaret);
+    else
+        DrawText(m_searchRect.x + 32, baseline, m_searchText.empty() ? "Find a setting" : m_searchText,
+                 m_searchText.empty() ? m_mutedPixel : m_foregroundPixel);
+
+}
+
+void SettingsWindow::DrawInput(const Rect& rect, const std::string& value, int start, int baseline, size_t caret)
+{
+    m_start = start;
+    m_value = value;
+    if (m_edit.caret != caret) m_edit.Reset(caret);
+    bool top = rect.y == m_searchRect.y && m_searchFocused;
+    int y = top ? rect.y : std::max(rect.y, m_contentRect.y);
+    int h = (top ? rect.Bottom() : std::min(m_contentRect.Bottom(), rect.Bottom())) - y;
+    if (h <= 0) return;
+    auto line = m_edit.Measure(value, m_font, start, rect.Right() - start - 6);
+    XRectangle clip{short(start), short(y), static_cast<unsigned short>(std::max(1, rect.Right() - start - 4)),
+                    static_cast<unsigned short>(h)};
+    auto set = [&](XRectangle& area)
     {
-        int caretX = m_searchRect.x + 10 + m_font.TextWidth(m_searchText.substr(0, m_searchCaret));
-        XSetForeground(m_display, m_gc, m_foregroundPixel);
-        XFillRectangle(m_display, m_window, m_gc, caretX, m_searchRect.y + 6, 2, static_cast<unsigned int>(m_searchRect.height - 12));
+        XSetClipRectangles(m_display, m_gc, 0, 0, &area, 1, Unsorted);
+        XftDrawSetClipRectangles(m_xftDraw, 0, 0, &area, 1);
+    };
+    set(clip);
+    XSetForeground(m_display, m_gc, BlendPixels(m_accentPixel, m_backgroundPixel, .55f));
+    if (line.right > line.left)
+        XFillRectangle(m_display, m_frame, m_gc, line.left, baseline - m_font.Ascent(), line.right - line.left,
+                       m_font.Height());
+    DrawText(line.x, baseline, value, m_foregroundPixel);
+    XSetForeground(m_display, m_gc, m_accentPixel);
+    XFillRectangle(m_display, m_frame, m_gc, line.cursor, baseline - m_font.Ascent(), 2, m_font.Height());
+    if (top)
+    {
+        XSetClipMask(m_display, m_gc, None);
+        XftDrawSetClip(m_xftDraw, None);
     }
+    else
+    {
+        XRectangle content{short(m_contentRect.x), short(m_contentRect.y),
+                           static_cast<unsigned short>(m_contentRect.width),
+                           static_cast<unsigned short>(m_contentRect.height)};
+        set(content);
+    }
+}
+
+std::vector<std::string> SettingsWindow::LocationPaths(const std::string& key) const
+{
+    for (const auto& field : m_fields)
+    {
+        if (field.option->key != key) continue;
+        std::vector<std::string> paths;
+        for (const auto& value : Utils::Split(field.currentValue, ';'))
+        {
+            auto path = Utils::Trim(value);
+            if (!path.empty() && std::find(paths.begin(), paths.end(), path) == paths.end())
+                paths.push_back(std::move(path));
+        }
+        return paths;
+    }
+    return {};
+}
+
+void SettingsWindow::SetLocationPaths(const std::string& key, const std::vector<std::string>& paths)
+{
+    for (auto& field : m_fields)
+    {
+        if (field.option->key != key) continue;
+        field.currentValue.clear();
+        for (const auto& path : paths)
+        {
+            if (!field.currentValue.empty()) field.currentValue += ";";
+            field.currentValue += path;
+        }
+        ValidateField(field);
+        return;
+    }
+}
+
+void SettingsWindow::DrawSearch(int x, int& y, int width)
+{
+    const bool enabled = FileSearchEnabled();
+    std::string status = "Index paused · Saved index retained";
+    if (enabled)
+    {
+        std::ifstream input(SearchPaths::Cache() / "status");
+        if (!std::getline(input, status)) status = "Waiting for index status…";
+    }
+    UiRound(m_display, m_frame, m_gc, {x, y, width, 39}, m_panelPixel);
+    UiSymbol(m_display, m_frame, m_gc, {x + 10, y + 10, 18, 18}, "drive-harddisk",
+             enabled ? m_accentPixel : m_mutedPixel);
+    m_rebuild = {x + width - 105, y + 5, 99, 29};
+    DrawButton(m_rebuild, "Rebuild", enabled, false);
+    auto clipped = [&](int left, int top, int right, const std::string& value, unsigned long color)
+    {
+        if (right <= left) return;
+        if (m_font.TextWidth(value) <= right - left) DrawText(left, top, value, color);
+        else
+        {
+            size_t length = 0;
+            int limit = right - left - m_font.TextWidth("…");
+            while (length < value.size())
+            {
+                size_t next = Utils::Utf8NextBoundary(value, length);
+                if (m_font.TextWidth(value.substr(0, next)) > limit) break;
+                length = next;
+            }
+            DrawText(left, top, value.substr(0, length) + "…", color);
+        }
+    };
+    clipped(x + 35, y + 24, m_rebuild.x - 10, status, m_foregroundPixel);
+    y += 52;
+    DrawText(x, y + 21, "Search locations", m_foregroundPixel);
+    m_addFolder = {x + width - 105, y, 105, 29};
+    DrawButton(m_addFolder, "+ Add folder", true, true);
+    y += 36;
+
+    m_locationActions.clear();
+    auto disabled = LocationPaths("launcher.disabled_volumes");
+    auto custom = LocationPaths("launcher.search_directories");
+    auto excluded = LocationPaths("launcher.excluded_directories");
+    auto roots = m_locations;
+    const auto* home = std::getenv("HOME");
+    if (roots.empty() && home && *home) roots.emplace_back(home);
+    auto location = [&](const std::string& path, bool removable, bool exclusion)
+    {
+        const bool isHome = home && path == home;
+        auto label = isHome ? "Home folder" : std::filesystem::path(path).filename().string();
+        if (label.empty()) label = path;
+        const int removeX = x + width - 32;
+        const int switchX = x + width - 86;
+        UiRound(m_display, m_frame, m_gc, {x, y, width, 43}, m_panelPixel);
+        UiRound(m_display, m_frame, m_gc, {x + 8, y + 7, 29, 29},
+                UiTheme::Mix(m_panelPixel, m_accentPixel, 18), 6);
+        const char* icon = isHome ? "user-home" : removable ? "folder" : "drive-harddisk";
+        UiSymbol(m_display, m_frame, m_gc, {x + 13, y + 12, 19, 19}, icon, m_accentPixel);
+        clipped(x + 48, y + 17, switchX - 8, label, m_foregroundPixel);
+        clipped(x + 48, y + 35, switchX - 8, isHome ? "Personal files" : path, m_mutedPixel);
+        if (!exclusion)
+        {
+            DrawSwitch({switchX, y + 11, 38, 21}, std::find(disabled.begin(), disabled.end(), path) == disabled.end());
+            m_locationActions.push_back({{x, y, width - (removable ? 42 : 0), 43},
+                                         "launcher.disabled_volumes", path});
+        }
+        if (removable)
+        {
+            UiSymbol(m_display, m_frame, m_gc, {removeX, y + 12, 18, 18}, "edit-delete", m_mutedPixel);
+            m_locationActions.push_back({{removeX - 7, y, 39, 43},
+                exclusion ? "launcher.excluded_directories" : "launcher.search_directories", path});
+        }
+        y += 49;
+    };
+    for (const auto& path : roots) location(path, std::find(custom.begin(), custom.end(), path) != custom.end(), false);
+    for (const auto& path : custom)
+        if (std::find(roots.begin(), roots.end(), path) == roots.end()) location(path, true, false);
+    y += 6;
+    DrawText(x, y + 21, "Excluded folders", m_foregroundPixel);
+    m_addExclusion = {x + width - 122, y, 122, 29};
+    DrawButton(m_addExclusion, "+ Add exclusion", true, false);
+    y += 36;
+    if (excluded.empty())
+    {
+        DrawText(x + 8, y + 17, "No custom exclusions", m_mutedPixel);
+        y += 26;
+    }
+    for (const auto& path : excluded) location(path, true, true);
+    m_searchAdvancedRect = {x, y, width, 31};
+    DrawButton(m_searchAdvancedRect, m_searchAdvanced ? "Hide advanced search settings" : "Advanced search settings",
+               true, false);
+    y += 39;
 }
 
 void SettingsWindow::LayoutAndDrawContent(
@@ -2216,6 +2842,7 @@ void SettingsWindow::LayoutAndDrawContent(
         static_cast<unsigned short>(std::max(0, m_contentRect.width)),
         static_cast<unsigned short>(std::max(0, m_contentRect.height))};
 
+    UiPaintFrame::Clip(m_frame, &m_contentRect);
     XSetClipRectangles(m_display, m_gc, 0, 0, &clip, 1, Unsorted);
     XftDrawSetClipRectangles(m_xftDraw, 0, 0, &clip, 1);
 
@@ -2223,6 +2850,24 @@ void SettingsWindow::LayoutAndDrawContent(
     int width = std::max(100, m_contentRect.width - kRowPaddingX * 2);
     int y = m_contentRect.y - m_scrollOffset + 12;
 
+    const bool general = m_searchText.empty() && m_categories[m_selectedCategory].name == "General";
+    const bool searchPage = m_searchText.empty() && m_categories[m_selectedCategory].name == "Launcher & Search";
+    m_interactiveActions.clear();
+    if (m_searchText.empty() && m_categories[m_selectedCategory].name == "Input")
+        DrawKeyboardLayouts(x, y, width);
+    if (m_searchText.empty() && m_categories[m_selectedCategory].name == "Autostart")
+        DrawAutostart(x, y, width);
+    if (m_searchText.empty() && m_categories[m_selectedCategory].name == "Wallpaper")
+        DrawWallpaper(x, y, width);
+    else
+        m_wallpaperOutputsLoaded = false;
+    m_generalAdvancedRect = {};
+    if (general)
+    {
+        DrawText(x, y + 18, "Window management", m_accentPixel);
+        y += 29;
+    }
+    if (DefaultsVisible()) DrawDefaults(x, y, width);
     bool searching = !m_searchText.empty();
     std::string lastGroup;
     std::string lastCategory;
@@ -2254,7 +2899,18 @@ void SettingsWindow::LayoutAndDrawContent(
         int rowHeight = 0;
         LayoutAndDrawField(*field, x, y, width, rowHeight);
         y += rowHeight;
+        if (searchPage && field->option->key == "launcher.file_search") DrawSearch(x, y, width);
+        if (general && field->option->key == "general.focus_follows_mouse")
+        {
+            m_generalAdvancedRect = {x, y + 4, width, 32};
+            DrawButton(m_generalAdvancedRect, m_generalAdvanced ? "Hide advanced tiling settings" : "Advanced tiling settings",
+                       true, false);
+            y += 45;
+        }
     }
+
+    if (NotificationsVisible()) DrawNotifications(x, y, width);
+    if (!searching && m_categories[m_selectedCategory].name == "Input") DrawKeybindings(x, y, width);
 
     for (RawBlockPanel* panel : blocks)
     {
@@ -2271,7 +2927,16 @@ void SettingsWindow::LayoutAndDrawContent(
     }
 
     m_contentTotalHeight = (y + m_scrollOffset) - m_contentRect.y;
+    if (m_contentTotalHeight > m_contentRect.height)
+    {
+        int h = m_contentRect.height;
+        XSetForeground(m_display, m_gc, m_mutedPixel);
+        XFillRectangle(m_display, m_frame, m_gc, m_contentRect.Right() - 5,
+                       m_contentRect.y + m_scrollOffset * h / m_contentTotalHeight, 3,
+                       std::max(6, h * h / m_contentTotalHeight));
+    }
 
+    UiPaintFrame::Clip(m_frame, nullptr);
     XSetClipMask(m_display, m_gc, None);
     XftDrawSetClip(m_xftDraw, None);
 }
@@ -2285,11 +2950,42 @@ void SettingsWindow::LayoutAndDrawField(
 {
     int rowTop = y;
     int rowH = kRowHeight;
+    if (field.option->key == ModeKey)
+    {
+        rowH = 76;
+        field.infoIconRect = {};
+        field.rowRect = {x, y, width, rowH};
+        field.widgetRect = field.rowRect;
+        const int half = width / 2;
+        for (int i = 0; i < 2; ++i)
+        {
+            const std::string label = i ? "Adaptive" : "Rules";
+            bool on = field.currentValue == label;
+            Rect card{x + i * half, y, half - 5, rowH};
+            UiRound(m_display, m_frame, m_gc, card,
+                    on ? UiTheme::Mix(m_panelPixel, m_accentPixel, 24) : m_panelPixel, 8);
+            UiSymbol(m_display, m_frame, m_gc, {card.x + 12, y + 12, 20, 20},
+                     i ? "preferences-desktop-theme" : "settings", m_accentPixel);
+            DrawText(card.x + 44, y + 26, label, m_foregroundPixel);
+            if (half >= 232)
+                DrawText(card.x + 12, y + 54, i ? "Learn from deliberate moves" : "Follow explicit placement rules",
+                         m_mutedPixel);
+            if (on) UiSymbol(m_display, m_frame, m_gc, {card.Right() - 27, y + 13, 16, 16},
+                             "emblem-ok", m_accentPixel);
+        }
+        if (m_focusedField == &field)
+        {
+            XSetForeground(m_display, m_gc, m_accentPixel);
+            XDrawRectangle(m_display, m_frame, m_gc, x, y, width - 5, rowH - 1);
+        }
+        outHeight = rowH + 9;
+        return;
+    }
+    UiRound(m_display, m_frame, m_gc, {x, y, width, rowH}, m_panelPixel, 7);
 
     field.infoIconRect = Rect{x, y + (rowH - kInfoIconSize) / 2, kInfoIconSize, kInfoIconSize};
 
-    XSetForeground(m_display, m_gc, m_mutedPixel);
-    XFillArc(m_display, m_window, m_gc, field.infoIconRect.x, field.infoIconRect.y, kInfoIconSize, kInfoIconSize, 0, 360 * 64);
+    UiRound(m_display, m_frame, m_gc, {field.infoIconRect.x, field.infoIconRect.y, kInfoIconSize, kInfoIconSize}, m_mutedPixel, 20);
 
     int iw = m_font.TextWidth("i");
     DrawText(
@@ -2302,21 +2998,45 @@ void SettingsWindow::LayoutAndDrawField(
 
     if (dirty)
     {
-        XSetForeground(m_display, m_gc, m_accentPixel);
-        XFillArc(m_display, m_window, m_gc, labelX, y + rowH / 2 - 3, 6, 6, 0, 360 * 64);
+        UiRound(m_display, m_frame, m_gc, {labelX, y + rowH / 2 - 3, 6, 6}, m_accentPixel, 20);
         labelX += 12;
     }
 
     DrawText(labelX, y + rowH / 2 + m_font.Ascent() / 2, HumanizeKey(field.option->key), m_foregroundPixel);
 
     int widgetH = 26;
-    int widgetW = kWidgetWidth;
+    int widgetW = std::min(kWidgetWidth, std::max(120, width / 2));
     int widgetX = x + width - widgetW;
     int widgetY = y + (rowH - widgetH) / 2;
 
     bool isFocused = (m_focusedField == &field);
 
-    if (field.option->type == ConfigValueType::Boolean)
+    if (IsInteractiveField(field))
+    {
+        field.widgetRect = {widgetX, widgetY, widgetW, widgetH};
+        UiRound(m_display, m_frame, m_gc, field.widgetRect, isFocused ? m_accentPixel : m_fieldPixel, 6);
+        if (isFocused) UiRound(m_display, m_frame, m_gc, field.widgetRect.Shrunk(1), m_fieldPixel, 5);
+        auto label = InteractiveSummary(field);
+        if (widgetW < 225 && field.option->key.starts_with("mouse.") && label.ends_with(" button"))
+            label.resize(label.size() - 7);
+        while (!label.empty() && m_font.TextWidth(label) > widgetW - 34)
+            label.resize(Utils::Utf8PrevBoundary(label, label.size()));
+        DrawText(widgetX + 8, widgetY + (widgetH + m_font.Ascent()) / 2, label, m_foregroundPixel);
+        UiSymbol(m_display, m_frame, m_gc, {widgetX + widgetW - 22, widgetY + 5, 16, 16}, "go-next", m_mutedPixel);
+    }
+    else if (field.option->key == "launcher.file_search" || field.option->key == "notifications.enabled" || field.option->key.starts_with("bar.show_"))
+    {
+        bool on = field.currentValue == "true";
+        field.widgetRect = {labelX, y, x + width - labelX, rowH};
+        int left = x + width - 48, top = widgetY + 3;
+        DrawSwitch({left, top, 39, 21}, on);
+        if (isFocused)
+        {
+            XSetForeground(m_display, m_gc, m_accentPixel);
+            XDrawRectangle(m_display, m_frame, m_gc, left - 3, top - 3, 53, 29);
+        }
+    }
+    else if (field.option->type == ConfigValueType::Boolean)
     {
         widgetW = kCheckboxSize;
         widgetH = kCheckboxSize;
@@ -2324,17 +3044,21 @@ void SettingsWindow::LayoutAndDrawField(
         widgetY = y + (rowH - widgetH) / 2;
         field.widgetRect = Rect{widgetX, widgetY, widgetW, widgetH};
         DrawCheckbox(field.widgetRect, field.currentValue == "true");
+        if (isFocused)
+        {
+            XSetForeground(m_display, m_gc, m_accentPixel);
+            XDrawRectangle(m_display, m_frame, m_gc, widgetX - 3, widgetY - 3, widgetW + 5, widgetH + 5);
+        }
     }
     else
     {
         field.widgetRect = Rect{widgetX, widgetY, widgetW, widgetH};
 
         bool hasError = !field.error.empty();
-        XSetForeground(m_display, m_gc, m_fieldPixel);
-        XFillRectangle(m_display, m_window, m_gc, widgetX, widgetY, static_cast<unsigned int>(widgetW), static_cast<unsigned int>(widgetH));
-
-        XSetForeground(m_display, m_gc, hasError ? m_errorPixel : (isFocused ? m_accentPixel : m_borderPixel));
-        XDrawRectangle(m_display, m_window, m_gc, widgetX, widgetY, static_cast<unsigned int>(widgetW - 1), static_cast<unsigned int>(widgetH - 1));
+        if (hasError || isFocused)
+            UiRound(m_display, m_frame, m_gc, field.widgetRect, hasError ? m_errorPixel : m_accentPixel);
+        UiRound(m_display, m_frame, m_gc, hasError || isFocused ? field.widgetRect.Shrunk(1) : field.widgetRect,
+                m_fieldPixel, 6);
 
         int textX = widgetX + 8;
 
@@ -2342,36 +3066,33 @@ void SettingsWindow::LayoutAndDrawField(
         {
             unsigned long swatch = ParseColorLiteral(field.currentValue, m_borderPixel);
             XSetForeground(m_display, m_gc, swatch);
-            XFillRectangle(m_display, m_window, m_gc, widgetX + 4, widgetY + 4, 18, static_cast<unsigned int>(widgetH - 8));
+            XFillRectangle(m_display, m_frame, m_gc, widgetX + 4, widgetY + 4, 18,
+                           static_cast<unsigned int>(widgetH - 8));
             XSetForeground(m_display, m_gc, m_borderPixel);
-            XDrawRectangle(m_display, m_window, m_gc, widgetX + 4, widgetY + 4, 17, static_cast<unsigned int>(widgetH - 9));
+            XDrawRectangle(m_display, m_frame, m_gc, widgetX + 4, widgetY + 4, 17,
+                           static_cast<unsigned int>(widgetH - 9));
             textX = widgetX + 4 + 18 + 8;
         }
 
-        std::string displayValue = field.currentValue;
-
-        if (!isFocused)
+        int baseline = widgetY + widgetH / 2 + m_font.Ascent() / 2;
+        if (isFocused && field.option->type != ConfigValueType::Enum)
+            DrawInput(field.widgetRect, field.currentValue, textX, baseline, m_fieldCaret);
+        else
         {
-            int maxTextWidth = widgetX + widgetW - 8 - textX;
-
-            while (!displayValue.empty() && m_font.TextWidth(displayValue) > maxTextWidth)
-                displayValue.pop_back();
-
-            if (displayValue.size() < field.currentValue.size() && displayValue.size() > 3)
-                displayValue = displayValue.substr(0, displayValue.size() - 3) + "...";
+            auto displayValue = field.currentValue;
+            int limit = widgetX + widgetW - textX - 24;
+            if (m_font.TextWidth(displayValue) > limit)
+            {
+                size_t p = 0;
+                while (p < displayValue.size() && m_font.TextWidth(displayValue.substr(0, p)) < limit - 10)
+                    p = Utils::Utf8NextBoundary(displayValue, p);
+                displayValue.resize(p);
+                displayValue += "…";
+            }
+            DrawText(textX, baseline, displayValue, m_foregroundPixel);
         }
-
-        DrawText(textX, widgetY + widgetH / 2 + m_font.Ascent() / 2, displayValue, m_foregroundPixel);
-
         if (field.option->type == ConfigValueType::Enum)
-            DrawText(widgetX + widgetW - 16, widgetY + widgetH / 2 + m_font.Ascent() / 2, "v", m_mutedPixel);
-
-        if (isFocused)
-        {
-            int caretX = textX + m_font.TextWidth(field.currentValue.substr(0, m_fieldCaret));
-            XSetForeground(m_display, m_gc, m_foregroundPixel);
-            XFillRectangle(m_display, m_window, m_gc, caretX, widgetY + 4, 2, static_cast<unsigned int>(widgetH - 8));
-        }
+            DrawText(widgetX + widgetW - 18, baseline, "▾", m_mutedPixel);
     }
 
     int consumed = rowH;
@@ -2413,7 +3134,8 @@ void SettingsWindow::LayoutAndDrawField(
             + 10;
 
         XSetForeground(m_display, m_gc, m_panelPixel);
-        XFillRectangle(m_display, m_window, m_gc, x, panelY, static_cast<unsigned int>(width), static_cast<unsigned int>(panelHeight));
+        XFillRectangle(m_display, m_frame, m_gc, x, panelY, static_cast<unsigned int>(width),
+                       static_cast<unsigned int>(panelHeight));
 
         int ty = panelY + 12 + m_font.Ascent();
 
@@ -2454,8 +3176,7 @@ void SettingsWindow::LayoutAndDrawRawBlock(
     if (RawBlockDirty(panel))
     {
         int tw = m_font.TextWidth(panel.title);
-        XSetForeground(m_display, m_gc, m_accentPixel);
-        XFillArc(m_display, m_window, m_gc, x + tw + 10, y + 4, 6, 6, 0, 360 * 64);
+        UiRound(m_display, m_frame, m_gc, {x + tw + 10, y + 4, 6, 6}, m_accentPixel, 20);
     }
 
     int helpY = titleY + 20;
@@ -2474,10 +3195,12 @@ void SettingsWindow::LayoutAndDrawRawBlock(
     panel.textAreaRect = Rect{x, textAreaY, width, textAreaH};
 
     XSetForeground(m_display, m_gc, m_fieldPixel);
-    XFillRectangle(m_display, m_window, m_gc, x, textAreaY, static_cast<unsigned int>(width), static_cast<unsigned int>(textAreaH));
+    XFillRectangle(m_display, m_frame, m_gc, x, textAreaY, static_cast<unsigned int>(width),
+                   static_cast<unsigned int>(textAreaH));
 
     XSetForeground(m_display, m_gc, (m_focusedRawBlock == &panel) ? m_accentPixel : m_borderPixel);
-    XDrawRectangle(m_display, m_window, m_gc, x, textAreaY, static_cast<unsigned int>(width - 1), static_cast<unsigned int>(textAreaH - 1));
+    XDrawRectangle(m_display, m_frame, m_gc, x, textAreaY, static_cast<unsigned int>(width - 1),
+                   static_cast<unsigned int>(textAreaH - 1));
 
     XRectangle innerClip{
         static_cast<short>(x), static_cast<short>(textAreaY),
@@ -2489,14 +3212,11 @@ void SettingsWindow::LayoutAndDrawRawBlock(
     for (std::size_t i = 0; i < panel.lines.size() && static_cast<int>(i) < kRawBlockMaxLines; ++i)
     {
         bool lineHasError = i < panel.lineErrors.size() && !panel.lineErrors[i].empty();
-        DrawText(x + 8, ly, panel.lines[i], lineHasError ? m_errorPixel : m_foregroundPixel);
-
         if (m_focusedRawBlock == &panel && panel.caretRow == i)
-        {
-            int caretX = x + 8 + m_font.TextWidth(panel.lines[i].substr(0, panel.caretCol));
-            XSetForeground(m_display, m_gc, m_foregroundPixel);
-            XFillRectangle(m_display, m_window, m_gc, caretX, ly - m_font.Ascent(), 2, static_cast<unsigned int>(m_font.Height()));
-        }
+            DrawInput({x, ly - m_font.Ascent(), width, m_font.Height()}, panel.lines[i], x + 8, ly,
+                      panel.caretCol);
+        else
+            DrawText(x + 8, ly, panel.lines[i], lineHasError ? m_errorPixel : m_foregroundPixel);
 
         ly += kRawBlockLineH;
     }
@@ -2543,8 +3263,7 @@ void SettingsWindow::LayoutAndDrawStructuredBlock(
     if (RawBlockDirty(panel))
     {
         int tw = m_font.TextWidth(panel.title);
-        XSetForeground(m_display, m_gc, m_accentPixel);
-        XFillArc(m_display, m_window, m_gc, x + tw + 10, y + 4, 6, 6, 0, 360 * 64);
+        UiRound(m_display, m_frame, m_gc, {x + tw + 10, y + 4, 6, 6}, m_accentPixel, 20);
     }
 
     int helpY = titleY + 20;
@@ -2569,11 +3288,11 @@ void SettingsWindow::LayoutAndDrawStructuredBlock(
         bool focused = (m_focusedRawBlock == &panel) && (panel.caretRow == row) && (m_focusedCell == cell);
 
         XSetForeground(m_display, m_gc, m_fieldPixel);
-        XFillRectangle(m_display, m_window, m_gc, rect.x, rect.y,
-            static_cast<unsigned int>(rect.width), static_cast<unsigned int>(rect.height));
+        XFillRectangle(m_display, m_frame, m_gc, rect.x, rect.y, static_cast<unsigned int>(rect.width),
+                       static_cast<unsigned int>(rect.height));
         XSetForeground(m_display, m_gc, focused ? m_accentPixel : m_borderPixel);
-        XDrawRectangle(m_display, m_window, m_gc, rect.x, rect.y,
-            static_cast<unsigned int>(rect.width - 1), static_cast<unsigned int>(rect.height - 1));
+        XDrawRectangle(m_display, m_frame, m_gc, rect.x, rect.y, static_cast<unsigned int>(rect.width - 1),
+                       static_cast<unsigned int>(rect.height - 1));
 
         int textStartX = rect.x + 6;
         bool showingPlaceholder = value.empty() && !focused;
@@ -2583,17 +3302,12 @@ void SettingsWindow::LayoutAndDrawStructuredBlock(
             static_cast<unsigned short>(rect.width), static_cast<unsigned short>(rect.height)};
         XftDrawSetClipRectangles(m_xftDraw, 0, 0, &clip, 1);
 
-        DrawText(textStartX, rect.y + rect.height / 2 + m_font.Ascent() / 2,
-            showingPlaceholder ? placeholder : value,
-            showingPlaceholder ? m_mutedPixel : m_foregroundPixel);
-
+        int baseline = rect.y + rect.height / 2 + m_font.Ascent() / 2;
         if (focused)
-        {
-            int caretX = textStartX + m_font.TextWidth(value.substr(0, panel.caretCol));
-            XSetForeground(m_display, m_gc, m_foregroundPixel);
-            XFillRectangle(m_display, m_window, m_gc, caretX, rect.y + 4, 2,
-                static_cast<unsigned int>(rect.height - 8));
-        }
+            DrawInput(rect, value, textStartX, baseline, panel.caretCol);
+        else
+            DrawText(textStartX, baseline, showingPlaceholder ? placeholder : value,
+                     showingPlaceholder ? m_mutedPixel : m_foregroundPixel);
 
         XRectangle contentClip{
             static_cast<short>(m_contentRect.x), static_cast<short>(m_contentRect.y),
@@ -2610,38 +3324,75 @@ void SettingsWindow::LayoutAndDrawStructuredBlock(
         if (panel.kind == RawBlockPanel::Kind::WindowRule)
         {
             WindowRuleDraft draft = ParseWindowRuleDraft(panel.lines[i]);
-            bool showsWorkspace = (draft.actionIndex == kWindowRuleWorkspaceAction);
 
-            rowRects.actionRect = Rect{rx, rowY, kStructuredActionW, kStructuredRowH};
-            std::string actionLabel = showsWorkspace ? "Workspace" : kWindowRuleActionLabels[draft.actionIndex];
-            DrawButton(rowRects.actionRect, actionLabel, true, false);
-            rx += kStructuredActionW + kStructuredFieldGap;
-
-            if (showsWorkspace)
-            {
-                rowRects.workspaceRect = Rect{rx, rowY, kStructuredWorkspaceW, kStructuredRowH};
-                drawCell(rowRects.workspaceRect, "N", draft.workspaceText, i, StructuredCell::Workspace);
-                rx += kStructuredWorkspaceW + kStructuredFieldGap;
-            }
-
+            // Line 1: WHICH windows - the application (exact `app:` key,
+            // or a legacy `class:` substring), plus the optional
+            // instance/title selectors.
             rowRects.removeRect = Rect{x + width - kStructuredRemoveW, rowY, kStructuredRemoveW, kStructuredRowH};
 
             int fieldsRight = rowRects.removeRect.x - kStructuredFieldGap;
             int fieldsTotalW = std::max(0, fieldsRight - rx);
-            int perFieldW = std::max(60, (fieldsTotalW - 2 * kStructuredFieldGap) / 3);
+            int firstW = std::max(100, fieldsTotalW / 2);
+            int smallW = std::max(60, (fieldsTotalW - firstW - 2 * kStructuredFieldGap) / 2);
 
-            rowRects.classRect = Rect{rx, rowY, perFieldW, kStructuredRowH};
-            drawCell(rowRects.classRect, "class:", draft.classText, i, StructuredCell::Class);
-            rx += perFieldW + kStructuredFieldGap;
+            rowRects.classRect = Rect{rx, rowY, firstW, kStructuredRowH};
+            drawCell(rowRects.classRect,
+                     draft.firstCellIsClass() ? "class:" : "application, e.g. firefox",
+                     draft.firstCellIsClass() ? draft.classText : draft.appText,
+                     i, StructuredCell::Class);
+            rx += firstW + kStructuredFieldGap;
 
-            rowRects.instanceRect = Rect{rx, rowY, perFieldW, kStructuredRowH};
+            rowRects.instanceRect = Rect{rx, rowY, smallW, kStructuredRowH};
             drawCell(rowRects.instanceRect, "instance:", draft.instanceText, i, StructuredCell::Instance);
-            rx += perFieldW + kStructuredFieldGap;
+            rx += smallW + kStructuredFieldGap;
 
             rowRects.titleRect = Rect{rx, rowY, std::max(60, fieldsRight - rx), kStructuredRowH};
             drawCell(rowRects.titleRect, "title:", draft.titleText, i, StructuredCell::Title);
 
             DrawButton(rowRects.removeRect, "x", true, false);
+
+            // Line 2: WHICH KIND of that application's windows - the
+            // window's WM_WINDOW_ROLE and _NET_WM_WINDOW_TYPE. Empty/Any
+            // means every window of the application. This is what keeps
+            // a browser and its Picture-in-Picture overlay (same WM_CLASS,
+            // different role) in separate rules.
+            int kindY = rowY + kStructuredRowH + 4;
+            int kx = x;
+
+            rowRects.roleRect = Rect{kx, kindY, kStructuredRoleW, kStructuredRowH};
+            drawCell(rowRects.roleRect, "role: any (e.g. PictureInPicture)", draft.roleText, i, StructuredCell::Role);
+            kx += kStructuredRoleW + kStructuredFieldGap;
+
+            rowRects.typeRect = Rect{kx, kindY, kStructuredChoiceW, kStructuredRowH};
+            DrawButton(rowRects.typeRect, "Type: " + (draft.typeText.empty() ? std::string("Any") : draft.typeText), true, false);
+            kx += kStructuredChoiceW + kStructuredFieldGap;
+
+            DrawText(kx, kindY + kStructuredRowH / 2 + m_font.Ascent() / 2,
+                     "Window kind: " + draft.KindDescription(),
+                     draft.roleText.empty() && draft.typeText.empty() ? m_mutedPixel : m_accentPixel);
+
+            // Line 3: WHAT to do with them - every choice has an
+            // explicit Default meaning "no opinion". Indented to line up
+            // under the application cell.
+            int line2Y = kindY + kStructuredRowH + 4;
+            int bx = x;
+
+            rowRects.workspaceRect = Rect{bx, line2Y, kStructuredWorkspaceLabelW, kStructuredRowH};
+            drawCell(rowRects.workspaceRect, "Workspace", draft.workspaceText, i, StructuredCell::Workspace);
+            bx += kStructuredWorkspaceLabelW + kStructuredFieldGap;
+
+            rowRects.horizontalRect = Rect{bx, line2Y, kStructuredChoiceW, kStructuredRowH};
+            DrawButton(rowRects.horizontalRect, std::string("Horizontal: ") + kHorizontalLabels[static_cast<std::size_t>(draft.horizontalIndex)], true, false);
+            bx += kStructuredChoiceW + kStructuredFieldGap;
+
+            rowRects.verticalRect = Rect{bx, line2Y, kStructuredChoiceW, kStructuredRowH};
+            DrawButton(rowRects.verticalRect, std::string("Vertical: ") + kVerticalLabels[static_cast<std::size_t>(draft.verticalIndex)], true, false);
+            bx += kStructuredChoiceW + kStructuredFieldGap;
+
+            rowRects.modeRect = Rect{bx, line2Y, kStructuredChoiceW + 20, kStructuredRowH};
+            DrawButton(rowRects.modeRect, std::string("Mode: ") + kModeLabels[static_cast<std::size_t>(draft.modeIndex)], true, false);
+
+            rowY += 2 * (kStructuredRowH + 4); // the second and third lines (the common bottom of the loop adds the first)
         }
         else // Monitor
         {
@@ -2671,7 +3422,10 @@ void SettingsWindow::LayoutAndDrawStructuredBlock(
             rowY += 20;
         }
 
-        rowY += kStructuredRowGap;
+        // A window rule is three lines tall, so leave a clearly bigger gap
+        // BETWEEN rules than between a rule's own two lines - otherwise
+        // it's impossible to tell which pair of lines belongs together.
+        rowY += kStructuredRowGap + (panel.kind == RawBlockPanel::Kind::WindowRule ? 12 : 0);
     }
 
     panel.addRowButtonRect = Rect{x, rowY, kStructuredAddButtonW, kStructuredAddButtonH};
@@ -2687,7 +3441,9 @@ void SettingsWindow::LayoutAndDrawBottomBar()
     int barY = m_geometry.height - kBottomBarHeight;
 
     XSetForeground(m_display, m_gc, m_panelPixel);
-    XFillRectangle(m_display, m_window, m_gc, 0, barY, static_cast<unsigned int>(m_geometry.width), static_cast<unsigned int>(kBottomBarHeight));
+    XFillRectangle(m_display, m_frame, m_gc, m_sidebarRect.width, barY,
+                   static_cast<unsigned int>(m_geometry.width - m_sidebarRect.width),
+                   static_cast<unsigned int>(kBottomBarHeight));
 
     int buttonW = 100;
     int buttonH = 30;
@@ -2699,16 +3455,38 @@ void SettingsWindow::LayoutAndDrawBottomBar()
     bx -= buttonW + gap;
     m_resetButtonRect = Rect{bx, by, buttonW, buttonH};
 
-    DrawButton(m_resetButtonRect, "Reset", true, false);
+    DrawButton(m_resetButtonRect, DefaultsVisible() ? "Reload" : "Reset", true, false);
     DrawButton(m_saveButtonRect, "Save", true, true);
 
     std::string status = m_statusMessage;
 
-    if (status.empty() && AnyDirty())
+    if (status.empty() && !DefaultsVisible() && AnyDirty())
         status = "Unsaved changes.";
 
-    if (!status.empty())
-        DrawText(m_sidebarRect.width + kRowPaddingX, barY + kBottomBarHeight / 2 + m_font.Ascent() / 2, status, m_mutedPixel);
+    const int start = m_sidebarRect.width + kRowPaddingX;
+    const int available = m_resetButtonRect.x - start - 10;
+    if (!status.empty() && available > 15)
+    {
+        auto lines = WrapText(status, available);
+        if (lines.size() > 2)
+        {
+            lines.resize(2);
+            lines.back() += "…";
+        }
+        const int lineHeight = m_font.Height();
+        int baseline = barY + (kBottomBarHeight - lineHeight * static_cast<int>(lines.size())) / 2 + m_font.Ascent();
+        for (auto line : lines)
+        {
+            if (m_font.TextWidth(line) > available)
+            {
+                while (!line.empty() && m_font.TextWidth(line + "…") > available)
+                    line.resize(Utils::Utf8PrevBoundary(line, line.size()));
+                if (!line.empty()) line += "…";
+            }
+            DrawText(start, baseline, line, m_mutedPixel);
+            baseline += lineHeight;
+        }
+    }
 }
 
 }
