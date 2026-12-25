@@ -339,9 +339,16 @@ if(KOHIKO_DESKTOP_APPS_AVAILABLE)
     # same KOHIKO_DESKTOP_APPS_AVAILABLE condition as the rest of this
     # block since it links kohiko-desktop-shared, which only exists
     # here.
+    find_program(XVFB_RUN_EXECUTABLE xvfb-run)
+
     add_executable(test_trayiconclient tests/test_trayiconclient.cpp)
     target_link_libraries(test_trayiconclient PRIVATE kohiko-desktop-shared)
-    add_test(NAME TrayIconClient COMMAND test_trayiconclient)
+    if(XVFB_RUN_EXECUTABLE)
+        add_test(NAME TrayIconClient COMMAND ${CMAKE_COMMAND} -E env --unset=DISPLAY
+            ${XVFB_RUN_EXECUTABLE} -a -s "-screen 0 1280x800x24" $<TARGET_FILE:test_trayiconclient>)
+    else()
+        add_test(NAME TrayIconClient COMMAND test_trayiconclient)
+    endif()
 
     # Same "needs a real X11 connection, kept out of `make test`" deal
     # again - focused tests for the new native notification mechanism
@@ -355,7 +362,12 @@ if(KOHIKO_DESKTOP_APPS_AVAILABLE)
     # alone" coverage instead.
     add_executable(test_notificationcenter tests/test_notificationcenter.cpp)
     target_link_libraries(test_notificationcenter PRIVATE kohiko-desktop-shared)
-    add_test(NAME NotificationCenter COMMAND test_notificationcenter)
+    if(XVFB_RUN_EXECUTABLE)
+        add_test(NAME NotificationCenter COMMAND ${CMAKE_COMMAND} -E env --unset=DISPLAY
+            ${XVFB_RUN_EXECUTABLE} -a -s "-screen 0 1280x800x24" $<TARGET_FILE:test_notificationcenter>)
+    else()
+        add_test(NAME NotificationCenter COMMAND test_notificationcenter)
+    endif()
 endif()
 
 # --- tests ------------------------------------------------------------------------
@@ -386,10 +398,17 @@ add_test(NAME InteractiveSettings COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_inte
 add_test(NAME ManagedStartupLive COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_managed_startup_live.sh
     $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl> $<TARGET_FILE:kohiko-settings> $<TARGET_FILE:x11_test_client>)
 
+find_program(XVFB_RUN_EXECUTABLE xvfb-run)
+
 add_executable(test_uidrawing tests/test_uidrawing.cpp)
 target_include_directories(test_uidrawing PRIVATE include)
 target_link_libraries(test_uidrawing PRIVATE PkgConfig::Rsvg ${X11_LIBRARIES})
-add_test(NAME UiDrawing COMMAND test_uidrawing)
+if(XVFB_RUN_EXECUTABLE)
+    add_test(NAME UiDrawing COMMAND ${CMAKE_COMMAND} -E env --unset=DISPLAY
+        ${XVFB_RUN_EXECUTABLE} -a -s "-screen 0 1280x800x24" $<TARGET_FILE:test_uidrawing>)
+else()
+    add_test(NAME UiDrawing COMMAND test_uidrawing)
+endif()
 
 if(DBus_FOUND)
     add_test(NAME DesktopNotificationsLive COMMAND sh
@@ -707,7 +726,12 @@ if(X11_Xrandr_FOUND)
     target_compile_definitions(test_wallpapermanager PRIVATE KOHIKO_HAVE_XRANDR)
     target_link_libraries(test_wallpapermanager PRIVATE ${X11_Xrandr_LIB})
 endif()
-add_test(NAME WallpaperManager COMMAND test_wallpapermanager)
+if(XVFB_RUN_EXECUTABLE)
+    add_test(NAME WallpaperManager COMMAND ${CMAKE_COMMAND} -E env --unset=DISPLAY
+        ${XVFB_RUN_EXECUTABLE} -a -s "-screen 0 1280x800x24" $<TARGET_FILE:test_wallpapermanager>)
+else()
+    add_test(NAME WallpaperManager COMMAND test_wallpapermanager)
+endif()
 
 # Pure logic + plain file I/O, no X11 needed - covers ShouldAutostart()
 # and Xdg::AutostartDirs(), the two testable halves of the tray-icon

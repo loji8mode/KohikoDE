@@ -447,6 +447,12 @@ void EmojiPicker::Open()
     m_searchFocused = false;
     m_hoverCategory = -1;
     m_hoverCell = -1;
+    m_query.clear();
+    m_searchEdit.Reset(0);
+    // Evaluate after EnsureLoaded() has normalized & deduplicated emoji_recent.
+    m_category = (m_catalog.RecentTexts().size() >= kRecentDefaultThreshold)
+        ? static_cast<int>(EmojiCategory::Recent)
+        : static_cast<int>(EmojiCategory::SmileysPeople);
     RebuildItems();
     RebuildLayout();
 
@@ -712,6 +718,31 @@ int EmojiPicker::FindClosestInRow(size_t row, int targetCenterX) const
     return bestCell;
 }
 
+bool EmojiPicker::CopyItem(const EmojiItem& item)
+{
+    const bool copied = CopyToClipboard(item.text);
+    if (copied)
+    {
+        m_catalog.RecordRecent(item.text);
+        m_lastCopied = item.text;
+        m_lastAction = "copied";
+        if (m_onCopied)
+        {
+            const bool isKaomoji = item.category == static_cast<int>(EmojiCategory::Kaomoji);
+            const bool isEmoji = item.category >= 1 && item.category <= 8;
+            std::shared_ptr<cairo_surface_t> badge;
+            if (!isKaomoji)
+                badge = RenderBadgeSurface(item.text, isEmoji);
+            m_onCopied(item.text, item.enName, item.category, std::move(badge));
+        }
+    }
+    else
+    {
+        m_lastAction = "copy_failed";
+    }
+    return copied;
+}
+
 void EmojiPicker::ActivateCell(int cellIndex)
 {
     if (cellIndex < 0 || cellIndex >= static_cast<int>(m_cells.size()))
@@ -719,11 +750,8 @@ void EmojiPicker::ActivateCell(int cellIndex)
     const size_t itemIdx = m_cells[static_cast<size_t>(cellIndex)].itemIndex;
     if (itemIdx >= m_displayItems.size())
         return;
-    const std::string chosen = m_displayItems[itemIdx].text;
-    m_catalog.RecordRecent(chosen);
-    CopyToClipboard(chosen);
-    m_lastCopied = chosen;
-    m_lastAction = "copied";
+    const EmojiItem item = m_displayItems[itemIdx];
+    CopyItem(item);
     if (m_onCloseRequest)
         m_onCloseRequest();
     else
@@ -1316,14 +1344,55 @@ bool EmojiPicker::HandleEvent(const XEvent& event)
     return false;
 }
 
-void EmojiPicker::CopyToClipboard(const std::string& utf8)
+bool EmojiPicker::CopyToClipboard(const std::string& utf8)
 {
     Display* d = m_connection.GetDisplay();
-    if (!d || !m_clipWindow) return;
+    if (!d || !m_clipWindow || utf8.empty())
+        return false;
     m_copiedText = utf8;
     XSetSelectionOwner(d, m_clipboardAtom, m_clipWindow, CurrentTime);
     m_ownsClipboard = (XGetSelectionOwner(d, m_clipboardAtom) == m_clipWindow);
     XFlush(d);
+    return m_ownsClipboard;
+}
+
+std::shared_ptr<cairo_surface_t> EmojiPicker::RenderBadgeSurface(const std::string& text, bool isEmoji) const
+{
+    if (text.empty())
+        return {};
+    constexpr int kBadgeSize = 24;
+    cairo_surface_t* raw = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, kBadgeSize, kBadgeSize);
+    if (!raw || cairo_surface_status(raw) != CAIRO_STATUS_SUCCESS)
+    {
+        if (raw) cairo_surface_destroy(raw);
+        return {};
+    }
+    cairo_t* cr = cairo_create(raw);
+    cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+    cairo_paint(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+
+    PangoLayout* layout = pango_cairo_create_layout(cr);
+    const std::string baseFont = m_fontSpec.empty() ? "Noto Sans, sans-serif" : m_fontSpec;
+    PangoFontDescription* desc = isEmoji
+        ? MakePangoFont("Noto Color Emoji, " + baseFont, 18)
+        : MakePangoFont(baseFont, 16);
+    pango_layout_set_font_description(layout, desc);
+    pango_layout_set_text(layout, text.data(), static_cast<int>(text.size()));
+    pango_layout_set_width(layout, kBadgeSize * PANGO_SCALE);
+    pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
+
+    int lw = 0, lh = 0;
+    pango_layout_get_pixel_size(layout, &lw, &lh);
+    cairo_move_to(cr, 0.0, std::max(0.0, (kBadgeSize - lh) * 0.5));
+    SetRgb(cr, m_theme.foreground);
+    pango_cairo_show_layout(cr, layout);
+
+    pango_font_description_free(desc);
+    g_object_unref(layout);
+    cairo_destroy(cr);
+    cairo_surface_flush(raw);
+    return std::shared_ptr<cairo_surface_t>(raw, cairo_surface_destroy);
 }
 
 bool EmojiPicker::ReplySelectionRequest(const XSelectionRequestEvent& req)

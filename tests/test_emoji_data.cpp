@@ -28,7 +28,11 @@ int main()
     catalog.SetRecentPath(tmpRecent);
 
     assert(catalog.EnsureLoaded(dataset));
-    assert(catalog.Size() >= 4000);
+    assert(catalog.Size() == 2293);
+
+    // Zero Fitzpatrick skin-tone modifiers (U+1F3FB..U+1F3FF) anywhere in the catalog.
+    for (const auto& item : catalog.All())
+        assert(!EmojiCatalog::ContainsSkinToneModifier(item.text));
 
     // Every non-Recent category (1..10) must be populated.
     for (int cat = 1; cat <= 10; ++cat)
@@ -41,7 +45,7 @@ int main()
     assert(catalog.ItemsInCategory(static_cast<int>(EmojiCategory::Symbols)).size() >= 200);
     assert(catalog.ItemsInCategory(static_cast<int>(EmojiCategory::Flags)).size() >= 200);
 
-    // Verify required sequences (ZWJ, skin tone, flag, variation selector, kaomoji, symbol).
+    // Verify required sequences (unmodified ZWJ, flag, variation selector, kaomoji, symbol).
     auto hasExact = [&](const std::string& s)
     {
         for (const auto& item : catalog.All())
@@ -50,7 +54,10 @@ int main()
     };
     assert(hasExact("\xF0\x9F\x87\xBA\xF0\x9F\x87\xA6")); // 🇺🇦
     assert(hasExact("\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA7\xE2\x80\x8D\xF0\x9F\x91\xA6")); // 👨‍👩‍👧‍👦
-    assert(hasExact("\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD")); // 👍🏽
+    assert(hasExact("\xF0\x9F\xA7\x91\xE2\x80\x8D\xF0\x9F\x92\xBB")); // 🧑‍💻
+    assert(hasExact("\xF0\x9F\x8F\xB3\xEF\xB8\x8F\xE2\x80\x8D\xF0\x9F\x8C\x88")); // 🏳️‍🌈
+    assert(hasExact("\xF0\x9F\x91\x8D")); // 👍
+    assert(!hasExact("\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD")); // 👍🏽 removed
     assert(hasExact("\xE2\x9D\xA4\xEF\xB8\x8F")); // ❤️
     assert(hasExact(":3"));
     assert(hasExact(":P"));
@@ -72,29 +79,66 @@ int main()
     assert(!catalog.Search("\xD0\xBE\xD0\xBC\xD0\xB5\xD0\xB3\xD0\xB0").empty()); // омега
     assert(catalog.Search("zzzznonexistentquery12345").empty());
 
-    // Bounded MRU recently-used persistence and deduplication.
-    for (int i = 0; i < 60; ++i)
-        catalog.RecordRecent("item-" + std::to_string(i));
+    // Bounded MRU recently-used persistence and deduplication using valid catalog items.
+    const auto& allItems = catalog.All();
+    for (size_t i = 0; i < 60; ++i)
+        catalog.RecordRecent(allItems[i].text);
     assert(catalog.RecentTexts().size() == EmojiCatalog::kMaxRecent);
-    assert(catalog.RecentTexts().front() == "item-59");
+    assert(catalog.RecentTexts().front() == allItems[59].text);
 
-    catalog.RecordRecent("\xF0\x9F\x87\xBA\xF0\x9F\x87\xA6");
-    catalog.RecordRecent("item-58");
-    catalog.RecordRecent("\xF0\x9F\x87\xBA\xF0\x9F\x87\xA6");
+    // Recording a legacy skin-tone variant normalizes & deduplicates to unmodified base.
+    catalog.RecordRecent("\xF0\x9F\x87\xBA\xF0\x9F\x87\xA6"); // 🇺🇦
+    catalog.RecordRecent("\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD"); // 👍🏽 -> 👍
+    catalog.RecordRecent("\xF0\x9F\x87\xBA\xF0\x9F\x87\xA6"); // 🇺🇦
+    catalog.RecordRecent("\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBB"); // 👍🏻 -> 👍 (already present, moves to front)
+    catalog.RecordRecent("INVALID_NOT_IN_CATALOG");
     assert(catalog.RecentTexts().size() == EmojiCatalog::kMaxRecent);
-    assert(catalog.RecentTexts()[0] == "\xF0\x9F\x87\xBA\xF0\x9F\x87\xA6");
-    assert(catalog.RecentTexts()[1] == "item-58");
-    int uaCount = 0;
+    assert(catalog.RecentTexts()[0] == "\xF0\x9F\x91\x8D"); // 👍
+    assert(catalog.RecentTexts()[1] == "\xF0\x9F\x87\xBA\xF0\x9F\x87\xA6"); // 🇺🇦
+    int thumbCount = 0;
     for (const auto& t : catalog.RecentTexts())
-        if (t == "\xF0\x9F\x87\xBA\xF0\x9F\x87\xA6") ++uaCount;
-    assert(uaCount == 1);
+        if (t == "\xF0\x9F\x91\x8D") ++thumbCount;
+    assert(thumbCount == 1);
 
     // Reload into a fresh catalog instance and confirm persistence.
     EmojiCatalog reloaded;
     reloaded.SetRecentPath(tmpRecent);
     assert(reloaded.EnsureLoaded(dataset));
     assert(reloaded.RecentTexts().size() == EmojiCatalog::kMaxRecent);
-    assert(reloaded.RecentTexts()[0] == "\xF0\x9F\x87\xBA\xF0\x9F\x87\xA6");
+    assert(reloaded.RecentTexts()[0] == "\xF0\x9F\x91\x8D");
+    assert(reloaded.RecentTexts()[1] == "\xF0\x9F\x87\xBA\xF0\x9F\x87\xA6");
+
+    // Migrate legacy emoji_recent with skin tones, multi-tone ZWJ forms, dupes & invalid bytes.
+    const auto migrateFile = tempDir / "migrate_recent";
+    {
+        std::ofstream out(migrateFile, std::ios::binary);
+        out << "\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD\n"; // 👍🏽 -> 👍
+        out << "\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBB\n"; // 👍🏻 -> dup 👍
+        out << "\xF0\x9F\xAB\xB1\xF0\x9F\x8F\xBB\xE2\x80\x8D\xF0\x9F\xAB\xB2\xF0\x9F\x8F\xBC\n"; // 🫱🏻‍🫲🏼 -> 🤝
+        out << "corrupt-entry\n";
+        out << "\xFF\xFE\n"; // invalid UTF-8
+        out << "\xF0\x9F\x91\xA9\xF0\x9F\x8F\xBB\xE2\x80\x8D\xF0\x9F\xA4\x9D\xE2\x80\x8D\xF0\x9F\x91\xA8\xF0\x9F\x8F\xBC\n"; // 👩🏻‍🤝‍👨🏼 -> 👫
+        out << "\xCE\xA9\n"; // Ω
+        out << ":3\n"; // :3
+    }
+    EmojiCatalog migrated;
+    migrated.SetRecentPath(migrateFile);
+    assert(migrated.EnsureLoaded(dataset));
+    assert(migrated.RecentTexts().size() == 5);
+    assert(migrated.RecentTexts()[0] == "\xF0\x9F\x91\x8D"); // 👍
+    assert(migrated.RecentTexts()[1] == "\xF0\x9F\xA4\x9D"); // 🤝
+    assert(migrated.RecentTexts()[2] == "\xF0\x9F\x91\xAB"); // 👫
+    assert(migrated.RecentTexts()[3] == "\xCE\xA9");         // Ω
+    assert(migrated.RecentTexts()[4] == ":3");
+    for (const auto& t : migrated.RecentTexts())
+        assert(!EmojiCatalog::ContainsSkinToneModifier(t));
+    // Verify migrated file on disk was persisted cleanly.
+    std::ifstream checkIn(migrateFile);
+    std::vector<std::string> diskLines;
+    std::string l;
+    while (std::getline(checkIn, l))
+        if (!l.empty()) diskLines.push_back(l);
+    assert(diskLines == migrated.RecentTexts());
     std::filesystem::remove_all(tempDir);
 
     // Top-right work-area placement & edge clamping (single, compact, secondary, negative coords).
@@ -178,6 +222,16 @@ int main()
         corrupt.EnsureVisible({{"DP-1", mon1}}, "DP-1", mon1);
         assert(!corrupt.HasSavedPosition());
         assert(corrupt.Geometry().x == p1.x && corrupt.Geometry().y == p1.y);
+
+        // Failed copy (no X11 display connection) must NOT fire confirmation callback.
+        int copiedCallbacks = 0;
+        corrupt.SetOnCopied([&](const std::string&, const std::string&, int, std::shared_ptr<cairo_surface_t>) {
+            ++copiedCallbacks;
+        });
+        assert(!corrupt.CopyItem(catalog.All()[0]));
+        assert(copiedCallbacks == 0);
+        assert(!corrupt.OwnsClipboard());
+        assert(corrupt.LastAction() == "copy_failed");
     }
     std::filesystem::remove_all(geomDir);
 

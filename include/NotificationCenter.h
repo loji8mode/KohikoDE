@@ -47,7 +47,9 @@ public:
         const std::string& text,
         const Rect& monitorGeometry,
         std::chrono::milliseconds lifetime = NotificationLayout::kDefaultLifetime,
-        std::string title = {}, std::string icon = {}
+        std::string title = {}, std::string icon = {},
+        std::shared_ptr<cairo_surface_t> badge = {},
+        std::uint32_t replaceId = 0
     );
 
     // Desktop notifications add sender-scoped close/action callbacks.
@@ -107,6 +109,7 @@ private:
         Closed closed{};
         Action action{};
         std::string title{}, icon{};
+        std::shared_ptr<cairo_surface_t> badge{};
         std::unique_ptr<NotificationPopup> popup{};
         bool displayed = false;
     };

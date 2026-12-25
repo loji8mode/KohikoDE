@@ -39,6 +39,11 @@ CLDR_URLS = {
 }
 
 HEART_SUBGROUPS = {"heart", "emotion"}
+SKIN_TONE_MODIFIERS = frozenset(range(0x1F3FB, 0x1F400))
+
+
+def has_skin_tone(text: str) -> bool:
+    return any(ord(ch) in SKIN_TONE_MODIFIERS for ch in text)
 
 
 def fetch(url: str) -> str:
@@ -544,7 +549,7 @@ def main() -> int:
         uk_kw.update(k)
 
     entries: list[tuple[int, str, str, str, str, str]] = []
-    seen: set[tuple[int, str]] = set()
+    seen_texts: set[str] = set()
     group = ""
     subgroup = ""
     line_re = re.compile(r"^[0-9A-F ]+;\s*fully-qualified\s*#\s*(\S+)\s+E[0-9.]+\s+(.+)$")
@@ -561,11 +566,13 @@ def main() -> int:
         if not m:
             continue
         emoji = m.group(1)
+        if has_skin_tone(emoji):
+            continue
         fallback_name = clean_field(m.group(2))
         cat = map_category(group, subgroup)
-        if (cat, emoji) in seen:
+        if emoji in seen_texts:
             continue
-        seen.add((cat, emoji))
+        seen_texts.add(emoji)
 
         en_n, en_k = lookup_cldr(emoji, en_names, en_kw)
         uk_n, uk_k = lookup_cldr(emoji, uk_names, uk_kw)
@@ -576,15 +583,15 @@ def main() -> int:
         entries.append((cat, emoji, en_n, en_k, uk_n, uk_k))
 
     for text, en_n, en_k, uk_n, uk_k in KAOMOJI_ENTRIES:
-        if (9, text) in seen:
+        if text in seen_texts:
             continue
-        seen.add((9, text))
+        seen_texts.add(text)
         entries.append((9, clean_field(text), clean_field(en_n), clean_field(en_k), clean_field(uk_n), clean_field(uk_k)))
 
     for text, en_n, en_k, uk_n, uk_k in SYMBOL_ENTRIES:
-        if (10, text) in seen:
+        if text in seen_texts:
             continue
-        seen.add((10, text))
+        seen_texts.add(text)
         entries.append((10, clean_field(text), clean_field(en_n), clean_field(en_k), clean_field(uk_n), clean_field(uk_k)))
 
     with out_path.open("w", encoding="utf-8", newline="\n") as fh:

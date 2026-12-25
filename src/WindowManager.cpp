@@ -136,6 +136,26 @@ void WindowManager::Initialize()
             m_connection.SetInputFocus(m_emojiPicker.WindowId());
         }
     });
+    m_emojiPicker.SetOnCopied([this](const std::string& text,
+                                     const std::string& label,
+                                     int category,
+                                     std::shared_ptr<cairo_surface_t> badge)
+    {
+        if (m_lockScreen.IsLocked() || !m_notificationServer.Allows("name:kohiko"))
+            return;
+        constexpr std::uint32_t kEmojiCopyNotificationId = 0x80000001u;
+        const bool isKaomoji = category == static_cast<int>(EmojiCategory::Kaomoji);
+        const std::string title = isKaomoji ? text : (label.empty() ? text : label);
+        const std::string icon = isKaomoji ? "edit-copy" : "dialog-information";
+        m_notifications.Post(
+            "Copied to clipboard",
+            FocusedMonitor().Geometry(),
+            std::chrono::milliseconds(1500),
+            title,
+            icon,
+            std::move(badge),
+            kEmojiCopyNotificationId);
+    });
     m_powerMenu.Configure(m_config);
     m_lockScreen.Configure(m_config);
     InitializeNotificationCenter();
@@ -5182,6 +5202,7 @@ std::string WindowManager::DumpEmojiJson() const
         << ",\"recent_count\":" << m_emojiPicker.RecentCount()
         << ",\"last_action\":" << Json::String(m_emojiPicker.LastAction())
         << ",\"last_copied\":" << Json::String(m_emojiPicker.LastCopied())
+        << ",\"active_notifications\":" << m_notifications.ActiveCount()
         << ",\"window\":" << m_emojiPicker.WindowId() << "}";
     return out.str();
 }

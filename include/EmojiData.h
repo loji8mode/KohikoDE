@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace Kohiko
@@ -75,11 +76,20 @@ public:
     // Case-folds UTF-8 via GLib (handles Cyrillic / Ukrainian cleanly).
     static std::string CaseFold(const std::string& utf8);
 
+    // Returns true if UTF-8 text contains any Fitzpatrick modifier (U+1F3FB..U+1F3FF).
+    static bool ContainsSkinToneModifier(const std::string& utf8);
+
+    // Maps an existing/recent sequence (including legacy skin-tone variants)
+    // to its valid unmodified catalog entry, or returns empty if invalid.
+    std::string NormalizeRecentText(const std::string& utf8) const;
+
 private:
     bool m_loaded = false;
     bool m_recentLoaded = false;
     std::vector<EmojiItem> m_items;
     std::vector<std::vector<size_t>> m_byCategory;
+    std::unordered_map<std::string, size_t> m_textToIndex;
+    std::unordered_map<std::string, size_t> m_strippedToIndex;
     std::vector<std::string> m_recent;
     std::filesystem::path m_recentPath;
 };

@@ -301,7 +301,7 @@ test: all build/test_emoji_data build/kohiko-lock-fixture build/test_settings_mo
 	./build/test_appdirwatcher
 	./build/test_autologinconfigurator
 	./build/test_consoleautologinconfigurator
-	./build/test_wallpapermanager
+	env -u DISPLAY xvfb-run -a -s "-screen 0 1280x800x24" ./build/test_wallpapermanager
 	./build/test_textedit
 	./build/test_emoji_data
 	sh tests/test_emoji_picker_live.sh
@@ -313,7 +313,7 @@ test: all build/test_emoji_data build/kohiko-lock-fixture build/test_settings_mo
 	./build/test_eventloop
 	./build/test_windowplacementnotice
 	./build/test_rect_clamping
-	xvfb-run -a -s "-screen 0 1280x800x24" ./build/test_uidrawing
+	env -u DISPLAY xvfb-run -a -s "-screen 0 1280x800x24" ./build/test_uidrawing
 	./build/test_panel_system
 	./build/test_settings_models
 	sh tests/test_panel_live.sh

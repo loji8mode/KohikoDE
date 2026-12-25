@@ -471,6 +471,8 @@ def run(root):
         assert 'bind=F7 emoji_toggle' in final_conf, 'Stale snapshot overwrote F7 emoji_toggle!'
         assert 'SAMPLE=value echo "preserved arguments"' in final_conf
         print('PASS: subsequent Settings Save preserves immediately-applied shortcuts', flush=True)
+        # Wait for the WM to finish rebuilding mouse/key grabs after Ctrl+S.
+        assert ctl('reload') == 'ok'
         ui.shortcut('Super_L', 'd')
         wait('existing WM keyboard shortcut still active', lambda: json.loads(ctl('launcher'))['open'])
         ctl('dispatch', 'launcher_toggle')

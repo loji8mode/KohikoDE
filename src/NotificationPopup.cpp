@@ -59,7 +59,8 @@ bool NotificationPopup::Create(
     int screen,
     ::Window root,
     Font& font,
-    const UiTheme& theme, std::string title, std::string icon)
+    const UiTheme& theme, std::string title, std::string icon,
+    std::shared_ptr<cairo_surface_t> badge)
 {
     if (!display || !font.IsLoaded())
         return false;
@@ -70,6 +71,7 @@ bool NotificationPopup::Create(
     m_theme = theme;
     m_title = std::move(title);
     m_icon = std::move(icon);
+    m_badge = std::move(badge);
 
     // Real geometry gets set on every Show() (it depends on the
     // text/stack position) - this initial size just needs to be
@@ -563,8 +565,11 @@ void NotificationPopup::Redraw()
     UiRound(m_display, m_window, m_gc, {0, 0, width, height}, m_theme.border, 11);
     UiRound(m_display, m_window, m_gc, {1, 1, width - 2, height - 2}, m_theme.surface, 10);
     UiRound(m_display, m_window, m_gc, {8, (height - 28) / 2, 28, 28}, m_theme.surfaceActive, 7);
-    UiSymbol(m_display, m_window, m_gc, {13, (height - 18) / 2, 18, 18},
-             m_icon, m_theme.accent);
+    if (m_badge)
+        DrawImage(UiPaintFrame::Context(m_window), m_badge.get(), {10, (height - 24) / 2, 24, 24}, 4);
+    else
+        UiSymbol(m_display, m_window, m_gc, {13, (height - 18) / 2, 18, 18},
+                 m_icon, m_theme.accent);
 
     TextColor textColor(
         m_display,

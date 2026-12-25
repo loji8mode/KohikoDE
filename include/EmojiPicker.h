@@ -9,6 +9,7 @@
 
 #include <functional>
 #include <list>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -34,6 +35,7 @@ public:
     static constexpr int kWidth = 396;
     static constexpr int kHeight = 356;
     static constexpr int kBorderWidth = 1;
+    static constexpr size_t kRecentDefaultThreshold = 5;
 
     explicit EmojiPicker(XConnection& connection);
     ~EmojiPicker();
@@ -75,6 +77,13 @@ public:
 
     void SetOnCloseRequest(std::function<void()> cb) { m_onCloseRequest = std::move(cb); }
     void SetOnFocusRequest(std::function<void()> cb) { m_onFocusRequest = std::move(cb); }
+    void SetOnCopied(std::function<void(const std::string& text,
+                                        const std::string& label,
+                                        int category,
+                                        std::shared_ptr<cairo_surface_t> badge)> cb)
+    {
+        m_onCopied = std::move(cb);
+    }
 
     // Handles Expose, ConfigureNotify, ButtonPress, MotionNotify, LeaveNotify,
     // and CLIPBOARD Selection* events (including after Close() until SelectionClear).
@@ -87,6 +96,10 @@ public:
                        const std::string& fallbackName, const Rect& fallbackWorkArea);
     void SetPosition(const Point& topLeft, const std::string& monitorName, bool persist);
     void SetGeometryPath(const std::string& path);
+
+    // Copies an item to CLIPBOARD, updates MRU history, and invokes m_onCopied
+    // only on confirmed selection ownership. Does not close the picker.
+    bool CopyItem(const EmojiItem& item);
 
     // Pure geometry helper exposed for unit tests.
     static Rect PlaceTopRight(const Rect& monitorWorkArea, int width = kWidth, int height = kHeight);
@@ -121,7 +134,8 @@ private:
     int MeasureTextPx(const std::string& text, int fontPx);
     void Redraw(bool present = true);
 
-    void CopyToClipboard(const std::string& utf8);
+    bool CopyToClipboard(const std::string& utf8);
+    std::shared_ptr<cairo_surface_t> RenderBadgeSurface(const std::string& text, bool isEmoji) const;
     bool ReplySelectionRequest(const XSelectionRequestEvent& req);
     void LoadPosition();
     void SavePosition();
@@ -187,6 +201,7 @@ private:
 
     std::function<void()> m_onCloseRequest;
     std::function<void()> m_onFocusRequest;
+    std::function<void(const std::string&, const std::string&, int, std::shared_ptr<cairo_surface_t>)> m_onCopied;
 
     std::string m_copiedText;
     std::string m_lastCopied;

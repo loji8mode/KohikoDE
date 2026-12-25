@@ -43,11 +43,14 @@ bool NotificationCenter::Initialize(Display* display, int screen, ::Window root,
 }
 
 void NotificationCenter::Post(const std::string& text, const Rect& monitor,
-                               std::chrono::milliseconds lifetime, std::string title, std::string icon)
+                               std::chrono::milliseconds lifetime, std::string title, std::string icon,
+                               std::shared_ptr<cairo_surface_t> badge, std::uint32_t replaceId)
 {
     Entry entry{monitor, lifetime, text};
+    entry.id = replaceId;
     entry.title = std::move(title);
     entry.icon = std::move(icon);
+    entry.badge = std::move(badge);
     Submit(std::move(entry));
 }
 
@@ -70,8 +73,13 @@ bool NotificationCenter::Submit(Entry entry)
     const bool immediate = !m_locked && ((replacing && existing->displayed) ||
         std::all_of(m_entries.begin(), m_entries.end(), [](const Entry& item) { return item.displayed; }));
 
+    Rect previousMonitor{};
     if (replacing)
-        entry.monitor = existing->monitor;
+    {
+        previousMonitor = existing->monitor;
+        if (entry.monitor.width <= 0)
+            entry.monitor = existing->monitor;
+    }
     if (immediate && !Prepare(entry))
         return false;
 
@@ -84,6 +92,8 @@ bool NotificationCenter::Submit(Entry entry)
         {
             Present(*existing);
             FitMonitor(monitor);
+            if (previousMonitor != monitor)
+                RestackMonitor(previousMonitor);
         }
     }
     else
@@ -124,7 +134,9 @@ bool NotificationCenter::Prepare(Entry& entry)
     else
     {
         if (!popup->Create(m_display, m_screen, m_root, m_font, m_theme,
-                           entry.title.empty() ? m_title : entry.title, entry.icon.empty() ? m_icon : entry.icon))
+                           entry.title.empty() ? m_title : entry.title,
+                           entry.icon.empty() ? m_icon : entry.icon,
+                           entry.badge))
             return false;
         popup->PrepareText(std::get<std::string>(entry.content), {});
         popup->ConstrainTo(entry.monitor);

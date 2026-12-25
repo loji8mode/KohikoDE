@@ -80,7 +80,8 @@ public:
         ::Window root,
         Font& font,
         const UiTheme& theme,
-        std::string title = "Kohiko", std::string icon = "dialog-information"
+        std::string title = "Kohiko", std::string icon = "dialog-information",
+        std::shared_ptr<cairo_surface_t> badge = {}
     );
 
     // Sizes (auto, to `text` - see NotificationLayout::ComputeWidth/
@@ -171,6 +172,7 @@ private:
     std::vector<std::pair<Rect, std::size_t>> m_buttons;
     std::shared_ptr<cairo_surface_t> m_appIcon;
     std::shared_ptr<cairo_surface_t> m_avatar;
+    std::shared_ptr<cairo_surface_t> m_badge;
     Pixmap m_backing = None;
     bool m_mapped = false;
     Rect m_iconBox;

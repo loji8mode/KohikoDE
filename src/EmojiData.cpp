@@ -51,6 +51,40 @@ std::vector<std::string> SplitQueryTokens(const std::string& folded)
     return tokens;
 }
 
+std::string StripCodepoints(const std::string& utf8, bool stripSkinTones, bool stripFe0f)
+{
+    std::string out;
+    out.reserve(utf8.size());
+    const char* p = utf8.data();
+    const char* end = p + utf8.size();
+    while (p < end)
+    {
+        const gunichar cp = g_utf8_get_char(p);
+        const char* next = g_utf8_next_char(p);
+        const bool skip = (stripSkinTones && cp >= 0x1F3FB && cp <= 0x1F3FF) ||
+                          (stripFe0f && cp == 0xFE0F);
+        if (!skip)
+            out.append(p, static_cast<size_t>(next - p));
+        p = next;
+    }
+    return out;
+}
+
+const std::unordered_map<std::string, std::string>& MultiToneFallbacks()
+{
+    // The 6 Unicode multi-person multi-skin-tone ZWJ families have no single
+    // unmodified ZWJ entry; map them to their canonical unmodified equivalents.
+    static const std::unordered_map<std::string, std::string> kMap = {
+        {"\xF0\x9F\xAB\xB1\xE2\x80\x8D\xF0\x9F\xAB\xB2", "\xF0\x9F\xA4\x9D"},                                       // 🫱‍🫲 -> 🤝
+        {"\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\xA4\x9D\xE2\x80\x8D\xF0\x9F\x91\xA9", "\xF0\x9F\x91\xAD"},           // 👩‍🤝‍👩 -> 👭
+        {"\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\xA4\x9D\xE2\x80\x8D\xF0\x9F\x91\xA8", "\xF0\x9F\x91\xAB"},           // 👩‍🤝‍👨 -> 👫
+        {"\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\xA4\x9D\xE2\x80\x8D\xF0\x9F\x91\xA8", "\xF0\x9F\x91\xAC"},           // 👨‍🤝‍👨 -> 👬
+        {"\xF0\x9F\xA7\x91\xE2\x80\x8D\xE2\x9D\xA4\xE2\x80\x8D\xF0\x9F\x92\x8B\xE2\x80\x8D\xF0\x9F\xA7\x91", "\xF0\x9F\x92\x8F"}, // 🧑‍❤️‍💋‍🧑 -> 💏
+        {"\xF0\x9F\xA7\x91\xE2\x80\x8D\xE2\x9D\xA4\xE2\x80\x8D\xF0\x9F\xA7\x91", "\xF0\x9F\x92\x91"},               // 🧑‍❤️‍🧑 -> 💑
+    };
+    return kMap;
+}
+
 } // namespace
 
 const std::vector<EmojiCategoryDef>& EmojiCategories()
@@ -79,6 +113,59 @@ std::string EmojiCatalog::CaseFold(const std::string& utf8)
     std::string out(folded);
     g_free(folded);
     return out;
+}
+
+bool EmojiCatalog::ContainsSkinToneModifier(const std::string& utf8)
+{
+    if (utf8.empty() || !g_utf8_validate(utf8.data(), static_cast<gssize>(utf8.size()), nullptr))
+        return false;
+    const char* p = utf8.data();
+    const char* end = p + utf8.size();
+    while (p < end)
+    {
+        const gunichar cp = g_utf8_get_char(p);
+        if (cp >= 0x1F3FB && cp <= 0x1F3FF)
+            return true;
+        p = g_utf8_next_char(p);
+    }
+    return false;
+}
+
+std::string EmojiCatalog::NormalizeRecentText(const std::string& utf8) const
+{
+    if (utf8.empty() || !g_utf8_validate(utf8.data(), static_cast<gssize>(utf8.size()), nullptr))
+        return {};
+
+    if (!ContainsSkinToneModifier(utf8))
+    {
+        if (m_textToIndex.contains(utf8))
+            return utf8;
+        if (!m_loaded)
+            return utf8;
+    }
+
+    const std::string noTone = StripCodepoints(utf8, /*stripSkinTones=*/true, /*stripFe0f=*/false);
+    if (!m_loaded)
+        return noTone;
+
+    if (auto it = m_textToIndex.find(noTone); it != m_textToIndex.end())
+        return m_items[it->second].text;
+
+    const std::string noToneNoFe0f = StripCodepoints(noTone, /*stripSkinTones=*/false, /*stripFe0f=*/true);
+    if (auto it = m_strippedToIndex.find(noToneNoFe0f); it != m_strippedToIndex.end())
+        return m_items[it->second].text;
+
+    const auto& fallbacks = MultiToneFallbacks();
+    if (auto fb = fallbacks.find(noToneNoFe0f); fb != fallbacks.end())
+    {
+        if (auto it = m_textToIndex.find(fb->second); it != m_textToIndex.end())
+            return m_items[it->second].text;
+        const std::string fbStripped = StripCodepoints(fb->second, /*stripSkinTones=*/false, /*stripFe0f=*/true);
+        if (auto it = m_strippedToIndex.find(fbStripped); it != m_strippedToIndex.end())
+            return m_items[it->second].text;
+    }
+
+    return {};
 }
 
 std::filesystem::path EmojiCatalog::FindDatasetPath()
@@ -111,13 +198,6 @@ std::filesystem::path EmojiCatalog::FindDatasetPath()
 bool EmojiCatalog::EnsureLoaded(const std::filesystem::path& explicitPath)
 {
     if (m_loaded) return true;
-    if (!m_recentLoaded)
-    {
-        if (m_recentPath.empty())
-            m_recentPath = Xdg::DataDir() / "emoji_recent";
-        LoadRecent();
-        m_recentLoaded = true;
-    }
 
     auto path = explicitPath.empty() ? FindDatasetPath() : explicitPath;
     if (path.empty()) return false;
@@ -126,8 +206,12 @@ bool EmojiCatalog::EnsureLoaded(const std::filesystem::path& explicitPath)
     if (!in) return false;
 
     m_items.clear();
+    m_textToIndex.clear();
+    m_strippedToIndex.clear();
     m_byCategory.assign(static_cast<size_t>(EmojiCategory::Count), {});
-    m_items.reserve(4300);
+    m_items.reserve(2500);
+    m_textToIndex.reserve(2500);
+    m_strippedToIndex.reserve(2500);
 
     std::string line;
     while (std::getline(in, line))
@@ -137,7 +221,8 @@ bool EmojiCatalog::EnsureLoaded(const std::filesystem::path& explicitPath)
         if (cols.size() < 6) continue;
         int cat = std::atoi(cols[0].c_str());
         if (cat < 1 || cat >= static_cast<int>(EmojiCategory::Count)) continue;
-        if (cols[1].empty()) continue;
+        if (cols[1].empty() || ContainsSkinToneModifier(cols[1])) continue;
+        if (m_textToIndex.contains(cols[1])) continue;
 
         EmojiItem item;
         item.category = cat;
@@ -163,11 +248,20 @@ bool EmojiCatalog::EnsureLoaded(const std::filesystem::path& explicitPath)
         item.searchFold = CaseFold(blob);
 
         size_t idx = m_items.size();
+        m_textToIndex.emplace(item.text, idx);
+        m_strippedToIndex.emplace(StripCodepoints(item.text, false, true), idx);
         m_byCategory[static_cast<size_t>(cat)].push_back(idx);
         m_items.push_back(std::move(item));
     }
 
     m_loaded = !m_items.empty();
+    if (!m_recentLoaded)
+    {
+        if (m_recentPath.empty())
+            m_recentPath = Xdg::DataDir() / "emoji_recent";
+        LoadRecent();
+        m_recentLoaded = true;
+    }
     return m_loaded;
 }
 
@@ -240,8 +334,11 @@ void EmojiCatalog::RecordRecent(const std::string& text)
         LoadRecent();
         m_recentLoaded = true;
     }
-    m_recent.erase(std::remove(m_recent.begin(), m_recent.end(), text), m_recent.end());
-    m_recent.insert(m_recent.begin(), text);
+    std::string normalized = NormalizeRecentText(text);
+    if (normalized.empty())
+        return;
+    m_recent.erase(std::remove(m_recent.begin(), m_recent.end(), normalized), m_recent.end());
+    m_recent.insert(m_recent.begin(), std::move(normalized));
     if (m_recent.size() > kMaxRecent)
         m_recent.resize(kMaxRecent);
     SaveRecent();
@@ -249,19 +346,12 @@ void EmojiCatalog::RecordRecent(const std::string& text)
 
 std::vector<EmojiItem> EmojiCatalog::RecentItems() const
 {
-    std::unordered_map<std::string, const EmojiItem*> byText;
-    byText.reserve(m_items.size());
-    for (const auto& item : m_items)
-        byText.emplace(item.text, &item);
-
     std::vector<EmojiItem> result;
     result.reserve(m_recent.size());
     for (const auto& text : m_recent)
     {
-        if (auto it = byText.find(text); it != byText.end())
-            result.push_back(*it->second);
-        else
-            result.push_back({0, text, text, text, "", "", ""});
+        if (auto it = m_textToIndex.find(text); it != m_textToIndex.end())
+            result.push_back(m_items[it->second]);
     }
     return result;
 }
@@ -278,15 +368,44 @@ void EmojiCatalog::LoadRecent()
     if (m_recentPath.empty()) return;
     std::ifstream in(m_recentPath);
     if (!in) return;
+
+    std::vector<std::string> rawLines;
     std::string line;
-    while (std::getline(in, line) && m_recent.size() < kMaxRecent)
+    bool modified = false;
+    while (std::getline(in, line))
     {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.empty()) continue;
-        if (!g_utf8_validate(line.data(), static_cast<gssize>(line.size()), nullptr)) continue;
-        if (std::find(m_recent.begin(), m_recent.end(), line) == m_recent.end())
-            m_recent.push_back(std::move(line));
+        if (!line.empty() && line.back() == '\r')
+        {
+            line.pop_back();
+            modified = true;
+        }
+        if (line.empty())
+        {
+            modified = true;
+            continue;
+        }
+        rawLines.push_back(line);
+        std::string normalized = NormalizeRecentText(line);
+        if (normalized.empty())
+        {
+            modified = true;
+            continue;
+        }
+        if (normalized != line)
+            modified = true;
+        if (std::find(m_recent.begin(), m_recent.end(), normalized) != m_recent.end())
+        {
+            modified = true;
+            continue;
+        }
+        if (m_recent.size() < kMaxRecent)
+            m_recent.push_back(std::move(normalized));
+        else
+            modified = true;
     }
+
+    if (m_loaded && modified && (m_recent != rawLines))
+        SaveRecent();
 }
 
 void EmojiCatalog::SaveRecent() const
@@ -303,6 +422,40 @@ void EmojiCatalog::SaveRecent() const
         out += '\n';
     }
     AtomicWrite(m_recentPath, out);
+}
+
+std::string StripCodepoints(const std::string& utf8, bool stripSkinTones, bool stripFe0f)
+{
+    std::string out;
+    out.reserve(utf8.size());
+    const char* p = utf8.data();
+    const char* end = p + utf8.size();
+    while (p < end)
+    {
+        const gunichar cp = g_utf8_get_char(p);
+        const char* next = g_utf8_next_char(p);
+        const bool skip = (stripSkinTones && cp >= 0x1F3FB && cp <= 0x1F3FF) ||
+                          (stripFe0f && cp == 0xFE0F);
+        if (!skip)
+            out.append(p, static_cast<size_t>(next - p));
+        p = next;
+    }
+    return out;
+}
+
+const std::unordered_map<std::string, std::string>& MultiToneFallbacks()
+{
+    // The 6 Unicode multi-person multi-skin-tone ZWJ families have no single
+    // unmodified ZWJ entry; map them to their canonical unmodified equivalents.
+    static const std::unordered_map<std::string, std::string> kMap = {
+        {"\xF0\x9F\xAB\xB1\xE2\x80\x8D\xF0\x9F\xAB\xB2", "\xF0\x9F\xA4\x9D"},                                       // 🫱‍🫲 -> 🤝
+        {"\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\xA4\x9D\xE2\x80\x8D\xF0\x9F\x91\xA9", "\xF0\x9F\x91\xAD"},           // 👩‍🤝‍👩 -> 👭
+        {"\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\xA4\x9D\xE2\x80\x8D\xF0\x9F\x91\xA8", "\xF0\x9F\x91\xAB"},           // 👩‍🤝‍👨 -> 👫
+        {"\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\xA4\x9D\xE2\x80\x8D\xF0\x9F\x91\xA8", "\xF0\x9F\x91\xAC"},           // 👨‍🤝‍👨 -> 👬
+        {"\xF0\x9F\xA7\x91\xE2\x80\x8D\xE2\x9D\xA4\xE2\x80\x8D\xF0\x9F\x92\x8B\xE2\x80\x8D\xF0\x9F\xA7\x91", "\xF0\x9F\x92\x8F"}, // 🧑‍❤️‍💋‍🧑 -> 💏
+        {"\xF0\x9F\xA7\x91\xE2\x80\x8D\xE2\x9D\xA4\xE2\x80\x8D\xF0\x9F\xA7\x91", "\xF0\x9F\x92\x91"},               // 🧑‍❤️‍🧑 -> 💑
+    };
+    return kMap;
 }
 
 } // namespace Kohiko

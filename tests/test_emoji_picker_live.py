@@ -240,7 +240,8 @@ def run_suite():
             d.sync()
             send_key(d, 'h', ('Super_L',))
             st = wait('emoji open via Super+H', lambda: emoji_state() if emoji_state()['open'] else None)
-            assert st['total_count'] >= 4000, st
+            assert st['total_count'] == 2293, st
+            assert st['category'] == 1, f"0 recents should open Smileys (1), got {st}"
             assert st['has_saved_position'] is False, st
             assert st['x'] + st['width'] + 2 <= 1280 and st['x'] >= 1280 - st['width'] - 20, f"Expected top-right x: {st}"
             assert 26 <= st['y'] <= 48, f"Expected top-right y respecting bar: {st}"
@@ -249,7 +250,7 @@ def run_suite():
             assert st['cols'] == 8, st
             picker_win = d.create_resource_object('window', st['window'])
             wait('picker focused', lambda: d.get_input_focus().focus == picker_win)
-            print('PASS: Super+H opens top-right, selects item 0, 8-col grid', flush=True)
+            print('PASS: Super+H opens top-right (2293 skin-tone-free entries), selects item 0, 8-col grid', flush=True)
 
             # 2. Repeated Super+H keeps picker open (single instance).
             send_key(d, 'h', ('Super_L',))
@@ -293,11 +294,18 @@ def run_suite():
                 SHOTS.mkdir(parents=True, exist_ok=True)
                 pixels(d, picker_win).save(SHOTS / 'emoji-dark-smileys.png')
 
-            # 4. Mouse selection copies exact UTF-8, updates MRU, closes picker, restores focus, NO synthetic Ctrl+V!
+            # 4. Mouse selection copies exact UTF-8, shows compact 1.5s toast, closes picker, restores focus, NO synthetic Ctrl+V!
             click(d, st['x'] + 32, st['y'] + 102)
             closed = wait('picker closed after mouse click', lambda: emoji_state() if not emoji_state()['open'] else None)
             copied_mouse = closed['last_copied']
             assert copied_mouse and closed['recent_count'] >= 1 and closed['last_action'] == 'copied', closed
+            assert closed['active_notifications'] == 1, f"Expected 1 copy toast after click: {closed}"
+            if SHOTS:
+                SHOTS.mkdir(parents=True, exist_ok=True)
+                time.sleep(0.05)
+                g = d.screen().root.get_geometry()
+                raw = d.screen().root.get_image(0, 0, g.width, g.height, X.ZPixmap, 0xffffff)
+                Image.frombytes('RGB', (g.width, g.height), raw.data, 'raw', 'BGRX').save(SHOTS / 'emoji-copy-toast.png')
             wait('focus restored after click', lambda: d.get_input_focus().focus == target_win)
             got = read_clipboard(d, verify_win).decode('utf-8')
             assert got == copied_mouse, (got, copied_mouse)
@@ -306,7 +314,10 @@ def run_suite():
             if clip_proc:
                 wait('copied emoji retained in clipboard history',
                      lambda: copied_mouse in sp.check_output([CLIP, '--history'], env=env, text=True))
-            print(f'PASS: mouse click copies ({copied_mouse!r}), records history, closes & restores focus (no Ctrl+V)', flush=True)
+            # Toast auto-dismisses after ~1500ms without reopening picker.
+            wait('copy toast auto-dismissed', lambda: emoji_state()['active_notifications'] == 0, timeout=3.0)
+            assert emoji_state()['open'] is False
+            print(f'PASS: mouse click copies ({copied_mouse!r}), shows 1.5s toast, records history, closes & restores focus (no Ctrl+V)', flush=True)
 
             # 5. Keyboard navigation (Right/Left/Down/Up, auto-scroll, Enter copy-and-close, no key leak).
             log_before = client_log.read_text()
@@ -327,10 +338,18 @@ def run_suite():
             send_key(d, 'Return')
             closed_kb = wait('picker closed after Enter', lambda: emoji_state() if not emoji_state()['open'] else None)
             copied_kb = closed_kb['last_copied']
+            assert closed_kb['active_notifications'] == 1, f"Expected 1 copy toast after Enter: {closed_kb}"
             assert copied_kb and read_clipboard(d, verify_win).decode('utf-8') == copied_kb
             assert client_log.read_text() == log_before, f"Keys leaked to client: {client_log.read_text()!r}"
             wait('focus restored after Enter', lambda: d.get_input_focus().focus == target_win)
-            print(f'PASS: keyboard nav + auto-scroll (scroll_y={scrolled["scroll_y"]}) + Enter copy-and-close ({copied_kb!r})', flush=True)
+            # Rapid second copy replaces existing toast instead of stacking!
+            send_key(d, 'h', ('Super_L',))
+            wait('reopened for rapid replace', lambda: emoji_state()['open'])
+            send_key(d, 'Return')
+            rapid_closed = wait('closed after rapid copy', lambda: emoji_state() if not emoji_state()['open'] else None)
+            assert rapid_closed['active_notifications'] == 1, f"Copy toasts stacked: {rapid_closed}"
+            wait('replaced copy toast auto-dismissed', lambda: emoji_state()['active_notifications'] == 0, timeout=3.0)
+            print(f'PASS: keyboard nav + auto-scroll (scroll_y={scrolled["scroll_y"]}) + Enter copy toast + non-stacking replacement ({copied_kb!r})', flush=True)
 
             # 6. Category-specific navigation (Kaomoji variable-width & Symbols) + Up to search + Down from search + empty query.
             send_key(d, 'h', ('Super_L',))
@@ -389,20 +408,23 @@ def run_suite():
             click(d, 100, 100)
             wait('outside click keeps open', lambda: emoji_state()['open'] is True and emoji_state()['keyboard_focused'] is False)
             click(d, st_u['x'] + 60, st_u['y'] + 24)
-            wait('refocused search', lambda: emoji_state()['search_focused'] is True)
+            wait('refocused search', lambda: emoji_state()['search_focused'] is True and d.get_input_focus().focus == picker_win)
             send_key(d, 'a', ('Control_L',))
             send_key(d, 'BackSpace')
-            sp.run(['xdotool', 'type', '--clearmodifiers', '--delay', '35', '--', 'кіт'], env=env, check=True)
+            sp.run(['xdotool', 'type', '--clearmodifiers', '--delay', '50', '--', 'кіт'], env=env, check=True)
             wait('UK search кіт', lambda: emoji_state()['query'] == 'кіт' and emoji_state()['visible_count'] > 0)
             if SHOTS:
                 time.sleep(0.05)
                 pixels(d, picker_win).save(SHOTS / 'emoji-dark-uk-search.png')
             esc_before = client_log.read_text().count('ESC')
+            wait('no toast before Escape', lambda: emoji_state()['active_notifications'] == 0, timeout=3.0)
             send_key(d, 'Escape')
             wait('closed on Escape', lambda: not emoji_state()['open'])
+            time.sleep(0.1)
+            assert emoji_state()['active_notifications'] == 0, "Escape must not show a copy toast!"
             assert read_clipboard(d, verify_win).decode('utf-8') == saved_clip, "Escape altered clipboard!"
             assert client_log.read_text().count('ESC') == esc_before, "Escape leaked to client!"
-            print('PASS: Kaomoji/Symbols nav, search<->grid transitions, empty search, EN/UK search, Escape preserves clipboard', flush=True)
+            print('PASS: Kaomoji/Symbols nav, search<->grid transitions, empty search, EN/UK search, Escape preserves clipboard & no toast', flush=True)
 
             # 7. Move with Super+LMB, Super+RMB does not resize, persists across reopen & WM restart, disconnected recovery.
             send_key(d, 'h', ('Super_L',))
@@ -500,10 +522,49 @@ def run_suite():
             assert fd_after <= fd_before + 2, f"FD leak detected: {fd_before} -> {fd_after}"
             print(f'PASS: 50 open/select/close cycles FD stable ({fd_before} -> {fd_after})', flush=True)
 
-            # 11. Recently used persisted.
+            # 11. Recently used persisted & default-category threshold (4 unique -> Smileys, 5+ -> Recent, repeated Super+H keeps current).
             recent_file = data_dir / 'emoji_recent'
             assert recent_file.exists() and len(recent_file.read_text(encoding='utf-8').splitlines()) >= 1
             print('PASS: recently used persisted locally', flush=True)
+
+            # Test threshold = 4 unique entries (from 6 raw lines incl. skin-tone duplicates) -> Smileys (1)!
+            wm.terminate(); wm.wait(timeout=5); wm_log.close()
+            recent_file.write_text('👍🏽\n👍🏻\n😀\n😎\nΩ\n', encoding='utf-8')  # 4 unique after normalization!
+            wm, wm_log = start_wm()
+            send_key(d, 'h', ('Super_L',))
+            t4 = wait('open with 4 unique recents', lambda: emoji_state() if emoji_state()['open'] else None)
+            assert t4['recent_count'] == 4 and t4['category'] == 1, f"4 unique recents must open Smileys: {t4}"
+            send_key(d, 'Escape')
+            wait('closed after 4-recent check', lambda: not emoji_state()['open'])
+
+            # Test threshold = 5 unique entries -> Recent (0) after restart!
+            wm.terminate(); wm.wait(timeout=5); wm_log.close()
+            recent_file.write_text('👍🏽\n😀\n😎\nΩ\n:3\n', encoding='utf-8')  # 5 unique after normalization!
+            wm, wm_log = start_wm()
+            send_key(d, 'h', ('Super_L',))
+            t5 = wait('open with 5 unique recents', lambda: emoji_state() if emoji_state()['open'] else None)
+            assert t5['recent_count'] == 5 and t5['category'] == 0 and t5['selected'] == 0, f"5 unique recents must open Recent: {t5}"
+            # Switching category while open and pressing Super+H again must NOT jump back to Recent!
+            click(d, t5['x'] + 10 + 10 * cat_w + cat_w // 2, t5['y'] + 63)
+            wait('switched to symbols', lambda: emoji_state()['category'] == 10)
+            send_key(d, 'h', ('Super_L',))
+            time.sleep(0.08)
+            assert emoji_state()['category'] == 10, "Repeated Super+H unexpectedly changed category while open!"
+            send_key(d, 'Escape')
+            wait('closed after 5-recent check', lambda: not emoji_state()['open'])
+
+            # Test >5 unique entries + Do Not Disturb (notifications.enabled=false) suppresses copy toast.
+            recent_file.write_text('👍\n😀\n😎\nΩ\n:3\n🚀\n', encoding='utf-8')
+            cfg.write_text(cfg.read_text() + '\nnotifications.enabled=false\n')
+            wm.terminate(); wm.wait(timeout=5); wm_log.close()
+            wm, wm_log = start_wm()
+            send_key(d, 'h', ('Super_L',))
+            t6 = wait('open with 6 unique recents', lambda: emoji_state() if emoji_state()['open'] else None)
+            assert t6['recent_count'] == 6 and t6['category'] == 0, t6
+            send_key(d, 'Return')
+            dnd_closed = wait('closed under DND', lambda: emoji_state() if not emoji_state()['open'] else None)
+            assert dnd_closed['last_action'] == 'copied' and dnd_closed['active_notifications'] == 0, f"DND failed to suppress toast: {dnd_closed}"
+            print('PASS: Recently Used threshold (0, 4, 5, 6), skin-tone normalization, restart persistence, DND suppression', flush=True)
 
             if DUAL:
                 # Reset saved position to test fresh top-right on second monitor.

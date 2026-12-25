@@ -5,7 +5,8 @@ for tool in xvfb-run python3; do
     command -v "$tool" >/dev/null 2>&1 || { echo "SKIP: $tool missing"; exit 0; }
 done
 run() {
-    KOHIKO_NATIVE_TEST_MODE="$1" KOHIKO_NATIVE_TEST_DUAL="$2" \
+    env -u DISPLAY -u WAYLAND_DISPLAY -u XAUTHORITY \
+        KOHIKO_NATIVE_TEST_MODE="$1" KOHIKO_NATIVE_TEST_DUAL="$2" \
         xvfb-run -a -s "$3" python3 "$root/tests/test_emoji_picker_live.py" "$wm" "$ctl" "$clip"
 }
 single="-screen 0 1280x800x24 -noreset -nolisten tcp"
