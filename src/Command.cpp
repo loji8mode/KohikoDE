@@ -132,6 +132,10 @@ Command Command::Parse(const std::string& text)
     {
         command.type = CommandType::NotepadToggle;
     }
+    else if (action == "emoji_toggle" || action == "emoji")
+    {
+        command.type = CommandType::EmojiToggle;
+    }
     else if (action == "choose_window" || action == "choosewindow")
     {
         command.type = CommandType::ChooseWindow;

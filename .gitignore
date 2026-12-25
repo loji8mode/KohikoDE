@@ -4,3 +4,5 @@
 /kohikoctl
 /kohiko-*
 /compile_commands.json
+
+__pycache__/

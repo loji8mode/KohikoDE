@@ -1,5 +1,31 @@
 # KohikoDE Unified changelog
 
+## Version 1.1.0
+
+Release date: 2026-12-22
+
+KohikoDE Unified 1.1.0 adds a native system-wide Emoji Picker, upgrades the built-in minimal Notepad scratchpad, fixes Settings parent rendering corruption during secondary dialogs, and simplifies the Input settings page.
+
+- **Native Emoji Picker (`Super+H`):**
+  - Compact native popup (`396×356`) following `UiTheme` (dark/light/custom), opened near the mouse pointer on the pointer's monitor and clamped within the work area.
+  - Offline Unicode 16.0 + CLDR dataset (`assets/emoji/emoji.tsv`, 4,171 entries) with full English and Ukrainian search metadata, skin tones, ZWJ sequences, flags, classic emoticons, kaomoji, and Unicode symbols (see `THIRD_PARTY_NOTICES.md`).
+  - Single icon-based horizontal category row (11 categories including Recently used, Kaomoji, and Symbols) with density-tuned grids (8 cols standard emoji, 3–4 dynamic cols kaomoji, 11 cols Unicode symbols).
+  - Focus-neutral open and hover; explicit click focuses search without focus-follows-mouse interference; stays open across selections, outside clicks, blur, and repeated `Super+H`.
+  - Global priority Escape interception using a targeted `XK_Escape` grab (never `XGrabKeyboard`) with key-repeat suppression so one press closes only the Emoji Picker; session lock, logout, and shutdown safely dismiss it.
+  - Direct insertion into Notepad preserving caret/selection; asynchronous X11 clipboard + runtime-`dlopen` XTest `Ctrl+V` injection into external apps with clipboard preservation, `_KOHIKO_TRANSIENT_PASTE` history suppression in `kohiko-clipboard`, and a safe refusal if the original target or clipboard preservation is unavailable.
+  - Bounded local MRU recently-used persistence (`emoji_recent`).
+- **Built-in Notepad improvements (`Super+N`):**
+  - Preserves the minimal frameless scratchpad interface while upgrading rendering and editing to PangoCairo line wrapping, color emoji rendering, smooth vertical scrolling, and extended grapheme-cluster cursor editing (`TextEdit`).
+  - Integrates with KohikoDE's configurable `mouse.swap` / `mouse.resize` bindings (default `Super+LMB` / `Super+RMB`, minimum `220×140`), multi-monitor dragging, debounced atomic note persistence (`notepad.txt`), and geometry persistence (`notepad_geometry`) with disconnected-monitor recovery clamping.
+  - Allows global shortcuts (such as `Super+H` and `Super+N`) to dispatch while Notepad is open; keeps first-Escape priority for Emoji Picker when both are open.
+- **Settings rendering fix & Input page simplification:**
+  - Fix parent window black-region/full-black rendering corruption during secondary and nested modal dialogs via `UiWindow::ScopedModalParent` RAII `Expose`/`ConfigureNotify` forwarding (with explicit clip resets before `XCopyArea`) and `XSetWindowBackground` theme initialization in `SettingsWindow::ConfigureTheme()`.
+  - Remove the extra `Manage shortcuts` layer from the Input settings page and display all native shortcuts (including unassigned actions and `Open emoji picker`) directly in 6 logical groups, keeping `Restore defaults`, `Advanced bindings`, existing `EditShortcut` dialog editing, conflict checks, scrolling, and global Settings search.
+- **Default bindings & packaging:**
+  - Update shipped `config/default.conf` to bind `SUPER+H emoji_toggle` and move directional focus defaults to `SUPER+LEFT/RIGHT/UP/DOWN` (existing user configs are preserved untouched).
+  - Add `pangocairo`, `-ldl`, and `emoji.tsv` install rules to `Makefile` and `CMakeLists.txt`; update `packaging/arch/PKGBUILD` (`pango`, `Unicode-3.0`, optdepends `noto-fonts-emoji` & `libxtst`) and `.github/workflows/ci.yml` (`noto-fonts-emoji`).
+  - Add `EmojiData`, `EmojiPickerLive`, and `NotepadLive` automated regression tests and expand `TextEdit` grapheme tests.
+
 ## Version 1.0.0
 
 Release date: 2026-12-21

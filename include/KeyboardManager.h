@@ -49,6 +49,8 @@ public:
         const XKeyEvent& event
     ) const;
 
+    void RegrabKey(unsigned int keycode);
+
 private:
 
     struct Binding

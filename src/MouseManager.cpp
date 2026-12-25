@@ -58,6 +58,8 @@ void MouseManager::Configure(
 
 void MouseManager::Cancel(ManagedWindow* window)
 {
+    if (m_mode == DragMode::NotepadMove || m_mode == DragMode::NotepadResize)
+        return;
     if (window != m_dragWindow)
         return;
     if (m_mode == DragMode::Resize || m_mode == DragMode::FloatingResize)
@@ -66,16 +68,31 @@ void MouseManager::Cancel(ManagedWindow* window)
     m_dragWindow = nullptr;
 }
 
+bool MouseManager::MatchesMoveOrResize(const XButtonEvent& event) const
+{
+    return Matches(m_swapBinding, event.state, event.button) ||
+           Matches(m_resizeBinding, event.state, event.button);
+}
+
 void MouseManager::HandlePress(const XButtonEvent& event)
 {
     const bool move = Matches(m_swapBinding, event.state, event.button);
-    if (m_dragWindow || (!move && !Matches(m_resizeBinding, event.state, event.button)))
+    if (m_mode != DragMode::Idle || (!move && !Matches(m_resizeBinding, event.state, event.button)))
         return;
+    Point point{event.x_root, event.y_root};
+    if (m_windowManager.BeginNotepadPointerAction(event, move, point))
+    {
+        m_lastX = point.x;
+        m_lastY = point.y;
+        m_mode = move ? DragMode::NotepadMove : DragMode::NotepadResize;
+        if (!move)
+            m_windowManager.SetResizingCursor(true);
+        return;
+    }
     m_dragWindow = m_windowManager.BeginPointerAction(event);
     if (!m_dragWindow)
         return;
 
-    Point point{event.x_root, event.y_root};
     m_lastX = point.x;
     m_lastY = point.y;
     if (move)
@@ -98,6 +115,20 @@ void MouseManager::HandlePress(const XButtonEvent& event)
 void MouseManager::HandleMotion(
     const XMotionEvent& event)
 {
+    if (m_mode == DragMode::NotepadMove)
+    {
+        m_windowManager.UpdateNotepadDrag({event.x_root, event.y_root});
+        m_lastX = event.x_root;
+        m_lastY = event.y_root;
+        return;
+    }
+    if (m_mode == DragMode::NotepadResize)
+    {
+        m_windowManager.UpdateNotepadResize({event.x_root, event.y_root});
+        m_lastX = event.x_root;
+        m_lastY = event.y_root;
+        return;
+    }
     if (m_mode == DragMode::Idle || !m_dragWindow)
     {
         // No Super+drag in progress - this is ambient tracking (root
@@ -143,7 +174,16 @@ void MouseManager::HandleMotion(
 void MouseManager::HandleRelease(
     const XButtonEvent& event)
 {
-    if (m_mode == DragMode::Swap && m_dragWindow)
+    if (m_mode == DragMode::NotepadMove)
+    {
+        m_windowManager.EndNotepadDrag({event.x_root, event.y_root});
+    }
+    else if (m_mode == DragMode::NotepadResize)
+    {
+        m_windowManager.EndNotepadResize({event.x_root, event.y_root});
+        m_windowManager.SetResizingCursor(false);
+    }
+    else if (m_mode == DragMode::Swap && m_dragWindow)
     {
         Point point{event.x_root, event.y_root};
         m_windowManager.EndSwapDrag(m_dragWindow, point);

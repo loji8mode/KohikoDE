@@ -35,6 +35,7 @@ enum class CommandType
     Quit,
     LauncherToggle,
     NotepadToggle,
+    EmojiToggle,
 
     // Open kohiko-choose-window for the focused window - the dialog
     // that sets its explicit window rule (workspace, side, mode).

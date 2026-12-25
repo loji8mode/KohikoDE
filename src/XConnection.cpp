@@ -1,5 +1,7 @@
 #include "XConnection.h"
 
+#include <X11/XKBlib.h>
+
 #include <cctype>
 
 #include "XAtoms.h"
@@ -57,6 +59,10 @@ bool XConnection::Connect()
 bool XConnection::BecomeWindowManager()
 {
     XSetErrorHandler(ErrorHandler);
+    // Keep passive Escape suppression active until a physical key release.
+    Bool detectable = False;
+    XkbSetDetectableAutoRepeat(m_display, True, &detectable);
+    m_detectableAutoRepeat = detectable;
 
     XSelectInput(
         m_display,
@@ -628,6 +634,11 @@ void XConnection::GrabKey(unsigned int keycode, unsigned int modifiers)
         GrabModeAsync,
         GrabModeAsync
     );
+}
+
+void XConnection::UngrabKey(unsigned int keycode, unsigned int modifiers)
+{
+    XUngrabKey(m_display, static_cast<int>(keycode), modifiers, m_root);
 }
 
 void XConnection::GrabButtonOnRoot(unsigned int button, unsigned int modifiers, long eventMask)

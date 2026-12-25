@@ -25,11 +25,14 @@ DEPFLAGS := -MMD -MP
 INCLUDES := -Iinclude
 GIO_FLAGS := $(shell pkg-config --cflags gio-unix-2.0)
 GIO_LIBS := $(shell pkg-config --libs gio-unix-2.0)
+PANGO_FLAGS := $(shell pkg-config --cflags pangocairo)
+PANGO_LIBS := $(shell pkg-config --libs pangocairo)
 build/FileIndex.o: INCLUDES += $(shell pkg-config --cflags sqlite3)
-build/NotificationServer.o build/TextEdit.o build/FileIndex.o build/LauncherScoring.o build/Process.o build/DesktopEntry.o build/Applications.o build/kohiko-open-main.o: INCLUDES += $(GIO_FLAGS)
+build/NotificationServer.o build/TextEdit.o build/FileIndex.o build/LauncherScoring.o build/Process.o build/DesktopEntry.o build/Applications.o build/kohiko-open-main.o build/EmojiData.o: INCLUDES += $(GIO_FLAGS)
+build/Notepad.o build/EmojiPicker.o build/TextEdit.o: INCLUDES += $(PANGO_FLAGS)
 INCLUDES += $(shell pkg-config --cflags xft fontconfig)
 
-LIBS := -lX11 -lImlib2 -lpam $(GIO_LIBS)
+LIBS := -lX11 -lImlib2 -lpam $(GIO_LIBS) $(PANGO_LIBS)
 LIBS += $(shell pkg-config --libs xft fontconfig)
 
 # SettingsWindow.cpp exists only for kohiko-settings (its own separate
@@ -145,10 +148,10 @@ $(info Skipping kohiko-audio/kohiko-network/kohiko-bluetooth and their tray widg
 endif
 
 kohiko: $(OBJ)
-	$(CXX) $(CXXFLAGS) $(OBJ) -o $@ $(LIBS) $(shell pkg-config --libs sqlite3) $(RSVG_LIBS) $(shell pkg-config --libs cairo-xlib)
+	$(CXX) $(CXXFLAGS) $(OBJ) -o $@ $(LIBS) $(shell pkg-config --libs sqlite3) $(RSVG_LIBS) $(shell pkg-config --libs cairo-xlib) -ldl
 
 build/kohiko-lock-fixture: $(filter-out build/Authenticator.o,$(OBJ)) build/FixtureAuthenticator.o
-	$(CXX) $(CXXFLAGS) $^ -o $@ $(LIBS) $(shell pkg-config --libs sqlite3) $(RSVG_LIBS) $(shell pkg-config --libs cairo-xlib)
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LIBS) $(shell pkg-config --libs sqlite3) $(RSVG_LIBS) $(shell pkg-config --libs cairo-xlib) -ldl
 
 build/FixtureAuthenticator.o: tests/fakes/FixtureAuthenticator.cpp include/Authenticator.h | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -c $< -o $@
@@ -173,7 +176,7 @@ kohikoctl: tools/kohikoctl.cpp src/IpcPath.cpp src/AutologinConfigurator.cpp src
 
 # The command-line opener and Settings share one GIO integration layer.
 UI_OBJ := build/UiWidget.o build/UiWindow.o build/UiIconCache.o build/SvgRenderer.o build/Config.o build/Font.o build/TextEdit.o build/OperationWorker.o
-UI_LIBS := -lX11 -lImlib2 $(GIO_LIBS) $(RSVG_LIBS) $(shell pkg-config --libs xft fontconfig)
+UI_LIBS := -lX11 -lImlib2 $(GIO_LIBS) $(RSVG_LIBS) $(PANGO_LIBS) $(shell pkg-config --libs xft fontconfig)
 
 kohiko-open: $(APP_OBJ) $(UI_OBJ) build/OpenWithDialog.o build/kohiko-open-main.o
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(UI_LIBS)
@@ -279,7 +282,10 @@ build/test_fileindex: tests/test_fileindex.cpp build/FileIndex.o build/SearchPat
 build/test_textedit: tests/test_textedit.cpp build/TextEdit.o build/Utils.o build/Font.o | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(UI_LIBS)
 
-test: all build/kohiko-lock-fixture build/test_settings_models build/test_panel_system build/test_uidrawing build/test_textedit build/test_fileindex build/test_appindex build/test_placementhabits build/test_clipboard_live build/x11_test_client build/test_bsptree build/test_launcherscoring build/test_windowrule build/test_windowruledraft build/test_windowrulestore build/test_autostartplan build/test_choosewindowmodel build/test_dbusvalue build/test_sessionstore build/test_configmigration build/test_recoverymode build/test_lockrecovery build/test_appdirwatcher build/test_autologinconfigurator build/test_consoleautologinconfigurator build/test_wallpapermanager build/test_desktopentry build/test_iconresolver build/test_eventloop build/test_windowplacementnotice build/test_rect_clamping build/test_notificationlayout build/test_devicenotificationdiff build/test_barlayout build/test_operationworker build/x11_input build/x11_probe build/lock_probe_app build/launch_or_raise_probe $(TEST_NETWORKMANAGERCLIENT) $(TEST_SCROLLHITTEST) $(TEST_NETWORKWINDOW) $(TEST_NETWORKMANAGER_LIVE_HARNESS) $(TEST_BLUETOOTHWINDOW) $(TEST_AUDIO_LIVE_DEPS) $(TEST_TRAY_REDRAW)
+build/test_emoji_data: tests/test_emoji_data.cpp build/EmojiData.o build/EmojiPicker.o build/TextEdit.o build/Font.o build/Config.o build/XConnection.o build/Xdg.o build/Utils.o build/Logger.o | build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(UI_LIBS) -ldl
+
+test: all build/test_emoji_data build/kohiko-lock-fixture build/test_settings_models build/test_panel_system build/test_uidrawing build/test_textedit build/test_fileindex build/test_appindex build/test_placementhabits build/test_clipboard_live build/x11_test_client build/test_bsptree build/test_launcherscoring build/test_windowrule build/test_windowruledraft build/test_windowrulestore build/test_autostartplan build/test_choosewindowmodel build/test_dbusvalue build/test_sessionstore build/test_configmigration build/test_recoverymode build/test_lockrecovery build/test_appdirwatcher build/test_autologinconfigurator build/test_consoleautologinconfigurator build/test_wallpapermanager build/test_desktopentry build/test_iconresolver build/test_eventloop build/test_windowplacementnotice build/test_rect_clamping build/test_notificationlayout build/test_devicenotificationdiff build/test_barlayout build/test_operationworker build/x11_input build/x11_probe build/lock_probe_app build/launch_or_raise_probe $(TEST_NETWORKMANAGERCLIENT) $(TEST_SCROLLHITTEST) $(TEST_NETWORKWINDOW) $(TEST_NETWORKMANAGER_LIVE_HARNESS) $(TEST_BLUETOOTHWINDOW) $(TEST_AUDIO_LIVE_DEPS) $(TEST_TRAY_REDRAW)
 	./build/test_bsptree
 	./build/test_launcherscoring
 	./build/test_windowrule
@@ -297,6 +303,9 @@ test: all build/kohiko-lock-fixture build/test_settings_models build/test_panel_
 	./build/test_consoleautologinconfigurator
 	./build/test_wallpapermanager
 	./build/test_textedit
+	./build/test_emoji_data
+	sh tests/test_emoji_picker_live.sh
+	sh tests/test_notepad_live.sh
 	./build/test_fileindex
 	./build/test_appindex
 	./build/test_desktopentry
@@ -728,6 +737,9 @@ install: kohiko kohiko-open kohikoctl kohiko-settings kohiko-choose-window kohik
 	install -Dm644 LICENSE $(DESTDIR)$(PREFIX)/share/licenses/kohikode/LICENSE
 	install -Dm644 third_party/lucide/LICENSE $(DESTDIR)$(PREFIX)/share/licenses/kohikode/LICENSE-Lucide
 	install -Dm644 third_party/lucide/LICENSE $(DESTDIR)$(PREFIX)/share/kohiko/LICENSE-Lucide
+	install -Dm644 assets/emoji/emoji.tsv $(DESTDIR)$(PREFIX)/share/kohiko/emoji.tsv
+	install -Dm644 third_party/unicode/LICENSE $(DESTDIR)$(PREFIX)/share/kohiko/LICENSE-Unicode
+	install -Dm644 third_party/unicode/LICENSE $(DESTDIR)$(PREFIX)/share/licenses/kohikode/LICENSE-Unicode
 	for wallpaper in assets/wallpapers/*.png; do \
 		install -Dm644 "$$wallpaper" "$(DESTDIR)$(PREFIX)/share/kohiko/wallpapers/$$(basename $$wallpaper)"; \
 	done
@@ -818,8 +830,11 @@ uninstall: uninstall-desktop-apps
 	sh scripts/retire-legacy-share.sh "$(DESTDIR)" "$(PREFIX)"
 	rm -f $(DESTDIR)$(PREFIX)/bin/kohiko-choose-window
 	rm -f $(DESTDIR)$(PREFIX)/share/kohiko/default.conf
+	rm -f $(DESTDIR)$(PREFIX)/share/kohiko/emoji.tsv
+	rm -f $(DESTDIR)$(PREFIX)/share/kohiko/LICENSE-Unicode
 	rm -f $(DESTDIR)$(PREFIX)/share/licenses/kohikode/LICENSE
 	rm -f $(DESTDIR)$(PREFIX)/share/licenses/kohikode/LICENSE-Lucide
+	rm -f $(DESTDIR)$(PREFIX)/share/licenses/kohikode/LICENSE-Unicode
 	-rmdir $(DESTDIR)$(PREFIX)/share/licenses/kohikode 2>/dev/null
 	rm -f $(DESTDIR)$(PREFIX)/share/kohiko/LICENSE-Lucide
 	rm -f $(DESTDIR)$(PREFIX)/share/kohiko/wallpapers/*.png

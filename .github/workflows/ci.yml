@@ -23,7 +23,7 @@ jobs:
             git make cmake ninja pkgconf gcc \
             libx11 libxext libxft fontconfig imlib2 pam libxrandr libxss \
             dbus glib2 gdk-pixbuf2 sqlite shared-mime-info xdg-utils \
-            libpipewire pipewire librsvg cairo ttf-dejavu noto-fonts \
+            libpipewire pipewire librsvg cairo ttf-dejavu noto-fonts noto-fonts-emoji \
             xorg-server-xvfb xorg-xauth xorg-xprop xorg-xwininfo xorg-xrandr xorg-setxkbmap xdotool \
             python python-xlib python-pillow python-dbus python-gobject
 

@@ -58,6 +58,7 @@ pkg_check_modules(PipeWire IMPORTED_TARGET libpipewire-0.3)
 # UiIconCache.cpp and so, like DBus/PipeWire above, folded into the
 # same KOHIKO_DESKTOP_APPS_AVAILABLE check below.
 pkg_check_modules(Rsvg REQUIRED IMPORTED_TARGET librsvg-2.0 cairo-xlib)
+pkg_check_modules(PangoCairo REQUIRED IMPORTED_TARGET pangocairo)
 
 # --- kohiko: the window manager ------------------------------------------------
 
@@ -128,7 +129,7 @@ target_link_libraries(kohiko-lock-fixture PRIVATE kohiko-wm-objects)
 
 target_include_directories(kohiko-wm-objects PUBLIC ${CMAKE_SOURCE_DIR}/include ${X11_INCLUDE_DIR})
 pkg_check_modules(SQLite REQUIRED IMPORTED_TARGET sqlite3)
-target_link_libraries(kohiko-wm-objects PUBLIC PkgConfig::SQLite PkgConfig::Rsvg PkgConfig::Gio ${X11_LIBRARIES} PkgConfig::Xft PkgConfig::Imlib2)
+target_link_libraries(kohiko-wm-objects PUBLIC PkgConfig::SQLite PkgConfig::Rsvg PkgConfig::PangoCairo PkgConfig::Gio ${X11_LIBRARIES} PkgConfig::Xft PkgConfig::Imlib2 ${CMAKE_DL_LIBS})
 target_compile_options(kohiko-wm-objects PRIVATE -Wall -Wextra)
 
 # Multi-monitor geometry via XRandr, enabled only if it's actually
@@ -175,7 +176,7 @@ target_link_libraries(kohiko-applications PUBLIC PkgConfig::Gio)
 target_compile_options(kohiko-applications PRIVATE -Wall -Wextra)
 add_library(kohiko-dialogs STATIC src/UiWindow.cpp src/UiWidget.cpp src/UiIconCache.cpp
     src/SvgRenderer.cpp src/Config.cpp src/Font.cpp src/TextEdit.cpp src/OperationWorker.cpp)
-target_link_libraries(kohiko-dialogs PUBLIC kohiko-applications PkgConfig::Rsvg PkgConfig::Imlib2 ${X11_LIBRARIES} PkgConfig::Xft)
+target_link_libraries(kohiko-dialogs PUBLIC kohiko-applications PkgConfig::Rsvg PkgConfig::PangoCairo PkgConfig::Imlib2 ${X11_LIBRARIES} PkgConfig::Xft)
 add_executable(kohiko-open tools/kohiko-open.cpp src/OpenWithDialog.cpp)
 target_link_libraries(kohiko-open PRIVATE kohiko-dialogs)
 
@@ -300,7 +301,7 @@ if(KOHIKO_DESKTOP_APPS_AVAILABLE)
         src/IniFile.cpp
     )
     target_include_directories(kohiko-desktop-shared PUBLIC ${CMAKE_SOURCE_DIR}/include ${X11_INCLUDE_DIR})
-    target_link_libraries(kohiko-desktop-shared PUBLIC ${X11_LIBRARIES} PkgConfig::Xft PkgConfig::Imlib2 PkgConfig::DBus PkgConfig::Rsvg PkgConfig::Gio)
+    target_link_libraries(kohiko-desktop-shared PUBLIC ${X11_LIBRARIES} PkgConfig::Xft PkgConfig::Imlib2 PkgConfig::DBus PkgConfig::Rsvg PkgConfig::Gio PkgConfig::PangoCairo)
     if(X11_Xrandr_FOUND)
         target_compile_definitions(kohiko-desktop-shared PRIVATE KOHIKO_HAVE_XRANDR)
         target_link_libraries(kohiko-desktop-shared PUBLIC ${X11_Xrandr_LIB})
@@ -945,6 +946,14 @@ add_test(
 # key events) needs the x11_input helper, which only the Makefile builds
 # (build/x11_input); run it through `make test`.
 add_test(NAME LauncherFrames COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_launcher_frames.sh $<TARGET_FILE:kohiko>)
+add_executable(test_emoji_data tests/test_emoji_data.cpp src/EmojiData.cpp src/EmojiPicker.cpp src/TextEdit.cpp src/Font.cpp src/Config.cpp src/XConnection.cpp src/Xdg.cpp src/Utils.cpp src/Logger.cpp)
+target_include_directories(test_emoji_data PRIVATE ${CMAKE_SOURCE_DIR}/include ${X11_INCLUDE_DIR})
+target_link_libraries(test_emoji_data PRIVATE PkgConfig::PangoCairo PkgConfig::Gio PkgConfig::Xft ${X11_LIBRARIES} ${CMAKE_DL_LIBS})
+add_test(NAME EmojiData COMMAND test_emoji_data)
+add_test(NAME EmojiPickerLive COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_emoji_picker_live.sh
+    $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl> $<TARGET_FILE:kohiko-clipboard>)
+add_test(NAME NotepadLive COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_notepad_live.sh
+    $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl>)
 add_test(NAME ApplicationsLive COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_applications.sh
     $<TARGET_FILE:kohiko-open> $<TARGET_FILE:kohiko-settings>)
 add_test(
@@ -988,6 +997,9 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/default.conf" DESTINATION share/kohik
 install(FILES LICENSE DESTINATION share/licenses/kohikode)
 install(FILES third_party/lucide/LICENSE DESTINATION share/licenses/kohikode RENAME LICENSE-Lucide)
 install(FILES third_party/lucide/LICENSE DESTINATION share/kohiko RENAME LICENSE-Lucide)
+install(FILES assets/emoji/emoji.tsv DESTINATION share/kohiko)
+install(FILES third_party/unicode/LICENSE DESTINATION share/kohiko RENAME LICENSE-Unicode)
+install(FILES third_party/unicode/LICENSE DESTINATION share/licenses/kohikode RENAME LICENSE-Unicode)
 file(GLOB WALLPAPER_ASSETS ${CMAKE_SOURCE_DIR}/assets/wallpapers/*.png)
 install(FILES ${WALLPAPER_ASSETS} DESTINATION share/kohiko/wallpapers)
 install(FILES desktop/kohiko-settings.desktop DESTINATION share/applications)

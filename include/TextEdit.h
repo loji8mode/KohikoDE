@@ -6,6 +6,13 @@
 
 namespace Kohiko
 {
+// Extended grapheme cluster boundary helpers (handles combining marks,
+// variation selectors, skin-tone modifiers, ZWJ emoji sequences,
+// keycaps, emoji tag sequences, and regional-indicator flag pairs).
+size_t PrevGraphemeBoundary(const std::string& text, size_t pos);
+size_t NextGraphemeBoundary(const std::string& text, size_t pos);
+size_t ClampGraphemeBoundary(const std::string& text, size_t pos);
+
 // One selection owner per top-level window. Paste is delivered asynchronously.
 class EditClipboard
 {

@@ -6,9 +6,71 @@
 #include <algorithm>
 #include <cctype>
 #include <glib.h>
+#include <pango/pango.h>
 
 namespace Kohiko
 {
+namespace
+{
+// Pango provides the same Unicode cursor boundaries used by the rendered
+// text. Include a line's terminator so CRLF remains one cluster.
+size_t GraphemeBoundary(const std::string& text, size_t pos, bool forward)
+{
+    const size_t probe = forward ? pos : pos - 1;
+    const size_t begin = probe ? text.rfind('\n', probe - 1) + 1 : 0;
+    const auto newline = text.find('\n', probe);
+    const size_t end = newline == std::string::npos ? text.size() : newline + 1;
+    const char* line = text.data() + begin;
+    const size_t length = end - begin;
+    if (length > G_MAXINT || !g_utf8_validate(line, length, nullptr))
+        return forward ? Utils::Utf8NextBoundary(text, pos) : Utils::Utf8PrevBoundary(text, pos);
+
+    const int characters = static_cast<int>(g_utf8_strlen(line, length));
+    std::vector<PangoLogAttr> attrs(static_cast<size_t>(characters) + 1);
+    pango_get_log_attrs(line, static_cast<int>(length), -1, nullptr, attrs.data(), characters + 1);
+
+    size_t previous = begin;
+    const char* ch = line;
+    for (const auto& attr : attrs)
+    {
+        const size_t offset = static_cast<size_t>(ch - text.data());
+        if (attr.is_cursor_position)
+        {
+            if (offset >= pos)
+            {
+                if (!forward) return previous;
+                if (offset > pos) return offset;
+            }
+            previous = offset;
+        }
+        if (offset == end) break;
+        ch = g_utf8_next_char(ch);
+    }
+    return forward ? end : previous;
+}
+} // namespace
+
+size_t NextGraphemeBoundary(const std::string& text, size_t pos)
+{
+    return pos >= text.size() ? text.size() : GraphemeBoundary(text, pos, true);
+}
+
+size_t PrevGraphemeBoundary(const std::string& text, size_t pos)
+{
+    return pos == 0 || text.empty() ? 0 : GraphemeBoundary(text, std::min(pos, text.size()), false);
+}
+
+size_t ClampGraphemeBoundary(const std::string& text, size_t pos)
+{
+    pos = std::min(pos, text.size());
+    if (pos == 0 || pos == text.size()) return pos;
+    pos = Utils::Utf8ClampToBoundary(text, pos);
+    size_t prev = PrevGraphemeBoundary(text, pos);
+    size_t next = NextGraphemeBoundary(text, prev);
+    if (pos == next) return pos;
+    return (pos - prev < next - pos) ? prev : next;
+}
+
 void EditClipboard::Copy(Display* d, ::Window w, const std::string& text)
 {
     data = text;
@@ -169,8 +231,8 @@ bool TextEdit::Key(std::string& value, const EditKey& key, const XKeyEvent& e, E
         auto c = g_utf8_get_char(value.c_str() + i);
         return g_unichar_isalnum(c) || c == '_';
     };
-    auto prev = [&](size_t i) { return Utils::Utf8PrevBoundary(value, i); };
-    auto next = [&](size_t i) { return Utils::Utf8NextBoundary(value, i); };
+    auto prev = [&](size_t i) { return PrevGraphemeBoundary(value, i); };
+    auto next = [&](size_t i) { return NextGraphemeBoundary(value, i); };
     auto move = [&](bool left)
     {
         size_t p = caret;
@@ -234,7 +296,7 @@ void TextEdit::PointAt(const std::string& value, Font& font, int x, bool extend)
     int left = -scroll;
     while (p < value.size())
     {
-        size_t end = Utils::Utf8NextBoundary(value, p);
+        size_t end = NextGraphemeBoundary(value, p);
         int width = font.TextWidth(value.substr(p, end - p));
         if (x < left + width / 2) break;
         left += width;

@@ -1,129 +1,128 @@
 #pragma once
-#include "TextEdit.h"
 
-#include "Font.h"
+#include "TextEdit.h"
 #include "Types.h"
+#include "UiTheme.h"
 
 #include <X11/Xlib.h>
 
+#include <chrono>
+#include <optional>
 #include <string>
 #include <vector>
+
+typedef struct _cairo_surface cairo_surface_t;
+typedef struct _PangoFontDescription PangoFontDescription;
 
 namespace Kohiko
 {
 
 class XConnection;
 class Config;
+class Monitor;
 
 enum class NotepadResult
 {
     Editing,
-    Closed // Escape - WindowManager hides it (Notepad::Close() also saves)
+    Closed // Escape - WindowManager hides it (Notepad::Close() flushes pending save)
 };
 
-// A small, native, always-available scratch notepad (Super+N by
-// default): free-form multi-line text, persisted to disk, toggled
-// on/off like the Scratchpad. Deliberately NOT "spawn some GUI text
-// editor into a hidden special workspace and toggle that" - that's
-// the Hyprland-ecosystem pattern ("dropdown terminal"-style special
-// workspaces wrapping an external program) the doc explicitly wants
-// Kohiko to differ from - so this is a genuinely native widget, drawn
-// the same way as Bar/Launcher: plain Xlib shapes plus Xft text (see
-// Font.h), no GTK/Qt, no extra process.
+// Minimal native scratchpad (Super+N). Frameless floating window rendered with
+// PangoCairo so Unicode wrapping, combining marks, and color emoji sequences
+// render cleanly across live resizes without turning into a full text editor.
 class Notepad
 {
 public:
+    static constexpr int kMinWidth = 220;
+    static constexpr int kMinHeight = 140;
+    static constexpr int kBorderWidth = 0;
+    static constexpr int kPadding = 12;
 
-    explicit Notepad(
-        XConnection& connection
-    );
-
+    explicit Notepad(XConnection& connection);
     ~Notepad();
 
-    // Also eagerly loads any persisted content from disk, so
-    // HasContent() is accurate from startup - not just after the
-    // first time the notepad is opened.
-    void Configure(
-        const Config& config,
-        const Rect& monitorGeometry
-    );
+    void Configure(const Config& config, const Rect& monitorGeometry);
 
-    // Re-centers the (already-created) window on `monitorGeometry` -
-    // see Launcher::Reposition() for why this is a separate, cheaper
-    // call from Configure() rather than just calling Configure() again.
-    void Reposition(
-        const Rect& monitorGeometry
-    );
+    // First launch keeps the centered default fraction; once the user has moved
+    // or resized Notepad, EnsureVisible restores and clamps saved geometry into
+    // an accessible monitor work area instead of recentering it.
+    void Reposition(const Rect& monitorGeometry);
+    void EnsureVisible(const std::vector<std::pair<std::string, Rect>>& monitors,
+                       const std::string& fallbackName, const Rect& fallbackWorkArea);
+
+    void SetGeometry(const Rect& rect, const std::string& monitorName, bool persist);
 
     void Open();
-
-    // Hides the window and saves content to disk.
     void Close();
 
     bool IsOpen() const;
-
-    // True once there is any saved/typed text, or the window is
-    // currently open - i.e. exactly what the bar's "[N]" indicator
-    // means by "the notepad exists or is open".
     bool HasContent() const;
+    bool HasSavedGeometry() const { return m_hasSavedGeometry; }
+    const Rect& Geometry() const { return m_geometry; }
+    const std::string& MonitorName() const { return m_monitorName; }
+    const std::string& Text() const { return m_text; }
+    size_t Caret() const { return m_edit.caret; }
+    size_t SelectionAnchor() const { return m_edit.anchor; }
 
     ::Window WindowId() const;
 
-    NotepadResult HandleKeyPress(
-        const XKeyEvent& event
-    );
-
+    NotepadResult HandleKeyPress(const XKeyEvent& event);
     void HandleExpose();
-
     void Blink();
-    bool EditEvent(const XEvent&);
+    bool EditEvent(const XEvent& event);
 
-  private:
+    // Direct UTF-8 insertion (used by the system-wide Emoji Picker).
+    bool InsertText(const std::string& utf8);
 
-    Rect ComputeGeometry(
-        const Rect& monitorGeometry
-    ) const;
-
-    void Redraw();
-
-    void Load();
-    void Save();
-
+    std::optional<std::chrono::steady_clock::time_point> NextSaveDeadline() const;
+    void FlushSave();
 
 private:
+    Rect ComputeDefaultGeometry(const Rect& monitorGeometry) const;
+    void RecreateSurface();
+    void Redraw();
+    void MarkDirty();
+    void EnsureCaretVisible(void* layoutPtr, int viewHeight);
+    size_t IndexFromPoint(int x, int y);
+    void Load();
+    bool Save();
+    void LoadGeometry();
+    void SaveGeometry();
 
+private:
     XConnection& m_connection;
 
-    // notepad.width/notepad.height, resolved once in Configure() and
-    // reused by Reposition() so re-centering on a different monitor
-    // never needs a Config reference of its own.
-    float m_widthFraction  = 0.4f;
+    float m_widthFraction = 0.4f;
     float m_heightFraction = 0.5f;
 
     ::Window m_window = 0;
-    GC m_gc = nullptr;
-    Font m_font;
-    XftDraw* m_xftDraw = nullptr;
+    cairo_surface_t* m_surface = nullptr;
+    PangoFontDescription* m_fontDesc = nullptr;
+    std::string m_fontSpec;
 
     XIM m_xim = nullptr;
     XIC m_xic = nullptr;
 
     Rect m_geometry;
+    std::string m_monitorName;
+    bool m_hasSavedGeometry = false;
     bool m_open = false;
     bool m_loaded = false;
+    bool m_geometryLoaded = false;
 
     std::string m_text;
     TextEdit m_edit;
     EditClipboard m_clip;
-    size_t m_first = 0;
+    int m_scrollY = 0;
+    int m_contentHeight = 0;
     bool m_caretOn = true;
+    bool m_dirty = false;
+    std::chrono::steady_clock::time_point m_saveDeadline{};
 
     std::string m_savePath;
+    std::string m_geometryPath;
 
-    unsigned long m_backgroundPixel = 0;
-    unsigned long m_foregroundPixel = 0;
-    unsigned long m_borderPixel = 0;
-
+    UiTheme m_theme;
 };
 
-}
+} // namespace Kohiko

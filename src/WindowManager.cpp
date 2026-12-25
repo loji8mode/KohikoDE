@@ -50,6 +50,7 @@ WindowManager::WindowManager(
     m_ipc(),
     m_launcher(connection),
     m_notepad(connection),
+    m_emojiPicker(connection),
     m_powerMenu(connection),
     m_lockScreen(connection),
     m_animator()
@@ -125,6 +126,13 @@ void WindowManager::Initialize()
 
     m_launcher.Configure(m_config, m_monitors.Primary().Geometry());
     m_notepad.Configure(m_config, m_monitors.Primary().Geometry());
+    m_emojiPicker.Configure(m_config);
+    m_emojiPicker.SetOnSelect([this](const std::string& utf8) { HandleEmojiSelected(utf8); });
+    m_emojiPicker.SetOnSearchFocusRequest([this]()
+    {
+        if (m_emojiPicker.IsOpen() && !m_lockScreen.IsLocked())
+            m_connection.SetInputFocus(m_emojiPicker.WindowId());
+    });
     m_powerMenu.Configure(m_config);
     m_lockScreen.Configure(m_config);
     InitializeNotificationCenter();
@@ -158,7 +166,9 @@ void WindowManager::Initialize()
             if (locked)
             {
                 m_notifications.SetLocked(true);
+                CloseEmojiPicker();
                 CloseLauncher(false);
+                m_notepad.FlushSave();
                 CloseNotepad();
                 m_powerMenu.Close();
             }
@@ -364,6 +374,8 @@ void WindowManager::AdoptExistingWindows()
 
 void WindowManager::Shutdown()
 {
+    CloseEmojiPicker();
+    m_notepad.FlushSave();
     m_session.Save(m_repository.All(), m_monitors, m_workspaces);
 
     m_ipc.Stop();
@@ -541,10 +553,28 @@ void WindowManager::AssignWindowWorkspace(ManagedWindow* window, int id)
     m_connection.SetCardinal(window->Id(), m_atoms.NET_WM_DESKTOP, id - 1);
 }
 
+std::optional<std::chrono::steady_clock::time_point> WindowManager::NextModalDeadline() const
+{
+    auto a = m_notepad.NextSaveDeadline();
+    auto b = m_emojiPicker.NextDeadline();
+    if (!a) return b;
+    if (!b) return a;
+    return std::min(*a, *b);
+}
+
+void WindowManager::ServiceModalDeadlines(std::chrono::steady_clock::time_point now)
+{
+    if (auto saveAt = m_notepad.NextSaveDeadline(); saveAt && now >= *saveAt)
+        m_notepad.FlushSave();
+    m_emojiPicker.Tick();
+}
+
 void WindowManager::LockSession()
 {
     if (m_lockScreen.IsLocked())
         return;
+    CloseEmojiPicker();
+    m_notepad.FlushSave();
     for (const auto& [monitor, bar] : m_bars)
         bar->Hover({-1, -1});
     m_lockScreen.Lock(m_monitors, m_wallpaperManager);
@@ -881,6 +911,8 @@ bool WindowManager::FocusFollowsMouse() const
 
 WindowID WindowManager::ActiveModalWindow() const
 {
+    if (m_emojiPicker.IsOpen() && m_emojiPicker.IsSearchFocused())
+        return m_emojiPicker.WindowId();
     if (m_launcher.IsOpen())
         return m_launcher.WindowId();
     if (m_notepad.IsOpen())
@@ -1066,6 +1098,11 @@ void WindowManager::HandleButtonPressOnClient(const XButtonEvent& event)
     if (m_notepad.IsOpen())
         CloseNotepad();
 
+    if (m_emojiPicker.IsOpen() && m_emojiPicker.IsSearchFocused())
+        m_emojiPicker.ClearSearchFocus();
+    if (m_emojiPicker.IsOpen())
+        m_emojiPicker.CancelPastes();
+
     if (m_powerMenu.IsOpen())
         ClosePowerMenu();
 
@@ -1102,6 +1139,8 @@ void WindowManager::HandleExpose(const XExposeEvent& event)
         m_launcher.HandleExpose();
     else if (event.window == m_notepad.WindowId())
         m_notepad.HandleExpose();
+    else if (event.window == m_emojiPicker.WindowId())
+        m_emojiPicker.HandleExpose();
     else if (event.window == m_powerMenu.WindowId())
         m_powerMenu.HandleExpose();
     else if (event.window == m_lockScreen.WindowId())
@@ -1212,6 +1251,27 @@ bool WindowManager::HandleModalKeyPress(const XKeyEvent& event)
         return true;
     }
 
+    const KeySym rawSym = XLookupKeysym(const_cast<XKeyEvent*>(&event), 0);
+    if (m_emojiPicker.IsOpen())
+    {
+        if (rawSym == XK_Escape)
+        {
+            m_suppressEscapeUntilRelease = true;
+            m_emojiEscapeKeycode = event.keycode;
+            CloseEmojiPicker();
+            return true;
+        }
+        if (m_emojiPicker.IsSearchFocused())
+        {
+            if (m_keyboard.IsGlobalShortcut(event))
+                return false;
+            m_emojiPicker.HandleKeyPress(event);
+            return true;
+        }
+    }
+    if (m_suppressEscapeUntilRelease && event.keycode == m_emojiEscapeKeycode)
+        return true;
+
     if (m_launcher.IsOpen())
     {
         // A key the user bound to a global shortcut (SUPER+3 -> workspace
@@ -1236,6 +1296,9 @@ bool WindowManager::HandleModalKeyPress(const XKeyEvent& event)
 
     if (m_notepad.IsOpen())
     {
+        if (m_keyboard.IsGlobalShortcut(event))
+            return false;
+
         if (m_notepad.HandleKeyPress(event) == NotepadResult::Closed)
             CloseNotepad();
 
@@ -1311,6 +1374,7 @@ void WindowManager::Execute(const Command& command)
         case CommandType::Quit:             m_running = false;                     break;
         case CommandType::LauncherToggle:   ToggleLauncher();                      break;
         case CommandType::NotepadToggle:    ToggleNotepad();                       break;
+        case CommandType::EmojiToggle:      OpenEmojiPicker();                     break;
         case CommandType::ChooseWindow:     ChooseWindowRuleForFocused(command.stringArg); break;
         case CommandType::Lock:
 
@@ -1738,6 +1802,12 @@ std::string WindowManager::HandleIpcCommand(const std::string& request)
     if (verb == "launcher")
         return DumpLauncherJson();
 
+    if (verb == "notepad")
+        return DumpNotepadJson();
+
+    if (verb == "emoji")
+        return DumpEmojiJson();
+
     if (verb == "tree")
     {
         int id = 0;
@@ -1841,7 +1911,7 @@ void WindowManager::Manage(WindowID id, bool skipXEmbedCheck, bool adopted)
     // combination" means in practice: CloseFocused() only ever acts on
     // m_repository.Focused(), and this is what keeps that set free of
     // Kohiko's own popups by construction, not by convention.
-    if (BarWindowMatching(id) || id == m_launcher.WindowId() || id == m_notepad.WindowId() || id == m_powerMenu.WindowId() || id == m_lockScreen.WindowId() || m_notifications.OwnsWindow(id))
+    if (BarWindowMatching(id) || id == m_launcher.WindowId() || id == m_notepad.WindowId() || id == m_emojiPicker.WindowId() || id == m_powerMenu.WindowId() || id == m_lockScreen.WindowId() || m_notifications.OwnsWindow(id))
         return;
 
     XWindowAttributes attrs{};
@@ -2397,6 +2467,12 @@ void WindowManager::Manage(WindowID id, bool skipXEmbedCheck, bool adopted)
 
 void WindowManager::Unmanage(WindowID id)
 {
+    if (m_emojiTargetWindow == id)
+    {
+        m_emojiTargetWindow = None;
+        m_emojiPicker.CancelPastes();
+    }
+
     m_startupMinimized.erase(id);
     ManagedWindow* window = m_repository.Get(id);
 
@@ -3390,9 +3466,12 @@ void WindowManager::ReloadConfig()
     }
 
     m_keyboard.Configure(m_config);
+    if (m_emojiEscapeGrabbed)
+        SetEmojiEscapeGrab(true);
     m_mouse.Configure(m_config);
     m_launcher.Configure(m_config, MonitorForModal().Geometry());
     m_notepad.Configure(m_config, MonitorForModal().Geometry());
+    m_emojiPicker.Configure(m_config);
 
     m_windowRules = LoadWindowRules(m_config);
     m_monitors.SetRules(LoadMonitorRules(m_config));
@@ -3851,8 +3930,13 @@ void WindowManager::ToggleNotepad()
     ManagedWindow* focused = m_repository.Focused();
     m_focusBeforeModal = focused ? focused->Id() : 0;
 
-    m_notepad.Reposition(MonitorForModal().Geometry());
+    std::vector<std::pair<std::string, Rect>> areas;
+    for (const auto& mon : m_monitors.All())
+        areas.emplace_back(mon->Name(), mon->WorkArea());
+    Monitor& fallback = MonitorForModal();
+    m_notepad.EnsureVisible(areas, fallback.Name(), fallback.WorkArea());
     m_notepad.Open();
+    RaiseModalWindows();
     UpdateAllBars();
     m_connection.SetInputFocus(m_notepad.WindowId());
 }
@@ -3862,10 +3946,219 @@ void WindowManager::CloseNotepad()
     if (!m_notepad.IsOpen())
         return;
 
+    m_notepadDragging = false;
+    m_notepadResizing = false;
     m_notepad.Close();
+    if (m_emojiTargetIsNotepad)
+    {
+        m_emojiTargetIsNotepad = false;
+        m_emojiPicker.CancelPastes();
+    }
     UpdateAllBars();
 
     RestoreFocusAfterModal();
+}
+
+void WindowManager::SetEmojiEscapeGrab(bool grabbed)
+{
+    Display* d = m_connection.GetDisplay();
+    if (!d) return;
+    unsigned int escCode = m_connection.KeysymToKeycode(XK_Escape);
+    if (!escCode) return;
+    if (grabbed)
+    {
+        m_connection.GrabKey(escCode, AnyModifier);
+        m_emojiEscapeGrabbed = true;
+        m_emojiEscapeKeycode = escCode;
+    }
+    else if (m_emojiEscapeGrabbed)
+    {
+        m_connection.UngrabKey(m_emojiEscapeKeycode, AnyModifier);
+        m_emojiEscapeGrabbed = false;
+        m_keyboard.RegrabKey(escCode);
+    }
+}
+
+void WindowManager::OpenEmojiPicker()
+{
+    if (m_lockScreen.IsLocked() || m_suppressEscapeUntilRelease)
+        return;
+    if (m_emojiPicker.IsOpen())
+    {
+        m_emojiPicker.Raise();
+        return;
+    }
+    m_emojiTargetIsNotepad = m_notepad.IsOpen();
+    ManagedWindow* focused = m_repository.Focused();
+    m_emojiTargetWindow = (!m_emojiTargetIsNotepad && focused) ? focused->Id() : None;
+    Point pointer = m_connection.QueryPointer();
+    Monitor* mon = m_monitors.Containing(pointer);
+    Monitor& targetMon = mon ? *mon : FocusedMonitor();
+    m_emojiPicker.Open(pointer, targetMon.WorkArea());
+    if (m_emojiPicker.IsOpen())
+        SetEmojiEscapeGrab(true);
+    RaiseModalWindows();
+    // Do NOT call SetInputFocus here: opening the picker must not steal focus!
+}
+
+void WindowManager::CloseEmojiPicker()
+{
+    if (!m_emojiPicker.IsOpen())
+        return;
+    const bool hadSearchFocus = m_emojiPicker.IsSearchFocused();
+    m_emojiPicker.Close();
+    if (!m_suppressEscapeUntilRelease)
+        SetEmojiEscapeGrab(false);
+    if (hadSearchFocus && !m_lockScreen.IsLocked())
+    {
+        if (m_notepad.IsOpen())
+            m_connection.SetInputFocus(m_notepad.WindowId());
+        else if (m_launcher.IsOpen())
+            m_connection.SetInputFocus(m_launcher.WindowId());
+        else if (WindowID modal = ActiveModalWindow(); modal != None)
+            m_connection.SetInputFocus(modal);
+        else if (auto* focused = FocusTarget(m_repository.Focused()))
+            Focus(focused->Id(), false);
+        else
+            FocusNextAvailableOn(FocusedMonitor(), true);
+    }
+}
+
+void WindowManager::HandleEmojiSelected(const std::string& utf8)
+{
+    if (m_lockScreen.IsLocked())
+        return;
+    // Direct insertion when Notepad is the intended insertion target.
+    if (m_notepad.IsOpen() && m_emojiTargetIsNotepad)
+    {
+        m_notepad.InsertText(utf8);
+        return;
+    }
+    auto* target = m_repository.Get(m_emojiTargetWindow);
+    if (!target || target != m_repository.Focused() || FocusTarget(target) != target ||
+        m_launcher.IsOpen() || m_notepad.IsOpen() || m_powerMenu.IsOpen())
+    {
+        m_emojiPicker.ExplainInsertion("Focus the original window to insert");
+        return;
+    }
+    if (m_emojiPicker.IsSearchFocused() && m_connection.CurrentFocus() == m_emojiPicker.WindowId())
+    {
+        m_emojiPicker.ClearSearchFocus();
+        Focus(target->Id(), false);
+    }
+    m_emojiPicker.InjectIntoWindow(target->Id(), utf8);
+}
+
+void WindowManager::HandleKeyRelease(const XKeyEvent& event)
+{
+    if (!m_suppressEscapeUntilRelease)
+        return;
+    if (event.keycode != m_emojiEscapeKeycode)
+        return;
+    // Ignore X11 auto-repeat synthetic KeyRelease paired with an immediate KeyPress.
+    Display* d = m_connection.GetDisplay();
+    if (d && !m_connection.HasDetectableAutoRepeat() && XEventsQueued(d, QueuedAfterReading) > 0)
+    {
+        XEvent next{};
+        XPeekEvent(d, &next);
+        if (next.type == KeyPress && next.xkey.keycode == event.keycode && next.xkey.time == event.time)
+            return;
+    }
+    m_suppressEscapeUntilRelease = false;
+    if (!m_emojiPicker.IsOpen() && m_emojiEscapeGrabbed)
+        SetEmojiEscapeGrab(false);
+}
+
+bool WindowManager::BeginNotepadPointerAction(const XButtonEvent& event, bool move, const Point& cursor)
+{
+    if (m_lockScreen.IsLocked() || !m_notepad.IsOpen())
+        return false;
+    const bool hit = (event.subwindow == m_notepad.WindowId()) ||
+                     (event.window == m_notepad.WindowId()) ||
+                     m_notepad.Geometry().Contains(cursor);
+    if (!hit)
+        return false;
+    // Do not intercept if the Emoji Picker sits directly on top under the cursor.
+    if (m_emojiPicker.IsOpen() && m_emojiPicker.Geometry().Contains(cursor))
+        return false;
+
+    m_resizeStartRect = m_notepad.Geometry();
+    m_resizeStartCursor = cursor;
+    if (move)
+    {
+        m_notepadDragging = true;
+        m_dragOffsetX = cursor.x - m_resizeStartRect.x;
+        m_dragOffsetY = cursor.y - m_resizeStartRect.y;
+    }
+    else
+    {
+        m_notepadResizing = true;
+        m_resizeFromLeft = cursor.x < m_resizeStartRect.CenterX();
+        m_resizeFromTop = cursor.y < m_resizeStartRect.CenterY();
+    }
+    RaiseModalWindows();
+    return true;
+}
+
+void WindowManager::UpdateNotepadDrag(const Point& cursor)
+{
+    if (!m_notepadDragging || !m_notepad.IsOpen())
+        return;
+    Rect r = m_notepad.Geometry();
+    r.x = cursor.x - m_dragOffsetX;
+    r.y = cursor.y - m_dragOffsetY;
+    Monitor* under = m_monitors.Containing({r.CenterX(), r.CenterY()});
+    m_notepad.SetGeometry(r, under ? under->Name() : m_notepad.MonitorName(), false);
+}
+
+void WindowManager::EndNotepadDrag(const Point& cursor)
+{
+    if (!m_notepadDragging)
+        return;
+    m_notepadDragging = false;
+    Rect r = m_notepad.Geometry();
+    r.x = cursor.x - m_dragOffsetX;
+    r.y = cursor.y - m_dragOffsetY;
+    Monitor* landed = m_monitors.Containing({r.CenterX(), r.CenterY()});
+    Monitor& mon = landed ? *landed : FocusedMonitor();
+    r = r.ClampedTo(mon.WorkArea(), Notepad::kBorderWidth);
+    m_notepad.SetGeometry(r, mon.Name(), true);
+}
+
+void WindowManager::UpdateNotepadResize(const Point& cursor)
+{
+    if (!m_notepadResizing || !m_notepad.IsOpen())
+        return;
+    int dx = cursor.x - m_resizeStartCursor.x;
+    int dy = cursor.y - m_resizeStartCursor.y;
+    Rect r = m_resizeStartRect;
+    if (m_resizeFromLeft) { r.x += dx; r.width -= dx; }
+    else { r.width += dx; }
+    if (m_resizeFromTop) { r.y += dy; r.height -= dy; }
+    else { r.height += dy; }
+
+    Monitor* mon = m_monitors.Containing({m_resizeStartRect.CenterX(), m_resizeStartRect.CenterY()});
+    Rect area = (mon ? *mon : FocusedMonitor()).WorkArea();
+    int maxW = std::max(Notepad::kMinWidth, area.width - 2 * Notepad::kBorderWidth);
+    int maxH = std::max(Notepad::kMinHeight, area.height - 2 * Notepad::kBorderWidth);
+    r.width = std::clamp(r.width, Notepad::kMinWidth, maxW);
+    r.height = std::clamp(r.height, Notepad::kMinHeight, maxH);
+    if (m_resizeFromLeft) r.x = m_resizeStartRect.Right() - r.width;
+    if (m_resizeFromTop) r.y = m_resizeStartRect.Bottom() - r.height;
+    r = r.ClampedTo(area, Notepad::kBorderWidth);
+    m_notepad.SetGeometry(r, (mon ? *mon : FocusedMonitor()).Name(), false);
+}
+
+void WindowManager::EndNotepadResize(const Point& cursor)
+{
+    if (!m_notepadResizing)
+        return;
+    UpdateNotepadResize(cursor);
+    m_notepadResizing = false;
+    Monitor* mon = m_monitors.Containing({m_notepad.Geometry().CenterX(), m_notepad.Geometry().CenterY()});
+    Monitor& finalMon = mon ? *mon : FocusedMonitor();
+    Rect r = m_notepad.Geometry().ClampedTo(finalMon.WorkArea(), Notepad::kBorderWidth);
+    m_notepad.SetGeometry(r, finalMon.Name(), true);
 }
 
 void WindowManager::RestoreFocusAfterModal()
@@ -3922,7 +4215,11 @@ void WindowManager::ReconcileModalsAfterWorkspaceChange()
     }
     else
     {
-        m_notepad.Reposition(FocusedMonitor().Geometry());
+        std::vector<std::pair<std::string, Rect>> areas;
+        for (const auto& mon : m_monitors.All())
+            areas.emplace_back(mon->Name(), mon->WorkArea());
+        Monitor& fallback = FocusedMonitor();
+        m_notepad.EnsureVisible(areas, fallback.Name(), fallback.WorkArea());
     }
 
     // 3. The workspace switch just focused a window on the new
@@ -3931,7 +4228,8 @@ void WindowManager::ReconcileModalsAfterWorkspaceChange()
     //    waiting for HandleFocusIn()'s correction would leave a window
     //    in which keystrokes typed into the modal reach the application.
     RaiseModalWindows();
-    m_connection.SetInputFocus(launcherOpen ? m_launcher.WindowId() : m_notepad.WindowId());
+    if (const auto modal = ActiveModalWindow(); modal != None)
+        m_connection.SetInputFocus(modal);
 }
 
 std::string WindowManager::DumpLauncherJson() const
@@ -4544,6 +4842,22 @@ void WindowManager::HandleMonitorTopologyChanged()
     if (m_lockScreen.IsLocked())
         m_lockScreen.Reposition(m_monitors, m_wallpaperManager);
 
+    if (m_notepad.HasSavedGeometry() || m_notepad.IsOpen())
+    {
+        std::vector<std::pair<std::string, Rect>> areas;
+        for (const auto& mon : m_monitors.All())
+            areas.emplace_back(mon->Name(), mon->WorkArea());
+        Monitor& fallback = m_monitors.Primary();
+        m_notepad.EnsureVisible(areas, fallback.Name(), fallback.WorkArea());
+    }
+
+    if (m_emojiPicker.IsOpen())
+    {
+        const Point pointer = m_connection.QueryPointer();
+        const Monitor* under = m_monitors.Containing(pointer);
+        m_emojiPicker.Reposition(pointer, (under ? *under : FocusedMonitor()).WorkArea());
+    }
+
     Arrange();
 
     // Same reasoning as the call at the end of Initialize(): a monitor
@@ -4785,6 +5099,49 @@ void WindowManager::RaiseModalWindows()
         m_connection.Raise(m_launcher.WindowId());
     else if (m_notepad.IsOpen())
         m_connection.Raise(m_notepad.WindowId());
+    if (m_emojiPicker.IsOpen())
+        m_emojiPicker.Raise();
+}
+
+std::string WindowManager::DumpNotepadJson() const
+{
+    std::ostringstream out;
+    out << "{\"open\":" << (m_notepad.IsOpen() ? "true" : "false")
+        << ",\"x\":" << m_notepad.Geometry().x
+        << ",\"y\":" << m_notepad.Geometry().y
+        << ",\"width\":" << m_notepad.Geometry().width
+        << ",\"height\":" << m_notepad.Geometry().height
+        << ",\"monitor\":" << Json::String(m_notepad.MonitorName())
+        << ",\"has_saved_geometry\":" << (m_notepad.HasSavedGeometry() ? "true" : "false")
+        << ",\"text\":" << Json::String(m_notepad.Text())
+        << ",\"caret\":" << m_notepad.Caret()
+        << ",\"anchor\":" << m_notepad.SelectionAnchor()
+        << ",\"window\":" << m_notepad.WindowId() << "}";
+    return out.str();
+}
+
+std::string WindowManager::DumpEmojiJson() const
+{
+    std::ostringstream out;
+    out << "{\"open\":" << (m_emojiPicker.IsOpen() ? "true" : "false")
+        << ",\"x\":" << m_emojiPicker.Geometry().x
+        << ",\"y\":" << m_emojiPicker.Geometry().y
+        << ",\"width\":" << m_emojiPicker.Geometry().width
+        << ",\"height\":" << m_emojiPicker.Geometry().height
+        << ",\"category\":" << m_emojiPicker.Category()
+        << ",\"query\":" << Json::String(m_emojiPicker.Query())
+        << ",\"search_focused\":" << (m_emojiPicker.IsSearchFocused() ? "true" : "false")
+        << ",\"visible_count\":" << m_emojiPicker.VisibleCount()
+        << ",\"total_count\":" << m_emojiPicker.TotalCount()
+        << ",\"rows\":" << m_emojiPicker.RowCount()
+        << ",\"cols\":" << m_emojiPicker.LastGridCols()
+        << ",\"recent_count\":" << m_emojiPicker.RecentCount()
+        << ",\"last_action\":" << Json::String(m_emojiPicker.LastAction())
+        << ",\"status\":" << Json::String(m_emojiPicker.StatusText())
+        << ",\"target_window\":" << m_emojiTargetWindow
+        << ",\"target_notepad\":" << (m_emojiTargetIsNotepad ? "true" : "false")
+        << ",\"window\":" << m_emojiPicker.WindowId() << "}";
+    return out.str();
 }
 
 unsigned long WindowManager::ParseColor(const std::string& key, const std::string& fallback) const

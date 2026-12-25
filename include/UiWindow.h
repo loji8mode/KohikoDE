@@ -148,6 +148,19 @@ public:
     void RunModal(::Window parent, EditClipboard& clipboard);
     void Quit() { m_running = false; }
 
+    // Registers an ancestor window so nested RunModal() loops immediately
+    // forward Expose and ConfigureNotify events to keep parent surfaces painted.
+    class ScopedModalParent
+    {
+    public:
+        ScopedModalParent(::Window window, std::function<void(const XEvent&)> handler);
+        ~ScopedModalParent();
+        ScopedModalParent(const ScopedModalParent&) = delete;
+        ScopedModalParent& operator=(const ScopedModalParent&) = delete;
+    private:
+        std::size_t m_token = 0;
+    };
+
     // Brings this window to the front and gives it input focus -
     // what a tray widget's "raise the existing app instead of
     // spawning a new one" request (see AppInstanceLock) resolves to.

@@ -6,6 +6,7 @@
 #include "PanelKeyboard.h"
 #include "KeyboardLayoutConfig.h"
 #include "CursorManager.h"
+#include "EmojiPicker.h"
 #include "EventDispatcher.h"
 #include "IPCServer.h"
 #include "IdleWatcher.h"
@@ -104,6 +105,8 @@ public:
     AppDirWatcher& AppWatcher();
     Notepad& NotepadView() { return m_notepad; }
     Launcher& LauncherView() { return m_launcher; }
+    EmojiPicker& EmojiPickerView() { return m_emojiPicker; }
+    bool IsLocked() const { return m_lockScreen.IsLocked(); }
 
     // Called by EventLoop once AppWatcher().Fd() is readable - drains
     // the pending events and, if anything actually changed, re-scans
@@ -158,6 +161,8 @@ public:
     // bounded wakeup that exists only while such a window is
     // actually pending, not a polling loop.
     std::optional<std::chrono::steady_clock::time_point> NextXEmbedDeadline() const;
+    std::optional<std::chrono::steady_clock::time_point> NextModalDeadline() const;
+    void ServiceModalDeadlines(std::chrono::steady_clock::time_point now);
 
     // Manages every pending _XEMBED_INFO window whose deadline has
     // passed (and forgets any that were docked in the meantime).
@@ -237,6 +242,7 @@ public:
     // EventDispatcher falls through to the normal KeyboardManager path
     // only when this returns false.
     bool HandleModalKeyPress(const XKeyEvent& event);
+    void HandleKeyRelease(const XKeyEvent& event);
 
     bool IsManaged(WindowID id) const;
 
@@ -249,6 +255,13 @@ public:
     ManagedWindow* WindowAt(const Point& point);
 
     ManagedWindow* BeginPointerAction(const XButtonEvent& event);
+
+    // Configurable move/resize drag integration for the frameless Notepad.
+    bool BeginNotepadPointerAction(const XButtonEvent& event, bool move, const Point& cursor);
+    void UpdateNotepadDrag(const Point& cursor);
+    void EndNotepadDrag(const Point& cursor);
+    void UpdateNotepadResize(const Point& cursor);
+    void EndNotepadResize(const Point& cursor);
 
     void SwapWindows(ManagedWindow* first, ManagedWindow* second);
     void ResizeWindow(ManagedWindow* window, int dx, int dy);
@@ -575,8 +588,14 @@ private:
     void ReconcileModalsAfterWorkspaceChange();
 
     std::string DumpLauncherJson() const;
+    std::string DumpNotepadJson() const;
+    std::string DumpEmojiJson() const;
     void ToggleNotepad();
     void CloseNotepad();
+    void OpenEmojiPicker();
+    void CloseEmojiPicker();
+    void HandleEmojiSelected(const std::string& utf8);
+    void SetEmojiEscapeGrab(bool grabbed);
     void RestoreFocusAfterModal();
 
     // Applies `keyboard.layouts`/`keyboard.layout_toggle` via
@@ -1013,6 +1032,7 @@ private:
     SystemTray m_tray;
     Launcher m_launcher;
     Notepad m_notepad;
+    EmojiPicker m_emojiPicker;
     PowerMenu m_powerMenu;
     LockScreen m_lockScreen;
 
@@ -1089,6 +1109,17 @@ private:
     // so closing either one gives focus back rather than leaving
     // whatever the mouse happens to be over focused instead.
     WindowID m_focusBeforeModal = 0;
+
+    // Notepad move/resize drag state (reuses m_resizeStartRect/Cursor/FromLeft/FromTop).
+    bool m_notepadDragging = false;
+    bool m_notepadResizing = false;
+
+    // Emoji Picker insertion target & targeted global Escape grab state.
+    WindowID m_emojiTargetWindow = None;
+    bool m_emojiTargetIsNotepad = false;
+    bool m_emojiEscapeGrabbed = false;
+    unsigned int m_emojiEscapeKeycode = 0;
+    bool m_suppressEscapeUntilRelease = false;
 
 };
 

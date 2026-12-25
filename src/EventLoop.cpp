@@ -153,8 +153,10 @@ void EventLoop::Run()
 
         if (now >= m_windowManager.NotificationDeadline())
             m_windowManager.ExpireNotifications();
+        m_windowManager.ServiceModalDeadlines(now);
         auto wakeAt = std::min(TickSchedule::EarliestWake(nextTick, m_windowManager.NextXEmbedDeadline()),
                                m_windowManager.NotificationDeadline());
+        wakeAt = TickSchedule::EarliestWake(wakeAt, m_windowManager.NextModalDeadline());
 
         fds.assign({
             {xfd, POLLIN, 0},

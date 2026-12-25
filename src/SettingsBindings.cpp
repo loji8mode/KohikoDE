@@ -8,6 +8,7 @@
 #include "Utils.h"
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <sstream>
 #include <unistd.h>
@@ -34,47 +35,68 @@ struct Action
     std::string command, name, category, description;
 };
 
+constexpr std::array<const char*, 6> kShortcutGroups = {{
+    "Applications and desktop components",
+    "Window focus",
+    "Window management",
+    "Workspaces",
+    "Monitors",
+    "System actions",
+}};
+constexpr int kGroupHeaderGap = 26;
+
 std::vector<Action> Actions(int workspaces)
 {
     std::vector<Action> result{
-        {"exec terminal", "Open terminal", "Applications", "Run the configured terminal"},
-        {"exec browser", "Open browser", "Applications", "Run the configured browser"},
-        {"exec screenshot", "Take a screenshot", "Applications", "Run the configured screenshot command"},
-        {"launcher_toggle", "Open launcher", "Applications", "Show or hide application and file search"},
-        {"launcher_reload", "Refresh launcher", "Applications", "Rebuild the launcher inventory"},
-        {"notepad_toggle", "Open notepad", "Applications", "Show or hide the session notepad"},
-        {"scratchpad_toggle", "Toggle scratchpad", "Windows", "Show or hide the scratchpad"},
-        {"close", "Close window", "Windows", "Request that the focused window close"},
-        {"toggle_floating", "Toggle floating", "Windows", "Switch the focused window between floating and tiled"},
-        {"maximize", "Maximize window", "Windows", "Toggle maximization of the focused window"},
-        {"fullscreen", "Toggle fullscreen", "Windows", "Toggle fullscreen on the focused window"},
-        {"focus next", "Focus next window", "Windows", "Cycle focus forward on this workspace"},
-        {"focus prev", "Focus previous window", "Windows", "Cycle focus backward on this workspace"},
-        {"rotate", "Rotate layout", "Tiling", "Rotate the active workspace layout"},
-        {"flip", "Flip layout", "Tiling", "Mirror the active workspace layout"},
-        {"choose_window", "Edit window rule", "Windows", "Open the rule editor for the focused application"},
-        {"choose_window role", "Edit role-specific rule", "Windows", "Limit the rule to the focused window's role"},
-        {"choose_window type", "Edit type-specific rule", "Windows", "Limit the rule to the focused window's type"},
-        {"choose_window role+type", "Edit role and type rule", "Windows", "Limit the rule to this role and window type"},
-        {"lock", "Lock screen", "Session", "Show the session lock screen"},
-        {"reload", "Reload configuration", "Session", "Apply changes from the profile"},
-        {"quit", "End Kohiko session", "Session", "Exit the window manager"}
+        // Applications and desktop components
+        {"exec terminal", "Open terminal", "Applications and desktop components", "Run the configured terminal"},
+        {"exec browser", "Open browser", "Applications and desktop components", "Run the configured browser"},
+        {"exec screenshot", "Take a screenshot", "Applications and desktop components", "Run the configured screenshot command"},
+        {"launcher_toggle", "Open launcher", "Applications and desktop components", "Show or hide application and file search"},
+        {"launcher_reload", "Refresh launcher", "Applications and desktop components", "Rebuild the launcher inventory"},
+        {"notepad_toggle", "Open notepad", "Applications and desktop components", "Show or hide the session notepad"},
+        {"emoji_toggle", "Open emoji picker", "Applications and desktop components", "Show the native emoji, kaomoji and symbol picker"},
+        // Window focus
+        {"focus left", "Focus window left", "Window focus", "Focus the neighboring window to the left"},
+        {"focus right", "Focus window right", "Window focus", "Focus the neighboring window to the right"},
+        {"focus up", "Focus window up", "Window focus", "Focus the neighboring window above"},
+        {"focus down", "Focus window down", "Window focus", "Focus the neighboring window below"},
+        {"focus next", "Focus next window", "Window focus", "Cycle focus forward on this workspace"},
+        {"focus prev", "Focus previous window", "Window focus", "Cycle focus backward on this workspace"},
+        // Window management
+        {"scratchpad_toggle", "Toggle scratchpad", "Window management", "Show or hide the scratchpad"},
+        {"close", "Close window", "Window management", "Request that the focused window close"},
+        {"toggle_floating", "Toggle floating", "Window management", "Switch the focused window between floating and tiled"},
+        {"maximize", "Maximize window", "Window management", "Toggle maximization of the focused window"},
+        {"fullscreen", "Toggle fullscreen", "Window management", "Toggle fullscreen on the focused window"},
+        {"rotate", "Rotate layout", "Window management", "Rotate the active workspace layout"},
+        {"flip", "Flip layout", "Window management", "Mirror the active workspace layout"},
+        {"move left", "Move tile left", "Window management", "Swap with the neighboring tile to the left"},
+        {"move right", "Move tile right", "Window management", "Swap with the neighboring tile to the right"},
+        {"move up", "Move tile up", "Window management", "Swap with the neighboring tile above"},
+        {"move down", "Move tile down", "Window management", "Swap with the neighboring tile below"},
+        {"choose_window", "Edit window rule", "Window management", "Open the rule editor for the focused application"},
+        {"choose_window role", "Edit role-specific rule", "Window management", "Limit the rule to the focused window's role"},
+        {"choose_window type", "Edit type-specific rule", "Window management", "Limit the rule to the focused window's type"},
+        {"choose_window role+type", "Edit role and type rule", "Window management", "Limit the rule to this role and window type"},
+        // Workspaces
+        // Monitors
+        // System actions
+        {"lock", "Lock screen", "System actions", "Show the session lock screen"},
+        {"reload", "Reload configuration", "System actions", "Apply changes from the profile"},
+        {"quit", "End Kohiko session", "System actions", "Exit the window manager"},
     };
-    for (const std::string direction : {"left", "right", "up", "down"})
-    {
-        result.push_back({"focus " + direction, "Focus window " + direction, "Windows", "Focus the neighboring window"});
-        result.push_back({"move " + direction, "Move tile " + direction, "Tiling", "Swap with a neighboring tile"});
-        result.push_back({"focusmonitor " + direction, "Focus monitor " + direction, "Monitors", "Focus the neighboring output"});
-        result.push_back({"movetomonitor " + direction, "Send to monitor " + direction, "Monitors", "Move the focused window to a neighboring output"});
-    }
     for (int workspace = 1; workspace <= workspaces; ++workspace)
     {
         const auto number = std::to_string(workspace);
         result.push_back({"workspace " + number, "Open workspace " + number, "Workspaces", "Switch to this workspace"});
         result.push_back({"movetoworkspace " + number, "Send to workspace " + number, "Workspaces", "Move the focused window"});
     }
-    result.push_back({"focusmonitor", "Focus a numbered monitor", "Monitors", "Choose the output number"});
-    result.push_back({"movetomonitor", "Send to a numbered monitor", "Monitors", "Choose the destination output number"});
+    for (const std::string direction : {"left", "right", "up", "down"})
+    {
+        result.push_back({"focusmonitor " + direction, "Focus monitor " + direction, "Monitors", "Focus the neighboring output"});
+        result.push_back({"movetomonitor " + direction, "Send to monitor " + direction, "Monitors", "Move the focused window to a neighboring output"});
+    }
     return result;
 }
 
@@ -124,109 +146,140 @@ bool SameShortcut(Display* display, const std::string& a, const std::string& b)
     const auto key = XKeysymToKeycode(display, ResolveBindingKeysym(left.token));
     return key && key == XKeysymToKeycode(display, ResolveBindingKeysym(right.token));
 }
-}
 
-void SettingsWindow::DrawKeybindings(int x, int& y, int width)
+bool ContainsLower(const std::string& haystack, const std::string& needleLower)
 {
-    DrawText(x, y + 18, "Keyboard shortcuts", m_accentPixel);
-    y += 29;
-    const int half = (width - 8) / 2;
-    InteractiveButton({x, y, half, 30}, "Manage shortcuts", [this] { ManageKeybindings(); });
-    InteractiveButton({x + half + 8, y, half, 30}, "Restore defaults", [this] { RestoreKeybindings(); });
-    y += 37;
-    InteractiveButton({x, y, width, 27}, m_advancedKeybindings ? "Hide advanced bindings" : "Advanced bindings",
-                      [this] { m_advancedKeybindings = !m_advancedKeybindings; });
-    y += 35;
+    return Utils::Lower(haystack).find(needleLower) != std::string::npos;
 }
+} // namespace
 
-void SettingsWindow::ManageKeybindings()
+void SettingsWindow::DrawKeybindings(int x, int& y, int width, bool searching)
 {
-    auto& panel = *std::find_if(m_rawBlocks.begin(), m_rawBlocks.end(),
+    auto panelIt = std::find_if(m_rawBlocks.begin(), m_rawBlocks.end(),
         [](const RawBlockPanel& block) { return block.id == "bind"; });
+    if (panelIt == m_rawBlocks.end())
+        return;
+    auto& panel = *panelIt;
     const auto actions = Actions(SettingsWorkspaceCount());
-    std::vector<SettingsChoice> options;
-    options.push_back({"custom", "Add custom command", "Applications · Run a command with arguments", {}, {}});
-    for (std::size_t i = 0; i < panel.lines.size(); ++i)
+
+    bool drewHeading = false;
+    const std::string needle = searching ? Utils::Lower(m_searchText) : std::string{};
+    if (!searching)
     {
-        const auto binding = ReadBinding(panel.lines[i]);
-        if (binding.shortcut.empty()) continue;
-        const auto action = std::find_if(actions.begin(), actions.end(),
-            [&](const auto& item) { return SameAction(item.command, binding.action); });
-        const auto category = action == actions.end() ? "Advanced" : action->category;
-        options.push_back({"binding:" + std::to_string(i), ActionName(actions, binding.action),
-                           category + " · " + BindingLabel(binding.shortcut), {}, binding.action});
-    }
-    for (const auto& action : actions)
-        options.push_back({"add:" + action.command, action.name, action.category + " · " + action.description,
-                           {}, "new assign unbound " + action.command});
-    auto choice = PickSettingsChoice(m_display, m_window, m_clip, "Keyboard shortcuts", std::move(options));
-    if (!choice) return;
-    Binding binding;
-    std::size_t index = panel.lines.size();
-    if (choice->starts_with("binding:"))
-    {
-        index = static_cast<std::size_t>(std::stoul(choice->substr(8)));
-        binding = ReadBinding(panel.lines[index]);
-    }
-    else if (*choice == "custom")
-    {
-        auto command = EditSettingsText(m_display, m_window, m_clip, "Custom startup command", "",
-            "Enter the command and any arguments.",
-            [](const std::string& text) { return Utils::Trim(text).empty() ? "Enter a command." : ""; });
-        if (!command) return;
-        binding.action = "exec " + *command;
-    }
-    else
-    {
-        binding.action = choice->substr(4);
-        if (binding.action == "focusmonitor" || binding.action == "movetomonitor")
-        {
-            auto number = EditSettingsText(m_display, m_window, m_clip, "Monitor number", "1", "Use the monitor order shown in Settings.",
-                [](const std::string& value)
-                {
-                    try
-                    {
-                        std::size_t end;
-                        if (std::stoi(value, &end) > 0 && end == value.size()) return "";
-                    }
-                    catch (...) {}
-                    return "Enter a positive monitor number.";
-                });
-            if (!number) return;
-            binding.action += " " + *number;
-        }
+        DrawText(x, y + 18, "Keyboard shortcuts", m_accentPixel);
+        y += 29;
+        const int half = (width - 8) / 2;
+        InteractiveButton({x, y, half, 30}, "Restore defaults", [this] { RestoreKeybindings(); });
+        InteractiveButton({x + half + 8, y, half, 30},
+                          m_advancedKeybindings ? "Hide advanced bindings" : "Advanced bindings",
+                          [this] { m_advancedKeybindings = !m_advancedKeybindings; });
+        y += 40;
     }
 
-    std::string defaultCombo;
-    for (const auto& line : DefaultBindings())
+    std::vector<Binding> bindings;
+    bindings.reserve(panel.lines.size());
+    for (const auto& line : panel.lines)
+        bindings.push_back(ReadBinding(line));
+
+    auto drawShortcutRow = [&](const Action& action, bool& drewGroup, size_t index,
+                               const std::string& currentShortcut)
     {
-        const auto candidate = ReadBinding(line);
-        if (SameAction(binding.action, candidate.action)) { defaultCombo = candidate.shortcut; break; }
-    }
-    auto result = EditShortcut(m_display, m_window, m_clip, ActionName(actions, binding.action), binding.shortcut,
-        defaultCombo, false, [&](const std::string& shortcut)
+        if (searching)
         {
-            const auto parsed = ParseCombo(shortcut);
-            if (!XKeysymToKeycode(m_display, ResolveBindingKeysym(parsed.token))) return std::string("Choose a key on this keyboard.");
-            for (std::size_t i = 0; i < panel.lines.size(); ++i)
+            if (!ContainsLower(action.name, needle) && !ContainsLower(action.description, needle) &&
+                !ContainsLower(action.command, needle) && !ContainsLower(action.category, needle) &&
+                !ContainsLower(BindingLabel(currentShortcut), needle))
+                return;
+            if (!drewHeading)
             {
-                if (i == index) continue;
-                const auto other = ReadBinding(panel.lines[i]);
-                if (SameShortcut(m_display, shortcut, other.shortcut))
-                    return "Already assigned to " + ActionName(actions, other.action);
+                DrawText(x, y + m_boldFont.Ascent(), "Keyboard shortcuts", m_accentPixel);
+                y += kGroupHeaderGap;
+                drewHeading = true;
             }
-            return std::string{};
-        });
-    if (!result) return;
-    if (index == panel.lines.size())
+        }
+        else if (!drewGroup)
+        {
+            DrawText(x, y + m_font.Ascent(), action.category, m_mutedPixel);
+            y += kGroupHeaderGap - 4;
+            drewGroup = true;
+        }
+        const int rowH = 34;
+        const Rect row{x, y, width, rowH};
+        if (row.Bottom() > m_contentRect.y - 40 && row.y < m_contentRect.Bottom() + 40)
+        {
+            UiRound(m_display, m_frame, m_gc, row, m_panelPixel, 7);
+            const int base = y + (rowH - m_font.Height()) / 2 + m_font.Ascent();
+            const std::string shortcutText = currentShortcut.empty() ? "Unassigned" : BindingLabel(currentShortcut);
+            const int shortcutW = std::min(width / 2, std::max(96, m_font.TextWidth(shortcutText) + 28));
+            const Rect pill{row.Right() - shortcutW - 26, y + 5, shortcutW, rowH - 10};
+            UiRound(m_display, m_frame, m_gc, pill, m_fieldPixel, 5);
+            DrawText(x + 12, base, action.name, m_foregroundPixel);
+            DrawText(pill.x + 10, base, shortcutText,
+                     currentShortcut.empty() ? m_mutedPixel : m_foregroundPixel);
+            UiSymbol(m_display, m_frame, m_gc, {row.Right() - 22, y + (rowH - 16) / 2, 16, 16},
+                     "go-next", m_mutedPixel);
+        }
+        const std::string command = action.command;
+        const std::string name = action.name;
+        m_interactiveActions.push_back({row, [this, command, name, index, currentShortcut]
+        {
+            auto& bindPanel = *std::find_if(m_rawBlocks.begin(), m_rawBlocks.end(),
+                [](const RawBlockPanel& block) { return block.id == "bind"; });
+            const auto allActions = Actions(SettingsWorkspaceCount());
+            std::string defaultCombo;
+            for (const auto& line : DefaultBindings())
+            {
+                const auto candidate = ReadBinding(line);
+                if (SameAction(command, candidate.action)) { defaultCombo = candidate.shortcut; break; }
+            }
+            auto result = EditShortcut(m_display, m_window, m_clip, name, currentShortcut,
+                defaultCombo, false, [&](const std::string& shortcut)
+                {
+                    const auto parsed = ParseCombo(shortcut);
+                    if (!XKeysymToKeycode(m_display, ResolveBindingKeysym(parsed.token)))
+                        return std::string("Choose a key on this keyboard.");
+                    for (std::size_t i = 0; i < bindPanel.lines.size(); ++i)
+                    {
+                        if (i == index) continue;
+                        const auto other = ReadBinding(bindPanel.lines[i]);
+                        if (SameShortcut(m_display, shortcut, other.shortcut))
+                            return "Already assigned to " + ActionName(allActions, other.action);
+                    }
+                    return std::string{};
+                });
+            if (!result) return;
+            if (index == bindPanel.lines.size())
+            {
+                if (!result->empty()) bindPanel.lines.push_back(*result + " " + command);
+            }
+            else if (result->empty())
+                bindPanel.lines.erase(bindPanel.lines.begin() + index);
+            else
+                bindPanel.lines[index] = *result + " " + command;
+            bindPanel.lineErrors.assign(bindPanel.lines.size(), "");
+        }});
+        y += rowH + 4;
+    };
+
+    for (const char* group : kShortcutGroups)
     {
-        if (!result->empty()) panel.lines.push_back(*result + " " + binding.action);
+        bool drewGroup = false;
+        for (const auto& action : actions)
+        {
+            if (action.category != group)
+                continue;
+            bool assigned = false;
+            for (size_t i = 0; i < bindings.size(); ++i)
+                if (SameAction(bindings[i].action, action.command))
+                {
+                    drawShortcutRow(action, drewGroup, i, bindings[i].shortcut);
+                    assigned = true;
+                }
+            if (!assigned)
+                drawShortcutRow(action, drewGroup, bindings.size(), {});
+        }
+        if (drewGroup) y += 6;
     }
-    else if (result->empty())
-        panel.lines.erase(panel.lines.begin() + index);
-    else
-        panel.lines[index] = *result + " " + binding.action;
-    panel.lineErrors.assign(panel.lines.size(), "");
 }
 
 void SettingsWindow::RestoreKeybindings()
@@ -288,4 +341,4 @@ std::string SettingsWindow::KeybindingConflict(const RawBlockPanel& panel)
         }
     return {};
 }
-}
+} // namespace Kohiko

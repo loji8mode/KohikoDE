@@ -211,6 +211,34 @@ def fixture(root):
     return conf, image
 
 
+def check_modal_exposure(ui, settings):
+    ui.page(settings, 'Input')
+    ui.click(settings, settings.get_geometry().width - 100, 231)
+    editor = ui.await_window('Edit shortcut')
+    ui.click(editor, 440, 98)
+    ui.await_window('Mouse button')
+    # The nested dialog is centered well clear of the left sidebar. Compare
+    # real root pixels so a background-color update alone cannot pass.
+    bounds = settings.get_geometry()
+    origin = ui.root.translate_coords(settings, 0, 0)
+    box = (origin.x + 8, origin.y + 52, origin.x + 132, origin.y + min(bounds.height - 20, 560))
+    before = ui.pixels(ui.root).crop(box).tobytes()
+    settings.clear_area(x=8, y=52, width=124, height=box[3] - box[1], exposures=True)
+    ui.display.sync()
+    if SHOTS:
+        SHOTS.mkdir(parents=True, exist_ok=True)
+    try:
+        wait('Settings sidebar repainted while nested dialog remained mapped',
+             lambda: ui.pixels(ui.root).crop(box).tobytes() == before, timeout=1.5)
+    finally:
+        if SHOTS:
+            ui.pixels(ui.root).save(SHOTS / 'settings-nested-exposure.png')
+    assert ui.window('Mouse button') and ui.window('Edit shortcut')
+    ui.close('Mouse button')
+    ui.close('Edit shortcut')
+    print('PASS: forced Settings exposure during nested dialogs restored parent pixels', flush=True)
+
+
 def run(root):
     config, image = fixture(root)
     with process(WM, root), process(SETTINGS, root):
@@ -220,6 +248,9 @@ def run(root):
             for page in PAGES:
                 ui.page(settings, page)
                 ui.shot(settings, page.lower())
+            return
+        check_modal_exposure(ui, settings)
+        if os.environ.get('KOHIKO_SETTINGS_EXPOSURE_ONLY') == '1':
             return
         ui.page(settings, 'Bar')
         ui.shot(settings, 'bar')
@@ -268,8 +299,32 @@ def run(root):
               flush=True)
 
         right = settings.get_geometry().width - 100
+        def black_fraction(image, box=None):
+            crop = image.crop(box) if box else image
+            total = crop.width * crop.height
+            if total == 0:
+                return 0.0
+            pixels_iter = crop.get_flattened_data() if hasattr(crop, 'get_flattened_data') else crop.getdata()
+            dark = sum(1 for r, g, b in pixels_iter if r <= 2 and g <= 2 and b <= 2)
+            return dark / total
+
+        def assert_parent_rendered(label):
+            g = settings.get_geometry()
+            img = ui.pixels(settings)
+            # Check exposed sidebar & top bar strips for black corruption regions.
+            sidebar_bf = black_fraction(img, (4, 4, 160, g.height - 4))
+            topbar_bf = black_fraction(img, (190, 4, g.width - 16, 40))
+            assert sidebar_bf < 0.05, f"{label}: Settings sidebar corrupted (black_frac={sidebar_bf:.3f})"
+            assert topbar_bf < 0.05, f"{label}: Settings top bar corrupted (black_frac={topbar_bf:.3f})"
+            # Also confirm bottom Reset/Save bar is painted.
+            bottom_bf = black_fraction(img, (190, g.height - 48, g.width - 16, g.height - 4))
+            assert bottom_bf < 0.05, f"{label}: Settings bottom bar corrupted (black_frac={bottom_bf:.3f})"
+
+        assert_parent_rendered('input page before dialogs')
+
         ui.click(settings, right, 337)
         switching = ui.await_window('Layout switching shortcut')
+        assert_parent_rendered('layout switching dialog open')
         ui.type('grp:ctrl_shift_toggle')
         ui.shot(switching, 'layout-switching')
         ui.choose(switching, 0, True)
@@ -279,23 +334,76 @@ def run(root):
         assert 'compose:ralt' in sp.check_output(['setxkbmap', '-query'], text=True)
         ui.click(settings, right, 231)
         mouse = ui.await_window('Edit shortcut')
+        assert_parent_rendered('mouse binding dialog open')
         ui.shot(mouse, 'mouse-binding')
         ui.click(mouse, 440, 98)
         button = ui.await_window('Mouse button')
+        assert_parent_rendered('nested mouse button dialog open')
         ui.choose(button, 1)
         wait('mouse selection closed', lambda: ui.window('Mouse button') is None)
         ui.click(mouse, 487, 221)
         wait('mouse editor closed', lambda: ui.window('Edit shortcut') is None)
 
-        ui.click(settings, 356, 402)
-        bindings = ui.await_window('Keyboard shortcuts')
-        ui.shot(bindings, 'keyboard-bindings')
-        ui.type('Lock screen')
-        ui.choose(bindings, 0, True)
+        # Scroll down the Input page to verify grouped native shortcuts appear directly
+        # (no separate "Manage shortcuts" button or modal list).
+        settings_g = settings.get_geometry()
+        settings.warp_pointer(settings_g.width // 2, settings_g.height // 2)
+        ui.display.sync()
+        for _ in range(5):
+            ui.display.xtest_fake_input(X.ButtonPress, 5)
+            ui.display.xtest_fake_input(X.ButtonRelease, 5)
+        ui.display.sync()
+        time.sleep(.1)
+        ui.shot(settings, 'settings-input-shortcuts')
+        assert_parent_rendered('input page scrolled to native shortcuts')
+
+        # Verify "Open emoji picker" is discoverable via global Settings search.
+        ui.replace(settings, settings_g.width - 100, 24, 'emoji picker')
+        time.sleep(.12)
+        ui.shot(settings, 'settings-search-emoji')
+        assert_parent_rendered('global search for emoji picker')
+
+        # Search "Lock screen" shortcut uniquely via global Settings search and open Edit shortcut.
+        ui.replace(settings, settings_g.width - 100, 24, 'Show the session lock screen')
+        time.sleep(.12)
+        ui.click(settings, settings_g.width // 2, 101)
         editor = ui.await_window('Edit shortcut')
+        time.sleep(.12)
+        assert_parent_rendered('Edit shortcut open over Settings')
+        if SHOTS:
+            SHOTS.mkdir(parents=True, exist_ok=True)
+            root_img = ui.pixels(ui.root)
+            sg = settings.get_geometry()
+            pad = 24
+            box = (max(0, sg.x - pad), max(0, sg.y - pad),
+                   min(root_img.width, sg.x + sg.width + pad), min(root_img.height, sg.y + sg.height + pad))
+            root_img.crop(box).save(SHOTS / 'settings-dialog-parent-ok.png')
+
+        # Test dragging dialog across parent & workspace switch while dialog is open.
+        eg = editor.get_geometry()
+        mod_sup = ui.display.keysym_to_keycode(XK.string_to_keysym('Super_L'))
+        ui.root.warp_pointer(eg.x + 80, eg.y + 40)
+        ui.display.sync()
+        ui.display.xtest_fake_input(X.KeyPress, mod_sup)
+        ui.display.xtest_fake_input(X.ButtonPress, 1)
+        ui.display.sync()
+        ui.root.warp_pointer(eg.x + 140, eg.y + 90)
+        ui.display.sync()
+        ui.display.xtest_fake_input(X.ButtonRelease, 1)
+        ui.display.xtest_fake_input(X.KeyRelease, mod_sup)
+        ui.display.sync()
+        time.sleep(.1)
+        assert_parent_rendered('after dragging Edit shortcut across parent')
+        ctl('dispatch', 'workspace', '2')
+        time.sleep(.1)
+        ctl('dispatch', 'workspace', '1')
+        time.sleep(.15)
+        assert_parent_rendered('after workspace switch with Edit shortcut open')
+
         ui.shot(editor, 'shortcut-editor')
         ui.click(editor, 436, 137)
         record = ui.await_window('Record shortcut')
+        assert_parent_rendered('nested Record shortcut open')
         ui.shot(record, 'shortcut-record')
         ui.shortcut('Super_L', 'd')
         wait('capture released on key release', lambda: ui.window('Record shortcut') is None)
@@ -315,15 +423,18 @@ def run(root):
         wait('new shortcut captured', lambda: ui.window('Record shortcut') is None)
         ui.click(editor, 482, 221)
         wait('shortcut editor closed', lambda: ui.window('Edit shortcut') is None)
+        # Clear global search and return to normal state.
+        ui.replace(settings, settings_g.width - 100, 24, '')
         ui.shortcut('Control_L', 's')
         wait('recorded key saved', lambda: 'bind=F8 lock' in config.read_text())
         assert 'mouse.swap=SUPER+BTN2' in config.read_text()
         assert 'SAMPLE=value echo "preserved arguments"' in config.read_text()
+        # A saved file is visible before the WM has finished rebuilding X grabs.
+        assert ctl('reload') == 'ok'
         ui.shortcut('Super_L', 'd')
         wait('existing WM keyboard shortcut still active', lambda: json.loads(ctl('launcher'))['open'])
         ctl('dispatch', 'launcher_toggle')
         wait('launcher closed before mouse test', lambda: not json.loads(ctl('launcher'))['open'])
-        assert ctl('reload') == 'ok'
         original = settings.get_geometry()
         mod = ui.display.keysym_to_keycode(XK.string_to_keysym('Super_L'))
         ui.display.xtest_fake_input(X.MotionNotify, x=original.x + 350, y=original.y + 96)
@@ -339,7 +450,7 @@ def run(root):
             ui.display.xtest_fake_input(X.ButtonRelease, 2)
             ui.display.xtest_fake_input(X.KeyRelease, mod)
             ui.display.sync()
-        print('PASS: mouse selection, keyboard capture, conflict detection, cancellation and unchanged WM shortcuts', flush=True)
+        print('PASS: mouse selection, inline native shortcuts, global search, modal parent repaint, keyboard capture, conflict detection, cancellation and unchanged WM shortcuts', flush=True)
 
         ui.page(settings, 'Autostart')
         ui.shot(settings, 'autostart')

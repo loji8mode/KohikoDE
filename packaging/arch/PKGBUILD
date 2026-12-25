@@ -1,11 +1,11 @@
 # Maintainer: loji8mode
 pkgname=kohikode
-pkgver=1.0.0
+pkgver=1.1.0
 pkgrel=1
 pkgdesc='Lightweight X11 desktop environment built around a C++20 BSP window manager with Rules and Adaptive modes'
 arch=('x86_64')
 url='https://github.com/loji8mode/KohikoDE'
-license=('MIT' 'ISC')
+license=('MIT' 'ISC' 'Unicode-3.0')
 depends=(
     'cairo'
     'dbus'
@@ -24,6 +24,7 @@ depends=(
     'libxrandr'
     'libxss'
     'pam'
+    'pango'
     'pipewire'
     'shared-mime-info'
     'sqlite'
@@ -37,6 +38,8 @@ makedepends=(
 )
 optdepends=(
     'flameshot: default screenshot shortcut'
+    'noto-fonts-emoji: color emoji rendering in Emoji Picker and Notepad'
+    'libxtst: automatic X11 insertion from Emoji Picker into external apps'
     'bluez: Bluetooth backend support'
     'bluez-tools: headless bt-agent for kohiko-bt-agent.service'
     'networkmanager: Wi-Fi, Ethernet, and VPN control'

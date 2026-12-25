@@ -94,5 +94,17 @@ void KeyboardManager::HandleKeyPress(
         m_windowManager.Execute(binding->command);
 }
 
+void KeyboardManager::RegrabKey(unsigned int keycode)
+{
+    for (const Binding& binding : m_bindings)
+    {
+        if (binding.keycode == keycode)
+        {
+            for (unsigned int variant : m_connection.LockVariants(binding.modifiers))
+                m_connection.GrabKey(keycode, variant);
+        }
+    }
+}
+
 
 }

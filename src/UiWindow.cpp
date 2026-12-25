@@ -730,10 +730,60 @@ void UiWindow::Redraw()
     m_dirty = false;
 }
 
-// A transient dialog shares the parent's X connection. Leave the parent's
-// expose/configure events queued and keep serving clipboard requests.
+// Registry of ancestor windows whose Expose/ConfigureNotify events must be
+// serviced immediately while any nested RunModal() dialog loop is active.
+namespace
+{
+struct ModalParentEntry
+{
+    std::size_t token;
+    ::Window window;
+    std::function<void(const XEvent&)> handler;
+};
+thread_local std::vector<ModalParentEntry> g_modalParents;
+thread_local std::size_t g_nextModalParentToken = 1;
+}
+
+UiWindow::ScopedModalParent::ScopedModalParent(::Window window, std::function<void(const XEvent&)> handler)
+    : m_token(g_nextModalParentToken++)
+{
+    if (window != None && handler)
+        g_modalParents.push_back({m_token, window, std::move(handler)});
+}
+
+UiWindow::ScopedModalParent::~ScopedModalParent()
+{
+    std::erase_if(g_modalParents, [this](const ModalParentEntry& e) { return e.token == m_token; });
+}
+
+// A transient dialog shares the parent's X connection. Keep serving parent
+// clipboard requests AND forward Expose/ConfigureNotify to every active
+// ancestor window so parent surfaces never turn black while dialogs are open.
 void UiWindow::RunModal(::Window parent, EditClipboard& clipboard)
 {
+    ScopedModalParent selfGuard(m_window, [this](const XEvent& ev)
+    {
+        if (ev.type == Expose)
+        {
+            if (ev.xexpose.count == 0 && m_backing && m_width > 0 && m_height > 0)
+            {
+                if (m_dirty)
+                    Redraw();
+                else
+                {
+                    ClearClip();
+                    XCopyArea(m_display, m_backing, m_window, m_gc, 0, 0, m_width, m_height, 0, 0);
+                    XFlush(m_display);
+                }
+            }
+        }
+        else if (ev.type == ConfigureNotify)
+        {
+            XEvent copy = ev;
+            HandleEvent(copy);
+        }
+    });
+
     struct Windows
     {
         ::Window dialog, parent;
@@ -746,10 +796,19 @@ void UiWindow::RunModal(::Window parent, EditClipboard& clipboard)
         auto matches = [](Display*, XEvent* e, XPointer data) -> Bool
         {
             auto& ids = *reinterpret_cast<Windows*>(data);
-            return e->xany.window == ids.dialog ||
-                   (e->xany.window == ids.parent &&
-                    (e->type == ButtonPress || e->type == KeyPress || e->type == SelectionRequest ||
-                     e->type == SelectionClear || e->type == ClientMessage));
+            if (e->xany.window == ids.dialog)
+                return True;
+            if (e->xany.window == ids.parent &&
+                (e->type == ButtonPress || e->type == KeyPress || e->type == SelectionRequest ||
+                 e->type == SelectionClear || e->type == ClientMessage))
+                return True;
+            if (e->type == Expose || e->type == ConfigureNotify)
+            {
+                for (const auto& entry : g_modalParents)
+                    if (entry.window == e->xany.window)
+                        return True;
+            }
+            return False;
         };
         if (!XCheckIfEvent(m_display, &event, matches, reinterpret_cast<XPointer>(&windows)))
         {
@@ -758,6 +817,19 @@ void UiWindow::RunModal(::Window parent, EditClipboard& clipboard)
             if (poll(descriptors.data(), descriptors.size(), -1) > 0)
                 for (size_t i = 0; i < m_fdWatches.size(); ++i)
                     if (descriptors[i + 1].revents & POLLIN) m_fdWatches[i].callback();
+            continue;
+        }
+        if (event.xany.window != m_window && (event.type == Expose || event.type == ConfigureNotify))
+        {
+            for (auto it = g_modalParents.rbegin(); it != g_modalParents.rend(); ++it)
+            {
+                if (it->window == event.xany.window)
+                {
+                    auto handler = it->handler;
+                    handler(event);
+                    break;
+                }
+            }
             continue;
         }
         if (event.xany.window == parent)

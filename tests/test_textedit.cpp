@@ -58,5 +58,61 @@ int main()
     press(XK_z, ControlMask, true);
     require(text.empty());
     require(!edit.Insert(text, "\xff"));
-    std::cout << "Unicode selection, history, word movement, multiline and secret fields passed\n";
+
+    // Extended grapheme cluster tests (ZWJ family, flags, skin tone, VS16 heart, combining mark).
+    edit.Reset();
+    edit.multiline = true;
+    text.clear();
+    const std::string family = "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA7\xE2\x80\x8D\xF0\x9F\x91\xA6"; // 👨‍👩‍👧‍👦
+    const std::string ua = "\xF0\x9F\x87\xBA\xF0\x9F\x87\xA6"; // 🇺🇦
+    const std::string us = "\xF0\x9F\x87\xBA\xF0\x9F\x87\xB8"; // 🇺🇸
+    const std::string thumb = "\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD"; // 👍🏽
+    const std::string heart = "\xE2\x9D\xA4\xEF\xB8\x8F"; // ❤️
+    const std::string eacute = "e\xCC\x81"; // e + combining acute
+
+    edit.Insert(text, "a" + family + ua + us + thumb + heart + eacute + "z");
+    require(edit.caret == text.size());
+    press(XK_BackSpace); require(text == "a" + family + ua + us + thumb + heart + eacute);
+    press(XK_BackSpace); require(text == "a" + family + ua + us + thumb + heart);
+    press(XK_BackSpace); require(text == "a" + family + ua + us + thumb);
+    press(XK_BackSpace); require(text == "a" + family + ua + us);
+    press(XK_BackSpace); require(text == "a" + family + ua);
+    press(XK_BackSpace); require(text == "a" + family);
+    press(XK_BackSpace); require(text == "a");
+
+    edit.Reset();
+    text.clear();
+    edit.Insert(text, family + ua + thumb);
+    press(XK_Home);
+    require(edit.caret == 0);
+    press(XK_Right);
+    require(edit.caret == family.size());
+    press(XK_Right);
+    require(edit.caret == family.size() + ua.size());
+    press(XK_Right);
+    require(edit.caret == text.size());
+    press(XK_Left);
+    require(edit.caret == family.size() + ua.size());
+    press(XK_Delete);
+    require(text == family + ua);
+    press(XK_Home);
+    press(XK_Delete);
+    require(text == ua);
+
+    // Hangul jamo, Indic conjuncts, CRLF and multiline Pango caret boundaries.
+    const std::string hangul = "한";
+    const std::string conjunct = "क्ष";
+    edit.Reset();
+    text.clear();
+    edit.Insert(text, hangul + "\n" + conjunct);
+    press(XK_BackSpace);
+    require(text == hangul + "\n");
+    press(XK_BackSpace);
+    require(text == hangul);
+    press(XK_BackSpace);
+    require(text.empty());
+    require(PrevGraphemeBoundary("a\r\nb", 3) == 1);
+    require(NextGraphemeBoundary("a\r\nb", 1) == 3);
+
+    std::cout << "Unicode selection, grapheme clusters, history, word movement, multiline and secret fields passed\n";
 }

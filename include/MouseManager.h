@@ -60,6 +60,8 @@ public:
     // NumLock/CapsLock variants) on the root window.
     void Cancel(ManagedWindow* window);
 
+    bool MatchesMoveOrResize(const XButtonEvent& event) const;
+
     void Configure(
         const Config& config
     );
@@ -90,7 +92,9 @@ private:
         Swap,
         Move,
         Resize,
-        FloatingResize
+        FloatingResize,
+        NotepadMove,
+        NotepadResize
     };
 
     bool Matches(

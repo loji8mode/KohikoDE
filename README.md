@@ -1,8 +1,8 @@
 # KohikoDE Unified
 
-**Current version: 1.0.0** · [Official Website & Live Demo](https://loji8mode.github.io/kohikode-website/) · [Latest Release (`v1.0.0`)](https://github.com/loji8mode/KohikoDE/releases/tag/v1.0.0) · [Documentation](https://loji8mode.github.io/kohikode-website/#/docs)
+**Current version: 1.1.0** · [Official Website & Live Demo](https://loji8mode.github.io/kohikode-website/) · [Latest Release (`v1.0.0`)](https://github.com/loji8mode/KohikoDE/releases/tag/v1.0.0) · [Documentation](https://loji8mode.github.io/kohikode-website/#/docs)
 
-KohikoDE is a lightweight X11 desktop environment for Arch Linux built around a single C++20 BSP window manager with two placement modes (**Rules** and **Adaptive**). It includes a panel, XEmbed system tray, application launcher, file search, notepad, lock screen, clipboard keeper, compact desktop notifications, and native Settings, Audio, Network and Bluetooth applications.
+KohikoDE is a lightweight X11 desktop environment for Arch Linux built around a single C++20 BSP window manager with two placement modes (**Rules** and **Adaptive**). It includes a panel, XEmbed system tray, application launcher, file search, native Emoji Picker, persistent notepad, lock screen, clipboard keeper, compact desktop notifications, and native Settings, Audio, Network and Bluetooth applications.
 
 ## Choose a mode
 
@@ -20,7 +20,7 @@ general.window_management_mode=Adaptive
 windowrule=app:zen role:PictureInPicture mode:floating horizontal:right vertical:bottom
 ```
 
-The shipped bindings include Super+D for the launcher, Super+Space to float or tile, Super+F for fullscreen, Super+Shift+W for the rule chooser and Super+Shift+C for reload. Older profiles keep their own bindings. Use `kohikoctl dispatch choose_window` if the chooser has no shortcut.
+The shipped bindings include Super+D for the launcher, Super+H for the native Emoji Picker, Super+N for the notepad, Super+Arrow keys for directional window focus, Super+Space to float or tile, Super+F for fullscreen, Super+Shift+W for the rule chooser and Super+Shift+C for reload. Older profiles keep their own bindings. Use `kohikoctl dispatch choose_window` if the chooser has no shortcut.
 
 ## Window stacking and maximization
 
@@ -116,13 +116,24 @@ The clock sits at each output's horizontal center. **Kohiko Settings → Bar** h
 
 Right-click the Audio tray icon for the default output's volume and mute controls. Open Sound Settings for output and input selection and independent application playback controls. Audio, Bluetooth, and Network panels follow state changes while open. The lock screen centers its bold clock, date and password field as one group and chooses black or white text from the wallpaper behind each line. See the [Stage 6 report](docs/STAGE-6.md).
 
+## Emoji Picker and Notepad
+
+Press **Super+H** (configurable in **Kohiko Settings → Input**) to open the compact native Emoji Picker near the mouse pointer on the active monitor, clamped to the work area. It ships an offline Unicode 16.0 + CLDR dataset (`share/kohiko/emoji.tsv`, 4,171 entries) with English and Ukrainian search metadata, organized behind one icon-based category row: Recently used, Smileys & people, Animals & nature, Food & drink, Activities, Travel & places, Objects, Hearts & emoji symbols, Flags, Kaomoji & emoticons (multi-column layout), and Unicode symbols (11 columns).
+
+- Opening or hovering over the picker never steals keyboard focus. Click the search field explicitly to type EN/UK queries; focus-follows-mouse will not disrupt search input.
+- Clicking an item keeps the picker open for consecutive insertions and persists the bounded recently-used list locally (`emoji_recent`).
+- When Notepad is the target, items are inserted directly at its caret/selection. For external X11 apps that accept **Ctrl+V**, the picker sends paste only to the originally focused window. The bundled clipboard keeper preserves the prior supported clipboard formats and excludes the emoji from history. If the target lost focus or the clipboard cannot be preserved, the picker leaves it intact and reports why insertion stopped.
+- The picker stays open until you press **Escape** (handled via a targeted `XK_Escape` grab with auto-repeat suppression so one press closes only the picker without leaking to underlying windows). Session lock, logout, and shutdown safely dismiss it.
+
+Press **Super+N** to toggle the minimal floating Notepad scratchpad (`notepad.txt`). It renders UTF-8 text and color emoji with PangoCairo wrapping, supports grapheme-cluster cursor editing and vertical scrolling, moves and resizes via your configured `mouse.swap` / `mouse.resize` bindings (default **Super+LMB** / **Super+RMB**, normally at least `220×140`), and persists its geometry across restarts with automatic clamping if a saved monitor is disconnected. When both Notepad and Emoji Picker are open, the first **Escape** closes only the Emoji Picker.
+
 ## Screen sharing on X11
 
 Use the conferencing application's own picker for a monitor or a visible application window. In a direct X11 capture path the application controls selection, cursor and delivery. Kohiko's inactive workspaces unmap their windows. Continued live capture of those unmapped windows and workspace sources is unavailable in the current architecture. Direct X11 capture of a monitor can include the lock screen. See the [Stage 7.2 report](docs/STAGE-7.2.md) for the Telegram correction, off-screen tests and physical verification commands.
 
 ## Interactive Settings
 
-Use **Bar** to choose a clock or date preset with a live preview. **Input** lists installed XKB layouts and variants and edits shortcuts with separate modifier and key controls. **Autostart** can select installed applications, choose a workspace and stage changes for the next session. **Wallpaper** browses local images and manages output and workspace overrides. See the [Stage 6.1 report](docs/STAGE-6.1.md) for compatibility and physical review checks.
+Use **Bar** to choose a clock or date preset with a live preview. **Input** lists installed XKB layouts and variants and displays all native keyboard shortcuts (including unassigned actions and **Open emoji picker**) grouped directly on the main page, editable with the existing shortcut editor dialog while keeping **Advanced bindings** and **Restore defaults**. **Autostart** can select installed applications, choose a workspace and stage changes for the next session. **Wallpaper** browses local images and manages output and workspace overrides. See the [Stage 6.1 report](docs/STAGE-6.1.md) for compatibility and physical review checks.
 
 ## Notifications
 
@@ -144,7 +155,7 @@ Desktop cards size to the content and use compact optional icons and avatars. Se
 
 ## Build and stage on Arch
 
-Use a C++20 compiler, Make and pkgconf. The core needs libx11, libxext, libxft, fontconfig, imlib2, PAM, SQLite with FTS5 trigrams, GLib with gio-unix-2.0, librsvg with GdkPixbuf and Cairo with cairo-xlib. Use shared-mime-info and xdg-utils for desktop integration. Install libxrandr and libxss for output management and idle detection. D-Bus and libpipewire also enable all six device app and tray targets. Use a working X11 installation, fonts, NetworkManager, BlueZ and PipeWire with a session manager for hardware integration.
+Use a C++20 compiler, Make and pkgconf. The core needs libx11, libxext, libxft, fontconfig, imlib2, PAM, SQLite with FTS5 trigrams, GLib with gio-unix-2.0, librsvg with GdkPixbuf, Cairo with cairo-xlib, and PangoCairo. Install `noto-fonts-emoji` for color emoji rendering and `libxtst` (runtime `dlopen`) for external X11 Emoji Picker insertion. Use shared-mime-info and xdg-utils for desktop integration. Install libxrandr and libxss for output management and idle detection. D-Bus and libpipewire also enable all six device app and tray targets. Use a working X11 installation, fonts, NetworkManager, BlueZ and PipeWire with a session manager for hardware integration.
 
 ```sh
 make -j3 all

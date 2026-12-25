@@ -28,6 +28,7 @@ public:
     bool Connect();
 
     bool BecomeWindowManager();
+    bool HasDetectableAutoRepeat() const { return m_detectableAutoRepeat; }
 
     void Disconnect();
 
@@ -189,6 +190,7 @@ public:
 
     // Global grabs on the root window (keybinds, Super+drag).
     void GrabKey(unsigned int keycode, unsigned int modifiers);
+    void UngrabKey(unsigned int keycode, unsigned int modifiers);
 
     void GrabButtonOnRoot(unsigned int button, unsigned int modifiers, long eventMask);
 
@@ -317,6 +319,7 @@ private:
 
 private:
 
+    bool m_detectableAutoRepeat = false;
     Display* m_display = nullptr;
 
     ::Window m_root = 0;

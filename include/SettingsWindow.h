@@ -245,8 +245,7 @@ private:
     std::string KeyboardSwitchSummary(const Field& field) const;
     void ChangeKeyboardLayout(int index, int operation);
     int SettingsWorkspaceCount();
-    void DrawKeybindings(int x, int& y, int width);
-    void ManageKeybindings();
+    void DrawKeybindings(int x, int& y, int width, bool searching);
     void RestoreKeybindings();
     std::string KeybindingConflict(const RawBlockPanel& panel);
     void EditMouseBinding(Field& field);

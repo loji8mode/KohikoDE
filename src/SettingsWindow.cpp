@@ -7,6 +7,7 @@
 #include "SearchPaths.h"
 #include "UiTheme.h"
 #include "UiDrawing.h"
+#include "UiWindow.h"
 #include "UiIconCache.h"
 #include <fstream>
 #include <fcntl.h>
@@ -177,6 +178,8 @@ void SettingsWindow::ConfigureTheme(const Config& config)
     m_font.Load(m_display, m_screen, NativeFont(config, 14));
     m_boldFont.Load(m_display, m_screen, NativeFont(config, 14, "semibold"));
     m_titleFont.Load(m_display, m_screen, NativeFont(config, 21, "bold"));
+    if (m_window)
+        XSetWindowBackground(m_display, m_window, m_backgroundPixel);
 }
 
 bool SettingsWindow::Initialize()
@@ -566,6 +569,37 @@ namespace Kohiko
 
 void SettingsWindow::Run()
 {
+    UiWindow::ScopedModalParent modalParent(m_window, [this](const XEvent& ev)
+    {
+        if (ev.type == Expose)
+        {
+            if (ev.xexpose.count == 0)
+            {
+                if (m_frame && m_gc)
+                {
+                    XSetClipMask(m_display, m_gc, None);
+                    XCopyArea(m_display, m_frame, m_window, m_gc, 0, 0,
+                              m_geometry.width, m_geometry.height, 0, 0);
+                    XFlush(m_display);
+                }
+                else
+                {
+                    Redraw();
+                }
+            }
+        }
+        else if (ev.type == ConfigureNotify)
+        {
+            if (ev.xconfigure.width != m_geometry.width || ev.xconfigure.height != m_geometry.height)
+            {
+                if (m_frame) XFreePixmap(m_display, m_frame);
+                m_frame = 0;
+                m_geometry.width = ev.xconfigure.width;
+                m_geometry.height = ev.xconfigure.height;
+                Redraw();
+            }
+        }
+    });
     Redraw();
     int fd = -1;
     auto cache = SearchPaths::Cache();
@@ -2910,7 +2944,8 @@ void SettingsWindow::LayoutAndDrawContent(
     }
 
     if (NotificationsVisible()) DrawNotifications(x, y, width);
-    if (!searching && m_categories[m_selectedCategory].name == "Input") DrawKeybindings(x, y, width);
+    if (searching || m_categories[m_selectedCategory].name == "Input")
+        DrawKeybindings(x, y, width, searching);
 
     for (RawBlockPanel* panel : blocks)
     {

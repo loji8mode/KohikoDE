@@ -36,7 +36,13 @@ void EventDispatcher::Dispatch(
 
     if (m_windowManager.HandlePanelEvent(event)) return;
 
-    if (m_windowManager.LauncherView().EditEvent(event) || m_windowManager.NotepadView().EditEvent(event)) return;
+    if (m_windowManager.EmojiPickerView().HandleEvent(event)) return;
+
+    if (!(event.type == ButtonPress && !m_windowManager.IsLocked() &&
+          m_mouse.MatchesMoveOrResize(event.xbutton)))
+    {
+        if (m_windowManager.LauncherView().EditEvent(event) || m_windowManager.NotepadView().EditEvent(event)) return;
+    }
 
     switch (event.type)
     {
@@ -93,15 +99,15 @@ void EventDispatcher::Dispatch(
 
         case KeyPress:
 
-            // The Launcher/Notepad get first refusal on every key
-            // while either is open (see WindowManager::Manage()'s
-            // Super+Q hardening notes for why this is a plain
-            // conditional here and never an XGrabKeyboard) - only
-            // fall through to ordinary hotkey matching once neither
-            // is open.
+            // The Launcher/Notepad/Emoji Picker get first refusal on keys
+            // while open (see WindowManager::HandleModalKeyPress()).
             if (!m_windowManager.HandleModalKeyPress(event.xkey))
                 m_keyboard.HandleKeyPress(event.xkey);
 
+            break;
+
+        case KeyRelease:
+            m_windowManager.HandleKeyRelease(event.xkey);
             break;
 
         case ButtonPress:
@@ -119,7 +125,7 @@ void EventDispatcher::Dispatch(
         // Handled - either the bar's power button, or a click
         // landing inside the already-open PowerMenu itself.
     }
-    else if (event.xbutton.state & Mod4Mask)
+    else if (m_mouse.MatchesMoveOrResize(event.xbutton))
     {
         m_mouse.HandlePress(event.xbutton);
     }
