@@ -419,18 +419,58 @@ def run(root):
         ui.display.sync()
         ui.click(editor, 436, 137)
         ui.await_window('Record shortcut')
+        ui.key('F9')
+        wait('cancel test shortcut captured', lambda: ui.window('Record shortcut') is None)
+        ui.click(editor, 388, 221)  # Cancel button
+        wait('shortcut editor cancelled', lambda: ui.window('Edit shortcut') is None)
+        assert 'bind=F9 lock' not in config.read_text(), 'Cancel must not persist shortcut!'
+
+        # Reopen, record F8, and click Apply WITHOUT pressing main Settings Save / Ctrl+S.
+        # Unrelated pending mouse.swap=SUPER+BTN2 MUST NOT be committed yet!
+        ui.click(settings, settings_g.width // 2, 101)
+        editor = ui.await_window('Edit shortcut')
+        ui.click(editor, 436, 137)
+        ui.await_window('Record shortcut')
         ui.key('F8')
         wait('new shortcut captured', lambda: ui.window('Record shortcut') is None)
         ui.click(editor, 482, 221)
         wait('shortcut editor closed', lambda: ui.window('Edit shortcut') is None)
-        # Clear global search and return to normal state.
+        wait('shortcut persisted immediately on Apply without Settings Save',
+             lambda: 'bind=F8 lock' in config.read_text())
+        assert 'mouse.swap=SUPER+BTN2' not in config.read_text(), \
+            'Applying a keyboard shortcut must not commit unrelated pending Settings changes!'
+        assert 'SAMPLE=value echo "preserved arguments"' in config.read_text()
+        print('PASS: shortcut Apply immediately persists without Settings Save or committing unrelated edits', flush=True)
+
+        # Verify Emoji Picker shortcut also applies immediately & live WM binds it without manual reload!
+        ui.replace(settings, settings_g.width - 100, 24, 'emoji picker')
+        time.sleep(.12)
+        ui.click(settings, settings_g.width // 2, 101)
+        emoji_ed = ui.await_window('Edit shortcut')
+        ui.click(emoji_ed, 436, 137)
+        ui.await_window('Record shortcut')
+        ui.key('F7')
+        wait('emoji shortcut captured', lambda: ui.window('Record shortcut') is None)
+        ui.click(emoji_ed, 482, 221)
+        wait('emoji editor closed', lambda: ui.window('Edit shortcut') is None)
+        wait('emoji shortcut persisted immediately', lambda: 'bind=F7 emoji_toggle' in config.read_text())
+        ui.key('F7')
+        wait('live WM immediately responds to rebound F7 emoji shortcut',
+             lambda: json.loads(ctl('emoji'))['open'])
+        ui.key('Escape')
+        wait('emoji closed after F7 test', lambda: not json.loads(ctl('emoji'))['open'])
+        print('PASS: live WM rebound to F7 immediately on Apply without reload', flush=True)
+
+        # Clear global search and now save the unrelated pending mouse.swap change.
+        # Verify the newly saved keyboard shortcuts are NOT overwritten by a stale snapshot!
         ui.replace(settings, settings_g.width - 100, 24, '')
         ui.shortcut('Control_L', 's')
-        wait('recorded key saved', lambda: 'bind=F8 lock' in config.read_text())
-        assert 'mouse.swap=SUPER+BTN2' in config.read_text()
-        assert 'SAMPLE=value echo "preserved arguments"' in config.read_text()
-        # A saved file is visible before the WM has finished rebuilding X grabs.
-        assert ctl('reload') == 'ok'
+        wait('pending mouse.swap saved', lambda: 'mouse.swap=SUPER+BTN2' in config.read_text())
+        final_conf = config.read_text()
+        assert 'bind=F8 lock' in final_conf, 'Stale snapshot overwrote F8 lock!'
+        assert 'bind=F7 emoji_toggle' in final_conf, 'Stale snapshot overwrote F7 emoji_toggle!'
+        assert 'SAMPLE=value echo "preserved arguments"' in final_conf
+        print('PASS: subsequent Settings Save preserves immediately-applied shortcuts', flush=True)
         ui.shortcut('Super_L', 'd')
         wait('existing WM keyboard shortcut still active', lambda: json.loads(ctl('launcher'))['open'])
         ctl('dispatch', 'launcher_toggle')

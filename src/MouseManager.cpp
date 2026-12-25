@@ -58,7 +58,7 @@ void MouseManager::Configure(
 
 void MouseManager::Cancel(ManagedWindow* window)
 {
-    if (m_mode == DragMode::NotepadMove || m_mode == DragMode::NotepadResize)
+    if (m_mode == DragMode::NotepadMove || m_mode == DragMode::NotepadResize || m_mode == DragMode::EmojiMove)
         return;
     if (window != m_dragWindow)
         return;
@@ -66,6 +66,12 @@ void MouseManager::Cancel(ManagedWindow* window)
         m_windowManager.SetResizingCursor(false);
     m_mode = DragMode::Idle;
     m_dragWindow = nullptr;
+}
+
+void MouseManager::CancelEmojiDrag()
+{
+    if (m_mode == DragMode::EmojiMove)
+        m_mode = DragMode::Idle;
 }
 
 bool MouseManager::MatchesMoveOrResize(const XButtonEvent& event) const
@@ -80,6 +86,15 @@ void MouseManager::HandlePress(const XButtonEvent& event)
     if (m_mode != DragMode::Idle || (!move && !Matches(m_resizeBinding, event.state, event.button)))
         return;
     Point point{event.x_root, event.y_root};
+    if (move && m_windowManager.BeginEmojiPointerAction(event, point))
+    {
+        m_lastX = point.x;
+        m_lastY = point.y;
+        m_mode = DragMode::EmojiMove;
+        return;
+    }
+    if (!move && m_windowManager.IsPointOnEmojiPicker(point))
+        return;
     if (m_windowManager.BeginNotepadPointerAction(event, move, point))
     {
         m_lastX = point.x;
@@ -115,6 +130,13 @@ void MouseManager::HandlePress(const XButtonEvent& event)
 void MouseManager::HandleMotion(
     const XMotionEvent& event)
 {
+    if (m_mode == DragMode::EmojiMove)
+    {
+        m_windowManager.UpdateEmojiDrag({event.x_root, event.y_root});
+        m_lastX = event.x_root;
+        m_lastY = event.y_root;
+        return;
+    }
     if (m_mode == DragMode::NotepadMove)
     {
         m_windowManager.UpdateNotepadDrag({event.x_root, event.y_root});
@@ -174,7 +196,11 @@ void MouseManager::HandleMotion(
 void MouseManager::HandleRelease(
     const XButtonEvent& event)
 {
-    if (m_mode == DragMode::NotepadMove)
+    if (m_mode == DragMode::EmojiMove)
+    {
+        m_windowManager.EndEmojiDrag({event.x_root, event.y_root});
+    }
+    else if (m_mode == DragMode::NotepadMove)
     {
         m_windowManager.EndNotepadDrag({event.x_root, event.y_root});
     }

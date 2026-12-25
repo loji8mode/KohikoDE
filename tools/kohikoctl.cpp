@@ -61,6 +61,7 @@ void PrintUsage()
         "  kohikoctl notificationstatus  show the active notification provider status\n"
         "  kohikoctl notificationpreview show a notification preview\n"
         "  kohikoctl reloadnotifications apply saved notification preferences immediately\n"
+        "  kohikoctl reloadbindings       apply saved keyboard bindings immediately\n"
         "  kohikoctl reloadsearch         apply saved file search preferences immediately\n"
         "  kohikoctl reloadlauncher       re-scan applications/files for the native launcher\n"
         "  kohikoctl quit                 ask kohiko to exit\n"

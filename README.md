@@ -118,12 +118,12 @@ Right-click the Audio tray icon for the default output's volume and mute control
 
 ## Emoji Picker and Notepad
 
-Press **Super+H** (configurable in **Kohiko Settings → Input**) to open the compact native Emoji Picker near the mouse pointer on the active monitor, clamped to the work area. It ships an offline Unicode 16.0 + CLDR dataset (`share/kohiko/emoji.tsv`, 4,171 entries) with English and Ukrainian search metadata, organized behind one icon-based category row: Recently used, Smileys & people, Animals & nature, Food & drink, Activities, Travel & places, Objects, Hearts & emoji symbols, Flags, Kaomoji & emoticons (multi-column layout), and Unicode symbols (11 columns).
+Press **Super+H** (configurable in **Kohiko Settings → Input**) to open the compact native Emoji Picker in the top-right corner of the active monitor's work area (or at your last dragged position, saved in `emoji_geometry`). It renders through an off-screen double buffer for flicker-free interaction and ships an offline Unicode 16.0 + CLDR dataset (`share/kohiko/emoji.tsv`, 4,171 entries) with English and Ukrainian search metadata behind one icon-based category row: Recently used, Smileys & people, Animals & nature, Food & drink, Activities, Travel & places, Objects, Hearts & emoji symbols, Flags, Kaomoji & emoticons (multi-column layout), and Unicode symbols (11 columns).
 
-- Opening or hovering over the picker never steals keyboard focus. Click the search field explicitly to type EN/UK queries; focus-follows-mouse will not disrupt search input.
-- Clicking an item keeps the picker open for consecutive insertions and persists the bounded recently-used list locally (`emoji_recent`).
-- When Notepad is the target, items are inserted directly at its caret/selection. For external X11 apps that accept **Ctrl+V**, the picker sends paste only to the originally focused window. The bundled clipboard keeper preserves the prior supported clipboard formats and excludes the emoji from history. If the target lost focus or the clipboard cannot be preserved, the picker leaves it intact and reports why insertion stopped.
-- The picker stays open until you press **Escape** (handled via a targeted `XK_Escape` grab with auto-repeat suppression so one press closes only the picker without leaking to underlying windows). Session lock, logout, and shutdown safely dismiss it.
+- Move the popup anywhere with your configured floating-window move binding (`mouse.swap`, default **Super+LMB**). Its position persists across restarts and automatically recovers into an available monitor's work area if a monitor is disconnected or resized.
+- Navigate with **Left/Right/Up/Down** (respecting each category's layout, including variable-width kaomoji), **Home/End**, and **PageUp/PageDown**. Press **Down** from the search field to move into the grid, and **Up** from the first row to return to search. Click the search field explicitly to type EN/UK queries.
+- Left-clicking an item or pressing **Enter** copies its exact Unicode sequence to the system clipboard (kept persistent and recorded in history by `kohiko-clipboard`), updates the bounded recently-used list (`emoji_recent`), immediately closes the picker, and restores focus to the previous window.
+- Pressing **Escape** closes the picker without modifying the clipboard (handled via a targeted `XK_Escape` grab with auto-repeat suppression so one press closes only the picker without leaking to underlying windows). Clicking categories, the search field, or outside the picker keeps it open. Session lock, logout, and shutdown safely dismiss it.
 
 Press **Super+N** to toggle the minimal floating Notepad scratchpad (`notepad.txt`). It renders UTF-8 text and color emoji with PangoCairo wrapping, supports grapheme-cluster cursor editing and vertical scrolling, moves and resizes via your configured `mouse.swap` / `mouse.resize` bindings (default **Super+LMB** / **Super+RMB**, normally at least `220×140`), and persists its geometry across restarts with automatic clamping if a saved monitor is disconnected. When both Notepad and Emoji Picker are open, the first **Escape** closes only the Emoji Picker.
 
@@ -133,7 +133,7 @@ Use the conferencing application's own picker for a monitor or a visible applica
 
 ## Interactive Settings
 
-Use **Bar** to choose a clock or date preset with a live preview. **Input** lists installed XKB layouts and variants and displays all native keyboard shortcuts (including unassigned actions and **Open emoji picker**) grouped directly on the main page, editable with the existing shortcut editor dialog while keeping **Advanced bindings** and **Restore defaults**. **Autostart** can select installed applications, choose a workspace and stage changes for the next session. **Wallpaper** browses local images and manages output and workspace overrides. See the [Stage 6.1 report](docs/STAGE-6.1.md) for compatibility and physical review checks.
+Use **Bar** to choose a clock or date preset with a live preview. **Input** lists installed XKB layouts and variants and displays all native keyboard shortcuts (including unassigned actions and **Open emoji picker**) grouped directly on the main page; clicking **Apply** in the shortcut editor immediately saves and applies that shortcut without needing the main **Save** button (while keeping **Advanced bindings** and **Restore defaults**). **Autostart** can select installed applications, choose a workspace and stage changes for the next session. **Wallpaper** browses local images and manages output and workspace overrides. See the [Stage 6.1 report](docs/STAGE-6.1.md) for compatibility and physical review checks.
 
 ## Notifications
 
@@ -155,7 +155,7 @@ Desktop cards size to the content and use compact optional icons and avatars. Se
 
 ## Build and stage on Arch
 
-Use a C++20 compiler, Make and pkgconf. The core needs libx11, libxext, libxft, fontconfig, imlib2, PAM, SQLite with FTS5 trigrams, GLib with gio-unix-2.0, librsvg with GdkPixbuf, Cairo with cairo-xlib, and PangoCairo. Install `noto-fonts-emoji` for color emoji rendering and `libxtst` (runtime `dlopen`) for external X11 Emoji Picker insertion. Use shared-mime-info and xdg-utils for desktop integration. Install libxrandr and libxss for output management and idle detection. D-Bus and libpipewire also enable all six device app and tray targets. Use a working X11 installation, fonts, NetworkManager, BlueZ and PipeWire with a session manager for hardware integration.
+Use a C++20 compiler, Make and pkgconf. The core needs libx11, libxext, libxft, fontconfig, imlib2, PAM, SQLite with FTS5 trigrams, GLib with gio-unix-2.0, librsvg with GdkPixbuf, Cairo with cairo-xlib, and PangoCairo. Install `noto-fonts-emoji` for color emoji rendering. Use shared-mime-info and xdg-utils for desktop integration. Install libxrandr and libxss for output management and idle detection. D-Bus and libpipewire also enable all six device app and tray targets. Use a working X11 installation, fonts, NetworkManager, BlueZ and PipeWire with a session manager for hardware integration.
 
 ```sh
 make -j3 all

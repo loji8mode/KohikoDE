@@ -1,8 +1,10 @@
 #include "EmojiData.h"
 #include "EmojiPicker.h"
+#include "XConnection.h"
 
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 
@@ -95,31 +97,91 @@ int main()
     assert(reloaded.RecentTexts()[0] == "\xF0\x9F\x87\xBA\xF0\x9F\x87\xA6");
     std::filesystem::remove_all(tempDir);
 
-    // Pointer placement & edge clamping (single and secondary monitor).
+    // Top-right work-area placement & edge clamping (single, compact, secondary, negative coords).
     Rect mon1{0, 26, 1280, 694};
-    Rect p1 = EmojiPicker::PlaceNearPointer({200, 150}, mon1);
-    assert(p1.x >= mon1.x && p1.Right() <= mon1.Right());
-    assert(p1.y >= mon1.y && p1.Bottom() <= mon1.Bottom());
-    // Must open near pointer, not centered.
-    assert(std::abs(p1.x - 212) <= 2 && std::abs(p1.y - 168) <= 2);
+    Rect p1 = EmojiPicker::PlaceTopRight(mon1);
+    assert(p1.x >= mon1.x && p1.Right() + 2 * EmojiPicker::kBorderWidth <= mon1.Right());
+    assert(p1.y >= mon1.y && p1.Bottom() + 2 * EmojiPicker::kBorderWidth <= mon1.Bottom());
+    // Must be in the top-right corner of the work area (respecting bar top y=26 and margin=10).
+    assert(p1.x == mon1.Right() - EmojiPicker::kWidth - 2 * EmojiPicker::kBorderWidth - 10);
+    assert(p1.y == mon1.y + 10);
 
     Rect small{1280, 26, 300, 210};
-    Rect compact = EmojiPicker::PlaceNearPointer({1579, 235}, small);
+    Rect compact = EmojiPicker::PlaceTopRight(small);
     assert(compact.x >= small.x && compact.y >= small.y);
-    assert(compact.Right() + 2 <= small.Right() && compact.Bottom() + 2 <= small.Bottom());
+    assert(compact.Right() + 2 * EmojiPicker::kBorderWidth <= small.Right());
+    assert(compact.Bottom() + 2 * EmojiPicker::kBorderWidth <= small.Bottom());
 
-    // Near bottom-right corner flips inside monitor area.
-    Rect p2 = EmojiPicker::PlaceNearPointer({1270, 710}, mon1);
-    assert(p2.x >= mon1.x && p2.Right() <= mon1.Right());
-    assert(p2.y >= mon1.y && p2.Bottom() <= mon1.Bottom());
-
-    // Secondary monitor.
     Rect mon2{1920, 26, 1280, 774};
-    Rect p3 = EmojiPicker::PlaceNearPointer({3190, 790}, mon2);
-    assert(p3.x >= mon2.x && p3.Right() <= mon2.Right());
-    assert(p3.y >= mon2.y && p3.Bottom() <= mon2.Bottom());
+    Rect p2 = EmojiPicker::PlaceTopRight(mon2);
+    assert(p2.x == mon2.Right() - EmojiPicker::kWidth - 2 * EmojiPicker::kBorderWidth - 10);
+    assert(p2.y == mon2.y + 10);
+
+    // Negative monitor coordinates (e.g. left secondary monitor).
+    Rect negMon{-1920, 26, 1920, 1054};
+    Rect pNeg = EmojiPicker::PlaceTopRight(negMon);
+    assert(pNeg.x >= negMon.x && pNeg.Right() + 2 * EmojiPicker::kBorderWidth <= negMon.Right());
+    assert(pNeg.x == negMon.Right() - EmojiPicker::kWidth - 2 * EmojiPicker::kBorderWidth - 10);
+    assert(pNeg.y == negMon.y + 10);
+
+    // Position persistence & recovery (disconnected monitor, resolution shrink, negative coords, invalid file).
+    auto geomDirTemplate = (std::filesystem::temp_directory_path() / "kohiko-test-emoji-geom-XXXXXX").string();
+    assert(mkdtemp(geomDirTemplate.data()));
+    const auto geomDir = std::filesystem::path(geomDirTemplate);
+    const auto geomFile = geomDir / "emoji_geometry";
+    {
+        XConnection fakeConn;
+        EmojiPicker picker(fakeConn);
+        picker.SetGeometryPath(geomFile.string());
+
+        // No saved position -> top-right default on fallback monitor.
+        picker.EnsureVisible({{"DP-1", mon1}, {"DP-2", mon2}}, "DP-1", mon1);
+        assert(!picker.HasSavedPosition());
+        assert(picker.Geometry().x == p1.x && picker.Geometry().y == p1.y);
+        assert(picker.MonitorName() == "DP-1");
+
+        // Save position on negative-coordinate monitor.
+        picker.SetPosition({-500, 120}, "LEFT-1", true);
+        assert(picker.HasSavedPosition());
+        assert(std::filesystem::exists(geomFile));
+
+        // Reload into a fresh EmojiPicker and confirm exact negative-coordinate restoration.
+        EmojiPicker reloaded(fakeConn);
+        reloaded.SetGeometryPath(geomFile.string());
+        reloaded.EnsureVisible({{"LEFT-1", negMon}, {"DP-1", mon1}}, "DP-1", mon1);
+        assert(reloaded.HasSavedPosition());
+        assert(reloaded.Geometry().x == -500 && reloaded.Geometry().y == 120);
+        assert(reloaded.MonitorName() == "LEFT-1");
+
+        // Monitor shrinks so saved position falls partially off-edge -> clamped inside.
+        Rect shrunk{-600, 26, 600, 400};
+        reloaded.EnsureVisible({{"LEFT-1", shrunk}, {"DP-1", mon1}}, "DP-1", mon1);
+        assert(reloaded.Geometry().x >= shrunk.x);
+        assert(reloaded.Geometry().Right() + 2 * EmojiPicker::kBorderWidth <= shrunk.Right());
+        assert(reloaded.Geometry().y >= shrunk.y);
+        assert(reloaded.Geometry().Bottom() + 2 * EmojiPicker::kBorderWidth <= shrunk.Bottom());
+
+        // Saved monitor disconnected -> recovers cleanly to fallback top-right.
+        EmojiPicker disconnected(fakeConn);
+        disconnected.SetGeometryPath(geomFile.string());
+        disconnected.EnsureVisible({{"DP-1", mon1}}, "DP-1", mon1);
+        assert(disconnected.Geometry().x == p1.x && disconnected.Geometry().y == p1.y);
+        assert(disconnected.MonitorName() == "DP-1");
+
+        // Corrupt geometry file -> ignored safely, falls back to top-right.
+        {
+            std::ofstream out(geomFile);
+            out << "not-numbers here\n";
+        }
+        EmojiPicker corrupt(fakeConn);
+        corrupt.SetGeometryPath(geomFile.string());
+        corrupt.EnsureVisible({{"DP-1", mon1}}, "DP-1", mon1);
+        assert(!corrupt.HasSavedPosition());
+        assert(corrupt.Geometry().x == p1.x && corrupt.Geometry().y == p1.y);
+    }
+    std::filesystem::remove_all(geomDir);
 
     std::cout << "PASS: EmojiData loaded " << catalog.Size()
-              << " entries, EN/UK search, MRU persistence, edge & multi-monitor placement verified\n";
+              << " entries, EN/UK search, MRU persistence, top-right placement, persistence & recovery verified\n";
     return 0;
 }

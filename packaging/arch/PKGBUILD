@@ -39,7 +39,6 @@ makedepends=(
 optdepends=(
     'flameshot: default screenshot shortcut'
     'noto-fonts-emoji: color emoji rendering in Emoji Picker and Notepad'
-    'libxtst: automatic X11 insertion from Emoji Picker into external apps'
     'bluez: Bluetooth backend support'
     'bluez-tools: headless bt-agent for kohiko-bt-agent.service'
     'networkmanager: Wi-Fi, Ethernet, and VPN control'

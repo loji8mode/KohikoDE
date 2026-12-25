@@ -168,31 +168,33 @@ def run_suite():
             sp.run(['xdotool', 'type', '--clearmodifiers', '--delay', '35', '--',
                     'Привіт KohikoDE 1.1.0! Long wrapped line check for automatic Pango reflow.'], env=env, check=True)
             wait('typed text present', lambda: 'KohikoDE 1.1.0!' in np_state()['text'])
-            # Place Emoji Picker beside Notepad so both wrapped text and picker are visible.
-            d.screen().root.warp_pointer(min(1260, final_g['x'] + final_g['width'] + 20), max(40, final_g['y'] + 20))
-            d.sync()
+            # Open Emoji Picker beside Notepad, select an emoji (copy-and-close), then paste with Ctrl+V.
             send_key(d, 'h', ('Super_L',))
             est = wait('emoji open over notepad', lambda: json.loads(ctl('emoji')) if json.loads(ctl('emoji'))['open'] else None)
-            d.screen().root.warp_pointer(est['x'] + 32, est['y'] + 102)
-            d.sync()
-            xtest.fake_input(d, X.ButtonPress, 1)
-            xtest.fake_input(d, X.ButtonRelease, 1)
-            d.sync()
-            time.sleep(0.1)
             if SHOTS:
                 SHOTS.mkdir(parents=True, exist_ok=True)
+                time.sleep(0.06)
                 g = d.screen().root.get_geometry()
                 raw = d.screen().root.get_image(0, 0, g.width, g.height, X.ZPixmap, 0xffffff)
                 Image.frombytes('RGB', (g.width, g.height), raw.data, 'raw', 'BGRX').save(SHOTS / 'notepad-and-emoji.png')
-
-            # First Escape closes emoji, second closes notepad.
+            send_key(d, 'Return')
+            emoji_closed = wait('emoji closed on Enter', lambda: json.loads(ctl('emoji')) if not json.loads(ctl('emoji'))['open'] else None)
+            copied = emoji_closed['last_copied']
+            assert copied, emoji_closed
+            send_key(d, 'v', ('Control_L',))
+            wait('pasted emoji into notepad', lambda: copied in np_state()['text'])
+            # Verify Escape priority when both are open (first Escape closes emoji, second closes notepad).
+            send_key(d, 'h', ('Super_L',))
+            wait('emoji reopened over notepad', lambda: json.loads(ctl('emoji'))['open'])
             send_key(d, 'Escape')
             wait('emoji closed', lambda: not json.loads(ctl('emoji'))['open'])
+            assert np_state()['open']
             send_key(d, 'Escape')
             wait('notepad closed', lambda: not np_state()['open'])
             assert note_file.exists() and 'KohikoDE 1.1.0!' in note_file.read_text(encoding='utf-8')
+            assert copied in note_file.read_text(encoding='utf-8')
             saved_text = note_file.read_text(encoding='utf-8')
-            print('PASS: UTF-8 note + emoji saved on close', flush=True)
+            print('PASS: UTF-8 note + copied emoji pasted and saved on close', flush=True)
 
             # 4. Restart WM and verify geometry & text persistence!
             wm.terminate()

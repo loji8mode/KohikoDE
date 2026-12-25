@@ -129,7 +129,7 @@ target_link_libraries(kohiko-lock-fixture PRIVATE kohiko-wm-objects)
 
 target_include_directories(kohiko-wm-objects PUBLIC ${CMAKE_SOURCE_DIR}/include ${X11_INCLUDE_DIR})
 pkg_check_modules(SQLite REQUIRED IMPORTED_TARGET sqlite3)
-target_link_libraries(kohiko-wm-objects PUBLIC PkgConfig::SQLite PkgConfig::Rsvg PkgConfig::PangoCairo PkgConfig::Gio ${X11_LIBRARIES} PkgConfig::Xft PkgConfig::Imlib2 ${CMAKE_DL_LIBS})
+target_link_libraries(kohiko-wm-objects PUBLIC PkgConfig::SQLite PkgConfig::Rsvg PkgConfig::PangoCairo PkgConfig::Gio ${X11_LIBRARIES} PkgConfig::Xft PkgConfig::Imlib2)
 target_compile_options(kohiko-wm-objects PRIVATE -Wall -Wextra)
 
 # Multi-monitor geometry via XRandr, enabled only if it's actually
@@ -949,7 +949,7 @@ add_test(
 add_test(NAME LauncherFrames COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_launcher_frames.sh $<TARGET_FILE:kohiko>)
 add_executable(test_emoji_data tests/test_emoji_data.cpp src/EmojiData.cpp src/EmojiPicker.cpp src/TextEdit.cpp src/Font.cpp src/Config.cpp src/XConnection.cpp src/Xdg.cpp src/Utils.cpp src/Logger.cpp)
 target_include_directories(test_emoji_data PRIVATE ${CMAKE_SOURCE_DIR}/include ${X11_INCLUDE_DIR})
-target_link_libraries(test_emoji_data PRIVATE PkgConfig::PangoCairo PkgConfig::Gio PkgConfig::Xft ${X11_LIBRARIES} ${CMAKE_DL_LIBS})
+target_link_libraries(test_emoji_data PRIVATE PkgConfig::PangoCairo PkgConfig::Gio PkgConfig::Xft ${X11_LIBRARIES})
 add_test(NAME EmojiData COMMAND test_emoji_data)
 add_test(NAME EmojiPickerLive COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_emoji_picker_live.sh
     $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl> $<TARGET_FILE:kohiko-clipboard>)

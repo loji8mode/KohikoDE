@@ -148,9 +148,6 @@ public:
         incr_ = atom("INCR"); timestamp_ = atom("TIMESTAMP");
         saveTargets_ = atom("SAVE_TARGETS");
         captureProp_ = atom("_KOHIKO_CLIPBOARD_CAPTURE");
-        transientPaste_ = atom("_KOHIKO_TRANSIENT_PASTE");
-        preservePaste_ = atom("_KOHIKO_PRESERVE_CLIPBOARD");
-        restorePaste_ = atom("_KOHIKO_RESTORE_CLIPBOARD");
         compoundText_ = atom("COMPOUND_TEXT"); html_ = atom("text/html");
         multiple_ = atom("MULTIPLE");
 
@@ -182,7 +179,7 @@ public:
         if (!socketPath_.empty() && !listenSocket())
             std::fputs("kohiko-clipboard: history CLI unavailable; clipboard persistence still active\n", stderr);
         observedOwner_ = XGetSelectionOwner(display_, clipboard_);
-        if (observedOwner_ != None && observedOwner_ != window_ && !isTransientOwner(observedOwner_))
+        if (observedOwner_ != None && observedOwner_ != window_)
             beginCapture(observedOwner_);
         return true;
     }
@@ -314,9 +311,7 @@ private:
         observedOwner_ = owner;
         if (owner == window_) return;
         if (owner == None) {
-            const bool interruptedPaste = old != None && old == pasteRequestor_;
-            pasteRequestor_ = None;
-            if (old != None && old != window_ && (old == capturedOwner_ || interruptedPaste) &&
+            if (old != None && old != window_ && old == capturedOwner_ &&
                 !history_.empty() && XGetSelectionOwner(display_, clipboard_) == None) {
                 XSetSelectionOwner(display_, clipboard_, window_, CurrentTime);
                 XFlush(display_);
@@ -324,29 +319,11 @@ private:
             }
             return;
         }
-        if (isTransientOwner(owner)) return;
-        pasteRequestor_ = None;
         beginCapture(owner);
     }
 
-    bool isTransientOwner(Window owner) {
-        if (owner == None) return false;
-        Atom actual = None;
-        int format = 0;
-        unsigned long count = 0, rest = 0;
-        unsigned char* data = nullptr;
-        bool transient = false;
-        if (XGetWindowProperty(display_, owner, transientPaste_, 0, 1, False, XA_CARDINAL,
-                               &actual, &format, &count, &rest, &data) == Success &&
-            actual == XA_CARDINAL && format == 32 && count == 1 && data) {
-            transient = (*reinterpret_cast<unsigned long*>(data) == 1);
-        }
-        if (data) XFree(data);
-        return transient;
-    }
-
     struct Capture {
-        bool active = false; bool incr = false; bool queryingTargets = true; bool complete = false;
+        bool active = false; bool incr = false; bool queryingTargets = true;
         Window owner = None;
         Atom target = None;
         std::vector<Atom> queue;
@@ -362,7 +339,6 @@ private:
         capture_.owner = owner;
         capture_.item.source = owner;
         capturedOwner_ = None;
-        completeCapture_ = false;
         XConvertSelection(display_, clipboard_, targets_, captureProp_, window_, CurrentTime);
         XFlush(display_);
     }
@@ -429,7 +405,6 @@ private:
                     if (offered.erase(a)) capture_.queue.push_back(a);
                 for (Atom a : {targets_, timestamp_, multiple_, saveTargets_})
                     offered.erase(a);
-                capture_.complete = offered.empty() && !capture_.queue.empty();
             }
             if (capture_.queue.empty()) capture_.queue = {utf8_, plain_, string_};
             requestTarget(); return;
@@ -473,7 +448,6 @@ private:
             }
             if (!same) history_.insert(history_.begin(), std::move(item));
             capturedOwner_ = source;
-            completeCapture_ = capture_.complete && history_[0].formats.size() == capture_.queue.size();
             if (std::getenv("KOHIKO_CLIP_DEBUG")) std::fprintf(stderr,"captured owner %lx, bytes=%zu, still_owner=%lx\n", source, history_[0].size(), XGetSelectionOwner(display_, clipboard_));
             size_t size = 0;
             while (!history_.empty()) {
@@ -540,31 +514,6 @@ private:
                 XChangeProperty(display_, e.requestor, prop, XA_ATOM, 32, PropModeReplace,
                                 reinterpret_cast<unsigned char*>(supported), 2);
                 notify(e, prop);
-            } else if (e.target == preservePaste_) {
-                const auto owner = XGetSelectionOwner(display_, clipboard_);
-                const bool ready = !history_.empty() && (owner == window_ ||
-                    (owner != None && owner == capturedOwner_ && completeCapture_ && !capture_.active));
-                if (ready) {
-                    pasteRequestor_ = e.requestor;
-                    const unsigned long data = owner;
-                    XChangeProperty(display_, e.requestor, prop, XA_WINDOW, 32, PropModeReplace,
-                                    reinterpret_cast<const unsigned char*>(&data), 1);
-                }
-                notify(e, ready ? prop : None);
-            } else if (e.target == restorePaste_) {
-                // Check and restore together. A different app may have copied
-                // something while the picker was serving the temporary text.
-                XGrabServer(display_);
-                const auto owner = XGetSelectionOwner(display_, clipboard_);
-                const bool restore = pasteRequestor_ == e.requestor && !history_.empty() &&
-                    (owner == e.requestor || (owner == None && observedOwner_ == e.requestor));
-                if (restore) {
-                    XSetSelectionOwner(display_, clipboard_, window_, CurrentTime);
-                    observedOwner_ = window_;
-                }
-                if (pasteRequestor_ == e.requestor) pasteRequestor_ = None;
-                XUngrabServer(display_);
-                notify(e, restore ? prop : None);
             } else if (e.target == saveTargets_) {
                 Window owner = XGetSelectionOwner(display_, clipboard_);
                 if (owner == window_ && !history_.empty()) notify(e, prop);
@@ -572,7 +521,7 @@ private:
                     XSetSelectionOwner(display_, clipboard_, window_, CurrentTime);
                     XFlush(display_); observedOwner_ = window_;
                     notify(e, prop);
-                } else if (owner != None && !isTransientOwner(owner)) {
+                } else if (owner != None) {
                     savePending_ = e;
                     if (!capture_.active || capture_.owner != owner) beginCapture(owner);
                 } else notify(e, None);
@@ -654,10 +603,7 @@ private:
     Atom utf8_ = None, string_ = None, text_ = None, plain_ = None, plainAscii_ = None;
     Atom png_ = None, jpeg_ = None, bmp_ = None, uris_ = None, gnomeFiles_ = None;
     Atom incr_ = None, timestamp_ = None, saveTargets_ = None, captureProp_ = None;
-    Atom transientPaste_ = None, preservePaste_ = None, restorePaste_ = None;
     Atom compoundText_ = None, html_ = None, multiple_ = None;
-    Window pasteRequestor_ = None;
-    bool completeCapture_ = false;
     Window observedOwner_ = None, capturedOwner_ = None;
     Time lastTime_ = CurrentTime;
     std::optional<XSelectionRequestEvent> savePending_;

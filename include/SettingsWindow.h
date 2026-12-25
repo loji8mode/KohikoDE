@@ -246,6 +246,8 @@ private:
     void ChangeKeyboardLayout(int index, int operation);
     int SettingsWorkspaceCount();
     void DrawKeybindings(int x, int& y, int width, bool searching);
+    std::string ApplyKeyboardShortcut(const std::string& command, size_t index,
+                                      const std::string& currentShortcut, const std::string& newShortcut);
     void RestoreKeybindings();
     std::string KeybindingConflict(const RawBlockPanel& panel);
     void EditMouseBinding(Field& field);

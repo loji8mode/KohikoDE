@@ -263,6 +263,12 @@ public:
     void UpdateNotepadResize(const Point& cursor);
     void EndNotepadResize(const Point& cursor);
 
+    // Configurable move drag integration for the Emoji Picker popup.
+    bool IsPointOnEmojiPicker(const Point& cursor) const;
+    bool BeginEmojiPointerAction(const XButtonEvent& event, const Point& cursor);
+    void UpdateEmojiDrag(const Point& cursor);
+    void EndEmojiDrag(const Point& cursor);
+
     void SwapWindows(ManagedWindow* first, ManagedWindow* second);
     void ResizeWindow(ManagedWindow* window, int dx, int dy);
     void SetResizingCursor(bool resizing);
@@ -594,7 +600,6 @@ private:
     void CloseNotepad();
     void OpenEmojiPicker();
     void CloseEmojiPicker();
-    void HandleEmojiSelected(const std::string& utf8);
     void SetEmojiEscapeGrab(bool grabbed);
     void RestoreFocusAfterModal();
 
@@ -1114,9 +1119,11 @@ private:
     bool m_notepadDragging = false;
     bool m_notepadResizing = false;
 
-    // Emoji Picker insertion target & targeted global Escape grab state.
-    WindowID m_emojiTargetWindow = None;
-    bool m_emojiTargetIsNotepad = false;
+    // Emoji Picker move drag, focus return & targeted global Escape grab state.
+    bool m_emojiDragging = false;
+    WindowID m_focusBeforeEmoji = 0;
+    int m_emojiDragOffsetX = 0;
+    int m_emojiDragOffsetY = 0;
     bool m_emojiEscapeGrabbed = false;
     unsigned int m_emojiEscapeKeycode = 0;
     bool m_suppressEscapeUntilRelease = false;

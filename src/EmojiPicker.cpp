@@ -1,19 +1,24 @@
 #include "EmojiPicker.h"
 
+#include "AtomicFile.h"
 #include "Config.h"
+#include "Logger.h"
 #include "XConnection.h"
+#include "Xdg.h"
 
 #include <X11/Xatom.h>
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
 #include <cairo-xlib.h>
-#include <dlfcn.h>
 #include <pango/pangocairo.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <limits>
+#include <sstream>
 
 namespace Kohiko
 {
@@ -76,6 +81,11 @@ bool IsDarkTheme(const UiTheme& theme)
     return (r * 299 + g * 587 + b * 114) < 128000;
 }
 
+bool IsAsciiOnly(const std::string& text)
+{
+    return std::all_of(text.begin(), text.end(), [](unsigned char c) { return c < 128; });
+}
+
 } // namespace
 
 EmojiPicker::EmojiPicker(XConnection& connection)
@@ -87,19 +97,19 @@ EmojiPicker::EmojiPicker(XConnection& connection)
 EmojiPicker::~EmojiPicker()
 {
     ClearGlyphCache();
+    DestroyBackBuffer();
     Display* display = m_connection.GetDisplay();
     if (display)
     {
         if (m_xic) XDestroyIC(m_xic);
         if (m_xim) XCloseIM(m_xim);
-        if (m_surface) cairo_surface_destroy(m_surface);
+        if (m_gc) XFreeGC(display, m_gc);
         if (m_window) XDestroyWindow(display, m_window);
         if (m_clipWindow) XDestroyWindow(display, m_clipWindow);
     }
     if (m_uiFont) pango_font_description_free(m_uiFont);
     if (m_smallFont) pango_font_description_free(m_smallFont);
     if (m_emojiFont) pango_font_description_free(m_emojiFont);
-    if (m_xtstLib) dlclose(m_xtstLib);
 }
 
 void EmojiPicker::ClearGlyphCache()
@@ -110,8 +120,65 @@ void EmojiPicker::ClearGlyphCache()
     m_glyphMap.clear();
 }
 
+void EmojiPicker::DestroyBackBuffer()
+{
+    if (m_surface)
+    {
+        cairo_surface_destroy(m_surface);
+        m_surface = nullptr;
+    }
+    Display* d = m_connection.GetDisplay();
+    if (d && m_frame)
+    {
+        XFreePixmap(d, m_frame);
+        m_frame = 0;
+    }
+    m_frameW = 0;
+    m_frameH = 0;
+    m_frameValid = false;
+}
+
+void EmojiPicker::EnsureBackBuffer()
+{
+    Display* d = m_connection.GetDisplay();
+    if (!d || !m_window) return;
+    int w = std::max(1, m_geometry.width);
+    int h = std::max(1, m_geometry.height);
+    if (m_frame && m_surface && m_frameW == w && m_frameH == h)
+        return;
+
+    DestroyBackBuffer();
+    int screen = m_connection.Screen();
+    m_frame = XCreatePixmap(d, m_window, static_cast<unsigned int>(w), static_cast<unsigned int>(h),
+                            DefaultDepth(d, screen));
+    if (!m_frame)
+        return;
+    m_surface = cairo_xlib_surface_create(d, m_frame, DefaultVisual(d, screen), w, h);
+    m_frameW = w;
+    m_frameH = h;
+    m_frameValid = false;
+}
+
+void EmojiPicker::Present()
+{
+    Display* d = m_connection.GetDisplay();
+    if (!d || !m_window || !m_frame || !m_gc || !m_frameValid) return;
+    XCopyArea(d, m_frame, m_window, m_gc, 0, 0,
+              static_cast<unsigned int>(m_frameW), static_cast<unsigned int>(m_frameH), 0, 0);
+    XFlush(d);
+}
+
 void EmojiPicker::Configure(const Config& config)
 {
+    if (m_geometryPath.empty())
+        m_geometryPath = (Xdg::DataDir() / "emoji_geometry").string();
+
+    if (!m_positionLoaded)
+    {
+        LoadPosition();
+        m_positionLoaded = true;
+    }
+
     UiTheme newTheme = UiTheme::From(config);
     std::string newFont = NativeFont(config, 13);
     bool changed = !(newTheme == m_theme) || newFont != m_fontSpec;
@@ -133,8 +200,9 @@ void EmojiPicker::Configure(const Config& config)
         Display* d = m_connection.GetDisplay();
         XSetWindowBackground(d, m_window, m_theme.background);
         XSetWindowBorder(d, m_window, m_theme.border);
+        m_frameValid = false;
         if (m_open)
-            Redraw();
+            Redraw(true);
     }
 }
 
@@ -150,12 +218,8 @@ void EmojiPicker::EnsureWindow()
         m_targetsAtom = XInternAtom(d, "TARGETS", False);
         m_plainAtom = XInternAtom(d, "text/plain", False);
         m_plainUtf8Atom = XInternAtom(d, "text/plain;charset=utf-8", False);
+        m_textAtom = XInternAtom(d, "TEXT", False);
         m_timestampAtom = XInternAtom(d, "TIMESTAMP", False);
-        m_savePropAtom = XInternAtom(d, "_KOHIKO_EMOJI_SAVED_CLIP", False);
-        m_transientAtom = XInternAtom(d, "_KOHIKO_TRANSIENT_PASTE", False);
-        m_managerAtom = XInternAtom(d, "CLIPBOARD_MANAGER", False);
-        m_preserveAtom = XInternAtom(d, "_KOHIKO_PRESERVE_CLIPBOARD", False);
-        m_restoreAtom = XInternAtom(d, "_KOHIKO_RESTORE_CLIPBOARD", False);
     }
 
     if (!m_uiFont) m_uiFont = MakePangoFont(m_fontSpec.empty() ? "Noto Sans, sans-serif" : m_fontSpec, 13);
@@ -170,7 +234,6 @@ void EmojiPicker::EnsureWindow()
         m_clipWindow = XCreateWindow(d, m_connection.Root(), -30, -30, 1, 1, 0,
                                      DefaultDepth(d, screen), InputOutput,
                                      DefaultVisual(d, screen), CWOverrideRedirect, &attrs);
-        XSelectInput(d, m_clipWindow, PropertyChangeMask);
     }
 
     if (m_window) return;
@@ -179,23 +242,25 @@ void EmojiPicker::EnsureWindow()
     attrs.override_redirect = True;
     attrs.background_pixel = m_theme.background;
     attrs.border_pixel = m_theme.border;
-    attrs.event_mask = ExposureMask | KeyPressMask | KeyReleaseMask | ButtonPressMask | PointerMotionMask |
-                       LeaveWindowMask | EnterWindowMask;
+    attrs.event_mask = ExposureMask | StructureNotifyMask | KeyPressMask | KeyReleaseMask |
+                       ButtonPressMask | PointerMotionMask | LeaveWindowMask | EnterWindowMask;
 
     m_window = XCreateWindow(
         d,
         m_connection.Root(),
         m_geometry.x, m_geometry.y,
-        static_cast<unsigned int>(kWidth),
-        static_cast<unsigned int>(kHeight),
-        1,
+        static_cast<unsigned int>(std::max(1, m_geometry.width)),
+        static_cast<unsigned int>(std::max(1, m_geometry.height)),
+        kBorderWidth,
         DefaultDepth(d, screen),
         InputOutput,
         DefaultVisual(d, screen),
         CWOverrideRedirect | CWBackPixel | CWBorderPixel | CWEventMask,
         &attrs);
 
-    m_surface = cairo_xlib_surface_create(d, m_window, DefaultVisual(d, screen), kWidth, kHeight);
+    m_gc = XCreateGC(d, m_window, 0, nullptr);
+    XSetGraphicsExposures(d, m_gc, False);
+    EnsureBackBuffer();
 
     m_xim = XOpenIM(d, nullptr, nullptr, nullptr);
     if (m_xim)
@@ -209,28 +274,164 @@ void EmojiPicker::EnsureWindow()
     }
 }
 
-Rect EmojiPicker::PlaceNearPointer(const Point& pointer, const Rect& monitorWorkArea, int width, int height)
+Rect EmojiPicker::PlaceTopRight(const Rect& monitorWorkArea, int width, int height)
 {
-    const int margin = std::clamp(std::min(monitorWorkArea.width, monitorWorkArea.height) / 4, 0, 6);
-    width = std::clamp(width, 1, std::max(1, monitorWorkArea.width - 2 * margin - 2));
-    height = std::clamp(height, 1, std::max(1, monitorWorkArea.height - 2 * margin - 2));
-    int x = pointer.x + 12;
-    int y = pointer.y + 18;
-    if (x + width > monitorWorkArea.Right() - margin)
-        x = pointer.x - width - 12;
-    if (y + height > monitorWorkArea.Bottom() - margin)
-        y = pointer.y - height - 12;
+    const int margin = std::clamp(std::min(monitorWorkArea.width, monitorWorkArea.height) / 4, 0, 10);
+    const int borderTotal = 2 * kBorderWidth;
+    width = std::clamp(width, 1, std::max(1, monitorWorkArea.width - 2 * margin - borderTotal));
+    height = std::clamp(height, 1, std::max(1, monitorWorkArea.height - 2 * margin - borderTotal));
 
-    int minX = monitorWorkArea.x + margin;
-    int maxX = std::max(minX, monitorWorkArea.Right() - width - margin - 2);
-    int minY = monitorWorkArea.y + margin;
-    int maxY = std::max(minY, monitorWorkArea.Bottom() - height - margin - 2);
-    x = std::clamp(x, minX, maxX);
-    y = std::clamp(y, minY, maxY);
+    const int minX = monitorWorkArea.x + margin;
+    const int maxX = std::max(minX, monitorWorkArea.Right() - width - borderTotal - margin);
+    const int minY = monitorWorkArea.y + margin;
+    const int maxY = std::max(minY, monitorWorkArea.Bottom() - height - borderTotal - margin);
+
+    const int x = std::clamp(monitorWorkArea.Right() - width - borderTotal - margin, minX, maxX);
+    const int y = std::clamp(monitorWorkArea.y + margin, minY, maxY);
     return {x, y, width, height};
 }
 
-void EmojiPicker::Open(const Point& pointer, const Rect& monitorWorkArea)
+void EmojiPicker::SetGeometryPath(const std::string& path)
+{
+    m_geometryPath = path;
+    m_positionLoaded = false;
+    m_hasSavedPosition = false;
+    m_monitorName.clear();
+}
+
+void EmojiPicker::LoadPosition()
+{
+    if (m_geometryPath.empty()) return;
+    std::ifstream in(m_geometryPath);
+    if (!in) return;
+    std::string line;
+    if (!std::getline(in, line)) return;
+    std::istringstream iss(line);
+    long long x = 0, y = 0;
+    std::string mon;
+    if (!(iss >> x >> y))
+        return;
+    if (std::abs(x) > 100000 || std::abs(y) > 100000)
+        return;
+    if (iss >> mon && mon != "-")
+        m_monitorName = mon;
+    else
+        m_monitorName.clear();
+    m_geometry.x = static_cast<int>(x);
+    m_geometry.y = static_cast<int>(y);
+    m_geometry.width = kWidth;
+    m_geometry.height = kHeight;
+    m_hasSavedPosition = true;
+}
+
+void EmojiPicker::SavePosition()
+{
+    if (m_geometryPath.empty() || !m_hasSavedPosition) return;
+    std::string name = m_monitorName.empty() ? "-" : m_monitorName;
+    std::string data =
+        std::to_string(m_geometry.x) + " " +
+        std::to_string(m_geometry.y) + " " +
+        name + "\n";
+    if (!AtomicWrite(m_geometryPath, data))
+        Logger::Warning("Could not save Emoji Picker position");
+}
+
+void EmojiPicker::EnsureVisible(const std::vector<std::pair<std::string, Rect>>& monitors,
+                                const std::string& fallbackName, const Rect& fallbackWorkArea)
+{
+    if (m_geometryPath.empty())
+        m_geometryPath = (Xdg::DataDir() / "emoji_geometry").string();
+    if (!m_positionLoaded)
+    {
+        LoadPosition();
+        m_positionLoaded = true;
+    }
+
+    Rect next = m_geometry;
+    std::string nextMon = m_monitorName;
+
+    if (!m_hasSavedPosition)
+    {
+        next = PlaceTopRight(fallbackWorkArea);
+        nextMon = fallbackName;
+    }
+    else
+    {
+        const std::pair<std::string, Rect>* target = nullptr;
+        if (!m_monitorName.empty())
+        {
+            for (const auto& m : monitors)
+            {
+                if (m.first == m_monitorName)
+                {
+                    target = &m;
+                    break;
+                }
+            }
+        }
+        if (!target)
+        {
+            Point center(m_geometry.x + kWidth / 2, m_geometry.y + kHeight / 2);
+            for (const auto& m : monitors)
+            {
+                if (m.second.Contains(center))
+                {
+                    target = &m;
+                    break;
+                }
+            }
+        }
+
+        if (target)
+        {
+            const Rect& area = target->second;
+            const int borderTotal = 2 * kBorderWidth;
+            next.width = std::clamp(kWidth, 1, std::max(1, area.width - borderTotal));
+            next.height = std::clamp(kHeight, 1, std::max(1, area.height - borderTotal));
+            next = next.ClampedTo(area, kBorderWidth);
+            nextMon = target->first;
+        }
+        else
+        {
+            // Saved monitor disconnected or position fell off all outputs:
+            // recover cleanly to the active monitor's top-right work area.
+            next = PlaceTopRight(fallbackWorkArea);
+            nextMon = fallbackName;
+        }
+    }
+
+    const bool resized = (next.width != m_geometry.width || next.height != m_geometry.height);
+    const bool moved = (next.x != m_geometry.x || next.y != m_geometry.y);
+    m_geometry = next;
+    m_monitorName = nextMon;
+
+    if (m_window && (moved || resized))
+    {
+        m_connection.MoveResizeWindow(m_window, m_geometry);
+        if (resized)
+        {
+            EnsureBackBuffer();
+            if (m_open)
+                Redraw(true);
+        }
+    }
+}
+
+void EmojiPicker::SetPosition(const Point& topLeft, const std::string& monitorName, bool persist)
+{
+    m_geometry.x = topLeft.x;
+    m_geometry.y = topLeft.y;
+    if (!monitorName.empty())
+        m_monitorName = monitorName;
+    m_hasSavedPosition = true;
+
+    if (m_window)
+        m_connection.MoveResizeWindow(m_window, m_geometry);
+    if (persist)
+        SavePosition();
+}
+
+void EmojiPicker::Open()
 {
     m_catalog.EnsureLoaded();
     EnsureWindow();
@@ -242,6 +443,7 @@ void EmojiPicker::Open(const Point& pointer, const Rect& monitorWorkArea)
         return;
     }
 
+    m_keyboardFocused = true;
     m_searchFocused = false;
     m_hoverCategory = -1;
     m_hoverCell = -1;
@@ -249,38 +451,31 @@ void EmojiPicker::Open(const Point& pointer, const Rect& monitorWorkArea)
     RebuildLayout();
 
     Display* d = m_connection.GetDisplay();
-    Reposition(pointer, monitorWorkArea);
-    m_open = true;
     XSetWindowBackground(d, m_window, m_theme.background);
     XSetWindowBorder(d, m_window, m_theme.border);
+    m_connection.MoveResizeWindow(m_window, m_geometry);
+    EnsureBackBuffer();
+
+    m_open = true;
+    // Compose the complete frame off-screen BEFORE mapping so the popup never
+    // flashes blank or partially drawn on first presentation.
+    Redraw(/*present=*/false);
     m_connection.MapWindow(m_window);
     m_connection.Raise(m_window);
-    Redraw();
+    Present();
 }
 
 void EmojiPicker::Close()
 {
     if (!m_open) return;
     m_open = false;
-    CancelPastes();
+    m_keyboardFocused = false;
     m_searchFocused = false;
     m_hoverCategory = -1;
     m_hoverCell = -1;
     m_searchClip.Cancel();
     if (m_xic) XUnsetICFocus(m_xic);
     if (m_window) m_connection.UnmapWindow(m_window);
-}
-
-void EmojiPicker::Reposition(const Point& pointer, const Rect& monitorWorkArea)
-{
-    const auto geometry = PlaceNearPointer(pointer, monitorWorkArea);
-    if (geometry == m_geometry)
-        return;
-    m_geometry = geometry;
-    m_connection.MoveResizeWindow(m_window, m_geometry);
-    cairo_xlib_surface_set_size(m_surface, m_geometry.width, m_geometry.height);
-    if (m_open)
-        Redraw();
 }
 
 void EmojiPicker::Raise()
@@ -293,23 +488,40 @@ void EmojiPicker::SetSearchFocused(bool focused)
 {
     if (m_searchFocused == focused) return;
     m_searchFocused = focused;
+    if (focused)
+        m_keyboardFocused = true;
     if (m_xic)
     {
         if (focused) XSetICFocus(m_xic);
         else XUnsetICFocus(m_xic);
     }
-    if (m_open) Redraw();
+    if (m_open) Redraw(true);
 }
 
-void EmojiPicker::ClearSearchFocus()
+void EmojiPicker::SetKeyboardFocused(bool focused)
 {
-    SetSearchFocused(false);
+    if (m_keyboardFocused == focused && (focused || !m_searchFocused))
+        return;
+    m_keyboardFocused = focused;
+    if (!focused)
+    {
+        m_searchFocused = false;
+        if (m_xic) XUnsetICFocus(m_xic);
+    }
+    if (m_open) Redraw(true);
 }
 
 int EmojiPicker::MeasureTextPx(const std::string& text, int fontPx)
 {
-    if (!m_surface || text.empty()) return 0;
-    cairo_t* cr = cairo_create(m_surface);
+    if (text.empty()) return 0;
+    cairo_surface_t* scratch = nullptr;
+    cairo_surface_t* target = m_surface;
+    if (!target)
+    {
+        scratch = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
+        target = scratch;
+    }
+    cairo_t* cr = cairo_create(target);
     PangoLayout* layout = pango_cairo_create_layout(cr);
     auto* desc = MakePangoFont(m_fontSpec.empty() ? "Noto Sans, sans-serif" : m_fontSpec, fontPx);
     pango_layout_set_font_description(layout, desc);
@@ -319,6 +531,7 @@ int EmojiPicker::MeasureTextPx(const std::string& text, int fontPx)
     pango_font_description_free(desc);
     g_object_unref(layout);
     cairo_destroy(cr);
+    if (scratch) cairo_surface_destroy(scratch);
     return w;
 }
 
@@ -357,6 +570,8 @@ void EmojiPicker::RebuildLayout()
         m_maxColsInView = m_category == static_cast<int>(EmojiCategory::Symbols) ? kSymbolCols
                         : m_category == static_cast<int>(EmojiCategory::Kaomoji) ? 3
                                                                                  : kEmojiCols;
+        m_selectedCell = -1;
+        m_scrollY = 0;
         return;
     }
 
@@ -385,62 +600,134 @@ void EmojiPicker::RebuildLayout()
             y += cellH + gap;
         }
         m_contentHeight = y;
-        return;
     }
-
-    // Dynamic multi-column packing for Kaomoji (3-4 per row, never 1-column!),
-    // Recently Used, and mixed search results.
-    const int baseCols = kaomojiCat ? 4 : kEmojiCols;
-    const int unitW = (kGridW - gap * (baseCols - 1)) / baseCols;
-    int maxRowCols = 0;
-    int y = 0;
-    size_t i = 0;
-    while (i < m_displayItems.size())
+    else
     {
-        std::vector<size_t> row;
-        int x = 0;
-        int rowH = kaomojiCat ? kKaomojiCellH : kEmojiCellH;
+        // Dynamic multi-column packing for Kaomoji (3-4 per row, never 1-column!),
+        // Recently Used, and mixed search results.
+        const int baseCols = kaomojiCat ? 4 : kEmojiCols;
+        const int unitW = (kGridW - gap * (baseCols - 1)) / baseCols;
+        int maxRowCols = 0;
+        int y = 0;
+        size_t i = 0;
         while (i < m_displayItems.size())
         {
-            const auto& item = m_displayItems[i];
-            int wantW = unitW;
-            if (item.category == static_cast<int>(EmojiCategory::Kaomoji))
+            std::vector<size_t> row;
+            int x = 0;
+            int rowH = kaomojiCat ? kKaomojiCellH : kEmojiCellH;
+            while (i < m_displayItems.size())
             {
-                int textW = MeasureTextPx(item.text, 12) + 14;
-                if (kaomojiCat)
+                const auto& item = m_displayItems[i];
+                int wantW = unitW;
+                if (item.category == static_cast<int>(EmojiCategory::Kaomoji))
                 {
-                    // Pack 3-4 kaomoji per row, giving long kaomoji 2 slots so nothing clips.
-                    int slots = textW > unitW ? 2 : 1;
-                    if (textW > unitW * 2 + gap) slots = 3;
-                    if (slots > baseCols) slots = baseCols;
-                    wantW = slots * unitW + (slots - 1) * gap;
+                    int textW = MeasureTextPx(item.text, 12) + 14;
+                    if (kaomojiCat)
+                    {
+                        int slots = textW > unitW ? 2 : 1;
+                        if (textW > unitW * 2 + gap) slots = 3;
+                        if (slots > baseCols) slots = baseCols;
+                        wantW = slots * unitW + (slots - 1) * gap;
+                    }
+                    else
+                    {
+                        int minSlots = std::max(2, (textW + unitW - 1) / (unitW + gap));
+                        minSlots = std::min(minSlots, baseCols);
+                        wantW = minSlots * unitW + (minSlots - 1) * gap;
+                    }
                 }
-                else
+                else if (item.category == static_cast<int>(EmojiCategory::Symbols))
                 {
-                    int minSlots = std::max(2, (textW + unitW - 1) / (unitW + gap));
-                    minSlots = std::min(minSlots, baseCols);
-                    wantW = minSlots * unitW + (minSlots - 1) * gap;
+                    wantW = (kGridW - gap * (kSymbolCols - 1)) / kSymbolCols;
                 }
+                if (!row.empty() && x + wantW > kGridW)
+                    break;
+                int w = std::min(wantW, kGridW - x);
+                m_cells.push_back({i, {x, y, w, rowH}});
+                row.push_back(i);
+                x += w + gap;
+                ++i;
+                if (x + 28 > kGridW) break;
             }
-            else if (item.category == static_cast<int>(EmojiCategory::Symbols))
-            {
-                wantW = (kGridW - gap * (kSymbolCols - 1)) / kSymbolCols;
-            }
-            if (!row.empty() && x + wantW > kGridW)
-                break;
-            int w = std::min(wantW, kGridW - x);
-            m_cells.push_back({i, {x, y, w, rowH}});
-            row.push_back(i);
-            x += w + gap;
-            ++i;
-            if (x + 28 > kGridW) break;
+            maxRowCols = std::max(maxRowCols, static_cast<int>(row.size()));
+            m_rows.push_back(std::move(row));
+            y += rowH + gap;
         }
-        maxRowCols = std::max(maxRowCols, static_cast<int>(row.size()));
-        m_rows.push_back(std::move(row));
-        y += rowH + gap;
+        m_maxColsInView = std::max(1, maxRowCols);
+        m_contentHeight = y;
     }
-    m_maxColsInView = std::max(1, maxRowCols);
-    m_contentHeight = y;
+
+    m_selectedCell = m_cells.empty() ? -1 : 0;
+    m_scrollY = 0;
+}
+
+void EmojiPicker::EnsureSelectedVisible()
+{
+    if (m_selectedCell < 0 || m_selectedCell >= static_cast<int>(m_cells.size()))
+        return;
+    const Rect& r = m_cells[static_cast<size_t>(m_selectedCell)].rect;
+    int maxScroll = std::max(0, m_contentHeight - kGridH);
+    if (r.y < m_scrollY)
+        m_scrollY = r.y;
+    else if (r.Bottom() > m_scrollY + kGridH)
+        m_scrollY = r.Bottom() - kGridH;
+    m_scrollY = std::clamp(m_scrollY, 0, maxScroll);
+}
+
+bool EmojiPicker::FindCellRowCol(int cellIndex, size_t& outRow, size_t& outCol) const
+{
+    if (cellIndex < 0 || cellIndex >= static_cast<int>(m_cells.size()))
+        return false;
+    const size_t target = static_cast<size_t>(cellIndex);
+    for (size_t r = 0; r < m_rows.size(); ++r)
+    {
+        for (size_t c = 0; c < m_rows[r].size(); ++c)
+        {
+            if (m_rows[r][c] == target)
+            {
+                outRow = r;
+                outCol = c;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+int EmojiPicker::FindClosestInRow(size_t row, int targetCenterX) const
+{
+    if (row >= m_rows.size() || m_rows[row].empty())
+        return -1;
+    int bestCell = static_cast<int>(m_rows[row][0]);
+    int bestDist = std::numeric_limits<int>::max();
+    for (size_t cellIdx : m_rows[row])
+    {
+        int dist = std::abs(m_cells[cellIdx].rect.CenterX() - targetCenterX);
+        if (dist < bestDist)
+        {
+            bestDist = dist;
+            bestCell = static_cast<int>(cellIdx);
+        }
+    }
+    return bestCell;
+}
+
+void EmojiPicker::ActivateCell(int cellIndex)
+{
+    if (cellIndex < 0 || cellIndex >= static_cast<int>(m_cells.size()))
+        return;
+    const size_t itemIdx = m_cells[static_cast<size_t>(cellIndex)].itemIndex;
+    if (itemIdx >= m_displayItems.size())
+        return;
+    const std::string chosen = m_displayItems[itemIdx].text;
+    m_catalog.RecordRecent(chosen);
+    CopyToClipboard(chosen);
+    m_lastCopied = chosen;
+    m_lastAction = "copied";
+    if (m_onCloseRequest)
+        m_onCloseRequest();
+    else
+        Close();
 }
 
 cairo_surface_t* EmojiPicker::GetCellSurface(const std::string& text, int maxW, int maxH, int fontPx, bool emojiFont)
@@ -473,8 +760,6 @@ cairo_surface_t* EmojiPicker::GetCellSurface(const std::string& text, int maxW, 
 
     int lw = 0, lh = 0;
     pango_layout_get_pixel_size(layout, &lw, &lh);
-    // Pango already centers text within the (sw - 4) layout width when
-    // PANGO_ALIGN_CENTER is set; moving by (sw - lw)/2 double-centers it.
     double ox = 2.0;
     double oy = std::max(0.0, (sh - lh) * 0.5);
     cairo_move_to(cr, ox, oy);
@@ -498,20 +783,14 @@ cairo_surface_t* EmojiPicker::GetCellSurface(const std::string& text, int maxW, 
     return surf;
 }
 
-void EmojiPicker::SetStatus(const std::string& text, std::chrono::milliseconds ttl)
+void EmojiPicker::Redraw(bool present)
 {
-    m_status = text;
-    m_statusUntil = std::chrono::steady_clock::now() + ttl;
-    m_hasStatusDeadline = true;
-    if (m_open) Redraw();
-}
-
-void EmojiPicker::Redraw()
-{
-    if (!m_open || !m_surface) return;
+    if (!m_open || !m_window) return;
+    EnsureBackBuffer();
+    if (!m_surface || !m_frame) return;
 
     cairo_t* cr = cairo_create(m_surface);
-    cairo_scale(cr, double(m_geometry.width) / kWidth, double(m_geometry.height) / kHeight);
+    cairo_scale(cr, double(m_frameW) / kWidth, double(m_frameH) / kHeight);
     SetRgb(cr, m_theme.background);
     cairo_paint(cr);
 
@@ -521,7 +800,7 @@ void EmojiPicker::Redraw()
     cairo_set_line_width(cr, 1.0);
     cairo_stroke(cr);
 
-    // 1. Compact search field (accent border ONLY when explicitly focused).
+    // 1. Compact search field (accent border when explicitly focused).
     Rect searchRect{kPad, kSearchY, kWidth - 2 * kPad, kSearchH};
     RoundRect(cr, searchRect.x, searchRect.y, searchRect.width, searchRect.height, 7);
     SetRgb(cr, m_theme.field);
@@ -624,7 +903,18 @@ void EmojiPicker::Redraw()
             if (cy > kGridH) break;
             int sx = kPad + cell.rect.x;
             int sy = kGridY + cy;
-            if (static_cast<int>(idx) == m_hoverCell)
+            const bool isSelected = static_cast<int>(idx) == m_selectedCell;
+            const bool isHovered = static_cast<int>(idx) == m_hoverCell;
+            if (isSelected)
+            {
+                RoundRect(cr, sx + 0.75, sy + 0.75, cell.rect.width - 1.5, cell.rect.height - 1.5, 6);
+                SetRgb(cr, m_theme.surfaceActive);
+                cairo_fill_preserve(cr);
+                SetRgb(cr, m_theme.accent);
+                cairo_set_line_width(cr, m_keyboardFocused && !m_searchFocused ? 1.5 : 1.0);
+                cairo_stroke(cr);
+            }
+            else if (isHovered)
             {
                 RoundRect(cr, sx, sy, cell.rect.width, cell.rect.height, 6);
                 SetRgb(cr, m_theme.surfaceHover);
@@ -662,13 +952,13 @@ void EmojiPicker::Redraw()
     cairo_rectangle(cr, kPad, kHeight - kHintH - 2, kWidth - 2 * kPad, 1);
     cairo_fill(cr);
 
-    std::string footer = "Esc to close";
-    if (m_hasStatusDeadline && std::chrono::steady_clock::now() < m_statusUntil && !m_status.empty())
-        footer = m_status;
-    else if (m_hoverCell >= 0 && m_hoverCell < static_cast<int>(m_cells.size()))
-        footer = m_displayItems[m_cells[m_hoverCell].itemIndex].enName;
+    std::string footer = "Enter copy · Esc close";
+    if (m_hoverCell >= 0 && m_hoverCell < static_cast<int>(m_cells.size()))
+        footer = m_displayItems[m_cells[static_cast<size_t>(m_hoverCell)].itemIndex].enName;
     else if (m_hoverCategory >= 0 && m_hoverCategory < catCount)
         footer = cats[m_hoverCategory].tooltip;
+    else if (m_selectedCell >= 0 && m_selectedCell < static_cast<int>(m_cells.size()))
+        footer = m_displayItems[m_cells[static_cast<size_t>(m_selectedCell)].itemIndex].enName;
 
     PangoLayout* foot = pango_cairo_create_layout(cr);
     pango_layout_set_font_description(foot, m_smallFont);
@@ -684,94 +974,190 @@ void EmojiPicker::Redraw()
 
     cairo_destroy(cr);
     cairo_surface_flush(m_surface);
-    XFlush(m_connection.GetDisplay());
+    m_frameValid = true;
+    if (present)
+        Present();
 }
 
 void EmojiPicker::HandleExpose()
 {
-    Redraw();
+    if (!m_open) return;
+    if (m_frameValid && m_frame)
+        Present();
+    else
+        Redraw(true);
 }
 
 bool EmojiPicker::HandleKeyPress(const XKeyEvent& event)
 {
-    if (!m_open || !m_searchFocused) return false;
+    if (!m_open || !m_keyboardFocused) return false;
     auto key = EditKey::Lookup(m_xic, event);
     if (key.sym == XK_Escape) return false; // handled by WindowManager global Escape path
-    if (key.sym == XK_Return || key.sym == XK_KP_Enter) return true;
-    bool changed = m_searchEdit.Key(m_query, key, event, m_searchClip);
-    if (changed)
+
+    if (m_searchFocused)
     {
-        RebuildItems();
-        RebuildLayout();
+        if (key.sym == XK_Down)
+        {
+            if (!m_cells.empty())
+            {
+                if (m_selectedCell < 0 || m_selectedCell >= static_cast<int>(m_cells.size()))
+                    m_selectedCell = 0;
+                SetSearchFocused(false);
+                EnsureSelectedVisible();
+                Redraw(true);
+            }
+            return true;
+        }
+        if (key.sym == XK_Up)
+            return true;
+        if (key.sym == XK_Return || key.sym == XK_KP_Enter)
+        {
+            if (m_selectedCell >= 0 && m_selectedCell < static_cast<int>(m_cells.size()))
+                ActivateCell(m_selectedCell);
+            return true;
+        }
+        bool changed = m_searchEdit.Key(m_query, key, event, m_searchClip);
+        if (changed)
+        {
+            RebuildItems();
+            RebuildLayout();
+        }
+        Redraw(true);
+        return true;
     }
-    Redraw();
+
+    // Grid keyboard navigation mode.
+    if (key.sym == XK_Return || key.sym == XK_KP_Enter)
+    {
+        if (m_selectedCell >= 0 && m_selectedCell < static_cast<int>(m_cells.size()))
+            ActivateCell(m_selectedCell);
+        return true;
+    }
+
+    const int count = static_cast<int>(m_cells.size());
+    if (key.sym == XK_Left)
+    {
+        if (count > 0)
+        {
+            int next = (m_selectedCell < 0) ? 0 : std::max(0, m_selectedCell - 1);
+            if (next != m_selectedCell)
+            {
+                m_selectedCell = next;
+                EnsureSelectedVisible();
+                Redraw(true);
+            }
+        }
+        return true;
+    }
+    if (key.sym == XK_Right)
+    {
+        if (count > 0)
+        {
+            int next = (m_selectedCell < 0) ? 0 : std::min(count - 1, m_selectedCell + 1);
+            if (next != m_selectedCell)
+            {
+                m_selectedCell = next;
+                EnsureSelectedVisible();
+                Redraw(true);
+            }
+        }
+        return true;
+    }
+    if (key.sym == XK_Up)
+    {
+        size_t row = 0, col = 0;
+        if (count == 0 || !FindCellRowCol(m_selectedCell, row, col) || row == 0)
+        {
+            SetSearchFocused(true);
+            return true;
+        }
+        int cx = m_cells[static_cast<size_t>(m_selectedCell)].rect.CenterX();
+        int next = FindClosestInRow(row - 1, cx);
+        if (next >= 0 && next != m_selectedCell)
+        {
+            m_selectedCell = next;
+            EnsureSelectedVisible();
+            Redraw(true);
+        }
+        return true;
+    }
+    if (key.sym == XK_Down)
+    {
+        size_t row = 0, col = 0;
+        if (count > 0 && FindCellRowCol(m_selectedCell, row, col) && row + 1 < m_rows.size())
+        {
+            int cx = m_cells[static_cast<size_t>(m_selectedCell)].rect.CenterX();
+            int next = FindClosestInRow(row + 1, cx);
+            if (next >= 0 && next != m_selectedCell)
+            {
+                m_selectedCell = next;
+                EnsureSelectedVisible();
+                Redraw(true);
+            }
+        }
+        return true;
+    }
+    if (key.sym == XK_Home)
+    {
+        if (count > 0 && m_selectedCell != 0)
+        {
+            m_selectedCell = 0;
+            EnsureSelectedVisible();
+            Redraw(true);
+        }
+        return true;
+    }
+    if (key.sym == XK_End)
+    {
+        if (count > 0 && m_selectedCell != count - 1)
+        {
+            m_selectedCell = count - 1;
+            EnsureSelectedVisible();
+            Redraw(true);
+        }
+        return true;
+    }
+    if (key.sym == XK_Prior || key.sym == XK_Next)
+    {
+        size_t row = 0, col = 0;
+        if (count > 0 && FindCellRowCol(m_selectedCell, row, col))
+        {
+            int stepRows = std::max(1, kGridH / (kEmojiCellH + 4));
+            size_t targetRow = (key.sym == XK_Prior)
+                ? (row > static_cast<size_t>(stepRows) ? row - static_cast<size_t>(stepRows) : 0)
+                : std::min(m_rows.size() - 1, row + static_cast<size_t>(stepRows));
+            int cx = m_cells[static_cast<size_t>(m_selectedCell)].rect.CenterX();
+            int next = FindClosestInRow(targetRow, cx);
+            if (next >= 0 && next != m_selectedCell)
+            {
+                m_selectedCell = next;
+                EnsureSelectedVisible();
+                Redraw(true);
+            }
+        }
+        return true;
+    }
+
+    // Consume non-global keys while the picker holds keyboard focus so nothing
+    // leaks into the underlying application.
     return true;
 }
 
 bool EmojiPicker::HandleEvent(const XEvent& event)
 {
-    // Restoration may finish after the picker closes.
-    if (event.type == SelectionRequest && event.xselectionrequest.owner == m_clipWindow &&
+    // Standard CLIPBOARD serving persists after Close() until SelectionClear.
+    if (m_clipWindow && event.type == SelectionRequest &&
+        event.xselectionrequest.owner == m_clipWindow &&
         event.xselectionrequest.selection == m_clipboardAtom)
     {
-        const auto& request = event.xselectionrequest;
-        const bool serving = m_pastePhase == PastePhase::ServingPaste && m_currentPaste &&
-                             TargetHasFocus(m_currentPaste->target);
-        if (ReplySelectionRequest(request, serving ? m_currentPaste->text : std::string{}) &&
-            !m_pasteServed)
-        {
-            m_pasteServed = true;
-            m_pasteDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(80);
-            m_lastAction = "injected";
-        }
+        ReplySelectionRequest(event.xselectionrequest);
         return true;
     }
-    if (event.type == SelectionClear && event.xselectionclear.window == m_clipWindow &&
+    if (m_clipWindow && event.type == SelectionClear &&
+        event.xselectionclear.window == m_clipWindow &&
         event.xselectionclear.selection == m_clipboardAtom)
     {
-        if (m_pastePhase == PastePhase::ServingPaste)
-        {
-            m_pendingPastes.clear();
-            FinishPaste();
-        }
-        return true;
-    }
-    if (event.type == SelectionNotify && event.xselection.requestor == m_clipWindow &&
-        event.xselection.selection == m_managerAtom)
-    {
-        const auto& response = event.xselection;
-        if (m_pastePhase == PastePhase::PreservingClipboard && response.target == m_preserveAtom)
-        {
-            auto* d = m_connection.GetDisplay();
-            Atom type = None;
-            int format = 0;
-            unsigned long count = 0, left = 0;
-            unsigned char* data = nullptr;
-            if (response.property == m_savePropAtom &&
-                XGetWindowProperty(d, m_clipWindow, m_savePropAtom, 0, 1, True, XA_WINDOW,
-                                   &type, &format, &count, &left, &data) == Success &&
-                type == XA_WINDOW && format == 32 && count == 1 && !left && data &&
-                *reinterpret_cast<unsigned long*>(data) == m_previousClipboardOwner)
-            {
-                XFree(data);
-                BeginServingPaste();
-            }
-            else
-            {
-                if (data) XFree(data);
-                ExplainInsertion("Clipboard could not be preserved");
-                FinishPaste();
-            }
-        }
-        else if (m_pastePhase == PastePhase::RestoringClipboard && response.target == m_restoreAtom)
-        {
-            if (response.property == None)
-            {
-                m_pendingPastes.clear();
-                ExplainInsertion("Clipboard changed during paste");
-            }
-            FinishPaste();
-        }
+        m_ownsClipboard = false;
         return true;
     }
 
@@ -782,17 +1168,30 @@ bool EmojiPicker::HandleEvent(const XEvent& event)
         {
             RebuildItems();
             RebuildLayout();
-            Redraw();
+            Redraw(true);
         }
         return true;
     }
 
-    if (!m_open || event.xany.window != m_window)
+    if (!m_open || !m_window || event.xany.window != m_window)
         return false;
 
+    if (event.type == ConfigureNotify)
+    {
+        if (event.xconfigure.width > 0 && event.xconfigure.height > 0 &&
+            (event.xconfigure.width != m_frameW || event.xconfigure.height != m_frameH))
+        {
+            m_geometry.width = event.xconfigure.width;
+            m_geometry.height = event.xconfigure.height;
+            EnsureBackBuffer();
+            Redraw(true);
+        }
+        return true;
+    }
     if (event.type == Expose)
     {
-        if (event.xexpose.count == 0) Redraw();
+        if (event.xexpose.count == 0)
+            HandleExpose();
         return true;
     }
     if (event.type == LeaveNotify)
@@ -801,14 +1200,21 @@ bool EmojiPicker::HandleEvent(const XEvent& event)
         {
             m_hoverCategory = -1;
             m_hoverCell = -1;
-            Redraw();
+            Redraw(true);
         }
         return true;
     }
     if (event.type == MotionNotify)
     {
-        int x = event.xmotion.x * kWidth / m_geometry.width;
-        int y = event.xmotion.y * kHeight / m_geometry.height;
+        // Coalesce burst pointer motion events so hover sweeps redraw only
+        // for the latest cursor position instead of falling behind.
+        XEvent latest = event;
+        Display* d = m_connection.GetDisplay();
+        while (d && XCheckTypedWindowEvent(d, m_window, MotionNotify, &latest))
+        {
+        }
+        int x = latest.xmotion.x * kWidth / std::max(1, m_geometry.width);
+        int y = latest.xmotion.y * kHeight / std::max(1, m_geometry.height);
         int newCat = -1;
         int newCell = -1;
         const int catCount = static_cast<int>(EmojiCategories().size());
@@ -832,14 +1238,14 @@ bool EmojiPicker::HandleEvent(const XEvent& event)
         {
             m_hoverCategory = newCat;
             m_hoverCell = newCell;
-            Redraw();
+            Redraw(true);
         }
         return true;
     }
     if (event.type == ButtonPress)
     {
-        int x = event.xbutton.x * kWidth / m_geometry.width;
-        int y = event.xbutton.y * kHeight / m_geometry.height;
+        int x = event.xbutton.x * kWidth / std::max(1, m_geometry.width);
+        int y = event.xbutton.y * kHeight / std::max(1, m_geometry.height);
         if (event.xbutton.button == Button4 || event.xbutton.button == Button5)
         {
             int maxScroll = std::max(0, m_contentHeight - kGridH);
@@ -848,19 +1254,26 @@ bool EmojiPicker::HandleEvent(const XEvent& event)
             if (next != m_scrollY)
             {
                 m_scrollY = next;
-                Redraw();
+                Redraw(true);
             }
             return true;
         }
         if (event.xbutton.button != Button1)
             return true;
 
-        // 1. Search field click explicitly focuses search input.
+        // Reclaim keyboard focus if the user clicked outside earlier.
+        if (!m_keyboardFocused)
+        {
+            m_keyboardFocused = true;
+            if (m_onFocusRequest) m_onFocusRequest();
+        }
+
+        // 1. Search field click focuses search input & keeps picker open.
         Rect searchRect{kPad, kSearchY, kWidth - 2 * kPad, kSearchH};
         if (searchRect.Contains({x, y}))
         {
             SetSearchFocused(true);
-            if (m_onSearchFocusRequest) m_onSearchFocusRequest();
+            if (m_onFocusRequest) m_onFocusRequest();
             return true;
         }
 
@@ -876,30 +1289,24 @@ bool EmojiPicker::HandleEvent(const XEvent& event)
                 m_query.clear();
                 m_searchEdit.Reset(0);
             }
+            SetSearchFocused(false);
             RebuildItems();
             RebuildLayout();
-            Redraw();
+            Redraw(true);
             return true;
         }
 
-        // 3. Grid item click inserts item, records recent, keeps picker OPEN.
+        // 3. Grid item click copies exact Unicode sequence, updates MRU & closes.
         if (y >= kGridY && y < kGridY + kGridH && x >= kPad && x < kPad + kGridW)
         {
             int gx = x - kPad;
             int gy = y - kGridY + m_scrollY;
-            for (const auto& cell : m_cells)
+            for (size_t i = 0; i < m_cells.size(); ++i)
             {
-                if (cell.rect.Contains({gx, gy}))
+                if (m_cells[i].rect.Contains({gx, gy}))
                 {
-                    std::string chosen = m_displayItems[cell.itemIndex].text;
-                    m_catalog.RecordRecent(chosen);
-                    if (m_category == static_cast<int>(EmojiCategory::Recent) && m_query.empty())
-                    {
-                        RebuildItems();
-                        RebuildLayout();
-                    }
-                    if (m_onSelect) m_onSelect(chosen);
-                    Redraw();
+                    m_selectedCell = static_cast<int>(i);
+                    ActivateCell(static_cast<int>(i));
                     return true;
                 }
             }
@@ -909,18 +1316,21 @@ bool EmojiPicker::HandleEvent(const XEvent& event)
     return false;
 }
 
-void EmojiPicker::SetTransientProp(bool transient)
+void EmojiPicker::CopyToClipboard(const std::string& utf8)
 {
     Display* d = m_connection.GetDisplay();
     if (!d || !m_clipWindow) return;
-    unsigned long val = transient ? 1UL : 0UL;
-    XChangeProperty(d, m_clipWindow, m_transientAtom, XA_CARDINAL, 32, PropModeReplace,
-                    reinterpret_cast<unsigned char*>(&val), 1);
+    m_copiedText = utf8;
+    XSetSelectionOwner(d, m_clipboardAtom, m_clipWindow, CurrentTime);
+    m_ownsClipboard = (XGetSelectionOwner(d, m_clipboardAtom) == m_clipWindow);
+    XFlush(d);
 }
 
-bool EmojiPicker::ReplySelectionRequest(const XSelectionRequestEvent& req, const std::string& payload)
+bool EmojiPicker::ReplySelectionRequest(const XSelectionRequestEvent& req)
 {
     Display* d = m_connection.GetDisplay();
+    if (!d) return false;
+
     XEvent reply{};
     auto& a = reply.xselection;
     a.type = SelectionNotify;
@@ -932,13 +1342,24 @@ bool EmojiPicker::ReplySelectionRequest(const XSelectionRequestEvent& req, const
     a.property = req.property ? req.property : req.target;
 
     bool served = false;
-    if (payload.empty())
+    if (!m_ownsClipboard || m_copiedText.empty())
+    {
         a.property = None;
+    }
     else if (req.target == m_targetsAtom)
     {
-        Atom supported[] = {m_targetsAtom, m_timestampAtom, m_utf8Atom, m_plainUtf8Atom, m_plainAtom};
+        Atom supported[7];
+        int count = 0;
+        supported[count++] = m_targetsAtom;
+        supported[count++] = m_timestampAtom;
+        supported[count++] = m_utf8Atom;
+        supported[count++] = m_plainUtf8Atom;
+        supported[count++] = m_plainAtom;
+        supported[count++] = m_textAtom;
+        if (IsAsciiOnly(m_copiedText))
+            supported[count++] = XA_STRING;
         XChangeProperty(d, a.requestor, a.property, XA_ATOM, 32, PropModeReplace,
-                        reinterpret_cast<unsigned char*>(supported), 5);
+                        reinterpret_cast<unsigned char*>(supported), count);
     }
     else if (req.target == m_timestampAtom)
     {
@@ -946,10 +1367,14 @@ bool EmojiPicker::ReplySelectionRequest(const XSelectionRequestEvent& req, const
         XChangeProperty(d, a.requestor, a.property, XA_INTEGER, 32, PropModeReplace,
                         reinterpret_cast<unsigned char*>(&ts), 1);
     }
-    else if (req.target == m_utf8Atom || req.target == m_plainUtf8Atom || req.target == m_plainAtom)
+    else if (req.target == m_utf8Atom || req.target == m_plainUtf8Atom ||
+             req.target == m_plainAtom || req.target == m_textAtom ||
+             (req.target == XA_STRING && IsAsciiOnly(m_copiedText)))
     {
-        XChangeProperty(d, a.requestor, a.property, req.target, 8, PropModeReplace,
-                        reinterpret_cast<const unsigned char*>(payload.data()), static_cast<int>(payload.size()));
+        Atom type = (req.target == m_textAtom) ? m_utf8Atom : req.target;
+        XChangeProperty(d, a.requestor, a.property, type, 8, PropModeReplace,
+                        reinterpret_cast<const unsigned char*>(m_copiedText.data()),
+                        static_cast<int>(m_copiedText.size()));
         served = true;
     }
     else
@@ -959,215 +1384,6 @@ bool EmojiPicker::ReplySelectionRequest(const XSelectionRequestEvent& req, const
     XSendEvent(d, a.requestor, False, 0, &reply);
     XFlush(d);
     return served;
-}
-
-bool EmojiPicker::LoadXTest()
-{
-    if (m_xtestFakeKeyEvent) return true;
-    if (!m_xtstLib) m_xtstLib = dlopen("libXtst.so.6", RTLD_LAZY | RTLD_LOCAL);
-    if (!m_xtstLib) return false;
-    m_xtestFakeKeyEvent = reinterpret_cast<XTestFakeKeyEventFn>(dlsym(m_xtstLib, "XTestFakeKeyEvent"));
-    return m_xtestFakeKeyEvent != nullptr;
-}
-
-bool EmojiPicker::IsTargetValid(::Window target) const
-{
-    if (target == None || target == m_window || target == m_clipWindow) return false;
-    Display* d = m_connection.GetDisplay();
-    XWindowAttributes attrs{};
-    // Guard against stale destroyed target IDs inside X error handler.
-    return XGetWindowAttributes(d, target, &attrs) != 0 && attrs.map_state == IsViewable;
-}
-
-bool EmojiPicker::TargetHasFocus(::Window target) const
-{
-    if (!IsTargetValid(target))
-        return false;
-    auto* d = m_connection.GetDisplay();
-    auto focus = m_connection.CurrentFocus();
-    for (int depth = 0; depth < 16 && focus != None && focus != PointerRoot; ++depth)
-    {
-        if (focus == target)
-            return true;
-        if (focus == m_connection.Root())
-            break;
-        ::Window root, parent;
-        ::Window* children = nullptr;
-        unsigned int count = 0;
-        if (!XQueryTree(d, focus, &root, &parent, &children, &count))
-            break;
-        if (children) XFree(children);
-        focus = parent;
-    }
-    return false;
-}
-
-void EmojiPicker::ExplainInsertion(const std::string& reason)
-{
-    m_lastAction = "blocked";
-    SetStatus(reason);
-}
-
-void EmojiPicker::InjectIntoWindow(::Window target, const std::string& utf8)
-{
-    if (!TargetHasFocus(target))
-    {
-        ExplainInsertion("Focus the original window to insert");
-        return;
-    }
-    if (!LoadXTest())
-    {
-        ExplainInsertion("External paste requires XTEST");
-        return;
-    }
-    if (m_pendingPastes.size() >= 8)
-    {
-        ExplainInsertion("Paste queue is full");
-        return;
-    }
-    m_pendingPastes.push_back({target, utf8});
-    if (m_pastePhase == PastePhase::Idle)
-        StartNextPaste();
-}
-
-void EmojiPicker::StartNextPaste()
-{
-    if (!m_open || m_pendingPastes.empty())
-        return;
-    m_currentPaste = std::move(m_pendingPastes.front());
-    m_pendingPastes.pop_front();
-    auto* d = m_connection.GetDisplay();
-    m_previousClipboardOwner = XGetSelectionOwner(d, m_clipboardAtom);
-    if (m_previousClipboardOwner == None)
-    {
-        BeginServingPaste();
-        return;
-    }
-    m_pastePhase = PastePhase::PreservingClipboard;
-    m_pasteDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
-    XDeleteProperty(d, m_clipWindow, m_savePropAtom);
-    XConvertSelection(d, m_managerAtom, m_preserveAtom, m_savePropAtom, m_clipWindow, CurrentTime);
-    XFlush(d);
-}
-
-void EmojiPicker::BeginServingPaste()
-{
-    auto* d = m_connection.GetDisplay();
-    const auto ctrl = XKeysymToKeycode(d, XK_Control_L);
-    const auto v = XKeysymToKeycode(d, XK_v);
-    ::Window root, child;
-    int x, y, localX, localY;
-    unsigned int mask = 0;
-
-    // Check focus and send the shortcut in one short server transaction.
-    // Keep physical modifiers and another client's newer copy intact.
-    XGrabServer(d);
-    const auto lockVariants = m_connection.LockVariants(0);
-    const auto lockMask = lockVariants.back();
-    const bool ready = m_open && m_currentPaste && ctrl && v &&
-        XGetSelectionOwner(d, m_clipboardAtom) == m_previousClipboardOwner &&
-        TargetHasFocus(m_currentPaste->target) &&
-        XQueryPointer(d, m_connection.Root(), &root, &child, &x, &y, &localX, &localY, &mask) &&
-        !(mask & 0xffu & ~lockMask);
-    if (ready)
-    {
-        SetTransientProp(true);
-        XSetSelectionOwner(d, m_clipboardAtom, m_clipWindow, CurrentTime);
-        m_xtestFakeKeyEvent(d, ctrl, True, 0);
-        m_xtestFakeKeyEvent(d, v, True, 0);
-        m_xtestFakeKeyEvent(d, v, False, 0);
-        m_xtestFakeKeyEvent(d, ctrl, False, 0);
-    }
-    XUngrabServer(d);
-    XFlush(d);
-    if (!ready)
-    {
-        ExplainInsertion("Focus or clipboard changed before paste");
-        FinishPaste();
-        return;
-    }
-    m_pastePhase = PastePhase::ServingPaste;
-    m_pasteServed = false;
-    m_pasteDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(450);
-}
-
-void EmojiPicker::RestoreClipboard()
-{
-    auto* d = m_connection.GetDisplay();
-    if (m_previousClipboardOwner != None)
-    {
-        m_pastePhase = PastePhase::RestoringClipboard;
-        m_pasteDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
-        XConvertSelection(d, m_managerAtom, m_restoreAtom, m_savePropAtom, m_clipWindow, CurrentTime);
-        XFlush(d);
-        return;
-    }
-    XGrabServer(d);
-    if (XGetSelectionOwner(d, m_clipboardAtom) == m_clipWindow)
-        XSetSelectionOwner(d, m_clipboardAtom, None, CurrentTime);
-    XUngrabServer(d);
-    XFlush(d);
-    FinishPaste();
-}
-
-void EmojiPicker::CancelPastes()
-{
-    m_pendingPastes.clear();
-    if (m_pastePhase == PastePhase::ServingPaste)
-        RestoreClipboard();
-    else if (m_pastePhase == PastePhase::PreservingClipboard)
-        FinishPaste();
-}
-
-void EmojiPicker::FinishPaste()
-{
-    m_currentPaste.reset();
-    m_previousClipboardOwner = None;
-    m_pastePhase = PastePhase::Idle;
-    StartNextPaste();
-}
-
-std::optional<std::chrono::steady_clock::time_point> EmojiPicker::NextDeadline() const
-{
-    std::optional<std::chrono::steady_clock::time_point> earliest;
-    if (m_pastePhase != PastePhase::Idle)
-        earliest = m_pasteDeadline;
-    if (m_hasStatusDeadline)
-        earliest = earliest ? std::min(*earliest, m_statusUntil) : m_statusUntil;
-    return earliest;
-}
-
-void EmojiPicker::Tick()
-{
-    auto now = std::chrono::steady_clock::now();
-    if (m_pastePhase != PastePhase::Idle && now >= m_pasteDeadline)
-    {
-        if (m_pastePhase == PastePhase::ServingPaste)
-        {
-            if (!m_pasteServed)
-                ExplainInsertion("The application did not request paste");
-            RestoreClipboard();
-        }
-        else
-        {
-            auto* d = m_connection.GetDisplay();
-            XGrabServer(d);
-            if (XGetSelectionOwner(d, m_clipboardAtom) == m_clipWindow)
-                XSetSelectionOwner(d, m_clipboardAtom, None, CurrentTime);
-            XUngrabServer(d);
-            XFlush(d);
-            m_pendingPastes.clear();
-            ExplainInsertion("Clipboard service unavailable");
-            FinishPaste();
-        }
-    }
-
-    if (m_hasStatusDeadline && now >= m_statusUntil)
-    {
-        m_hasStatusDeadline = false;
-        m_status.clear();
-        if (m_open) Redraw();
-    }
 }
 
 } // namespace Kohiko

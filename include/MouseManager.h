@@ -59,7 +59,9 @@ public:
     // Reads mouse.swap / mouse.resize and grabs each one (with
     // NumLock/CapsLock variants) on the root window.
     void Cancel(ManagedWindow* window);
+    void CancelEmojiDrag();
 
+    bool IsDragging() const { return m_mode != DragMode::Idle; }
     bool MatchesMoveOrResize(const XButtonEvent& event) const;
 
     void Configure(
@@ -94,7 +96,8 @@ private:
         Resize,
         FloatingResize,
         NotepadMove,
-        NotepadResize
+        NotepadResize,
+        EmojiMove
     };
 
     bool Matches(

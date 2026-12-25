@@ -171,6 +171,7 @@ struct ShortcutPanel : Widget
     ParsedCombo combo;
     bool mouse = false;
     SettingsTextDetails conflict;
+    std::string applyError;
     std::array<Button*, modifiers.size()> switches{};
     Button* key = nullptr;
     Button* record = nullptr;
@@ -202,9 +203,12 @@ struct ShortcutPanel : Widget
         restore->bounds = {18, 123, 137, 31};
         clear->bounds = {162, 123, 82, 31};
         const auto error = !combo.token.empty() && conflict ? conflict(Value()) : std::string{};
-        const auto status = error.empty() ? (combo.token.empty() ? "No shortcut assigned" : BindingLabel(Value(), mouse)) : error;
+        const auto displayError = !error.empty() ? error : applyError;
+        const auto status = displayError.empty()
+            ? (combo.token.empty() ? "No shortcut assigned" : BindingLabel(Value(), mouse))
+            : displayError;
         window.DrawTextClipped({18, 165, width - 36, 34}, status,
-                               error.empty() ? theme.muted : theme.danger, Label::Align::Left);
+                               displayError.empty() ? theme.muted : theme.danger, Label::Align::Left);
         save->enabled = error.empty();
         cancel->bounds = {width - 207, height - 41, 86, 31};
         save->bounds = {width - 113, height - 41, 95, 31};
@@ -225,7 +229,8 @@ std::string BindingLabel(const std::string& text, bool mouse)
 
 std::optional<std::string> EditShortcut(
     Display* display, Window parent, EditClipboard& clip, const std::string& title, const std::string& combo,
-    const std::string& defaultCombo, bool mouse, SettingsTextDetails conflict)
+    const std::string& defaultCombo, bool mouse, SettingsTextDetails conflict,
+    SettingsTextDetails onApply)
 {
     UiWindow window;
     if (!window.Create("Edit shortcut", "kohiko-shortcut-editor", 552, 247, parent, display)) return {};
@@ -237,28 +242,52 @@ std::optional<std::string> EditShortcut(
     editor->conflict = std::move(conflict);
     for (std::size_t i = 0; i < modifiers.size(); ++i)
         editor->switches[i] = &AddButton(*editor, modifiers[i].label, false,
-            [editor, i] { editor->combo.modifiers ^= modifiers[i].mask; });
+            [editor, i] { editor->combo.modifiers ^= modifiers[i].mask; editor->applyError.clear(); });
     editor->key = &AddButton(*editor, "", false, [&]
     {
         auto keys = mouse ? std::vector<SettingsChoice>(buttons.begin(), buttons.end()) : Keys(display);
         if (auto value = PickSettingsChoice(display, window.GetWindow(), clip, mouse ? "Mouse button" : "Main key",
                                             std::move(keys), editor->combo.token))
+        {
             editor->combo.token = *value;
+            editor->applyError.clear();
+        }
     });
     if (!mouse)
         editor->record = &AddButton(*editor, "Record shortcut", false, [&]
         {
-            if (auto value = RecordShortcut(display, window.GetWindow(), clip)) editor->combo = ParseCombo(*value);
+            if (auto value = RecordShortcut(display, window.GetWindow(), clip))
+            {
+                editor->combo = ParseCombo(*value);
+                editor->applyError.clear();
+            }
         });
-    editor->restore = &AddButton(*editor, "Restore default", false, [&] { editor->combo = ParseCombo(defaultCombo); });
-    editor->clear = &AddButton(*editor, "Clear", false, [&] { editor->combo = {}; });
+    editor->restore = &AddButton(*editor, "Restore default", false, [&] { editor->combo = ParseCombo(defaultCombo); editor->applyError.clear(); });
+    editor->clear = &AddButton(*editor, "Clear", false, [&] { editor->combo = {}; editor->applyError.clear(); });
 
     std::optional<std::string> result;
     editor->cancel = &AddButton(*editor, "Cancel", false, [&] { window.Quit(); });
     editor->save = &AddButton(*editor, "Apply", true, [&]
     {
         auto value = editor->Value();
-        if (!value.empty() && editor->conflict && !editor->conflict(value).empty()) return;
+        if (!value.empty() && editor->conflict)
+        {
+            if (auto err = editor->conflict(value); !err.empty())
+            {
+                editor->applyError = std::move(err);
+                window.RequestRedraw();
+                return;
+            }
+        }
+        if (onApply)
+        {
+            if (auto err = onApply(value); !err.empty())
+            {
+                editor->applyError = std::move(err);
+                window.RequestRedraw();
+                return;
+            }
+        }
         result = value;
         window.Quit();
     });

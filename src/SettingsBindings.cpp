@@ -232,11 +232,12 @@ void SettingsWindow::DrawKeybindings(int x, int& y, int width, bool searching)
                 const auto candidate = ReadBinding(line);
                 if (SameAction(command, candidate.action)) { defaultCombo = candidate.shortcut; break; }
             }
-            auto result = EditShortcut(m_display, m_window, m_clip, name, currentShortcut,
-                defaultCombo, false, [&](const std::string& shortcut)
+            EditShortcut(m_display, m_window, m_clip, name, currentShortcut,
+                defaultCombo, false,
+                [&](const std::string& shortcut)
                 {
                     const auto parsed = ParseCombo(shortcut);
-                    if (!XKeysymToKeycode(m_display, ResolveBindingKeysym(parsed.token)))
+                    if (!parsed.valid || !XKeysymToKeycode(m_display, ResolveBindingKeysym(parsed.token)))
                         return std::string("Choose a key on this keyboard.");
                     for (std::size_t i = 0; i < bindPanel.lines.size(); ++i)
                     {
@@ -246,17 +247,11 @@ void SettingsWindow::DrawKeybindings(int x, int& y, int width, bool searching)
                             return "Already assigned to " + ActionName(allActions, other.action);
                     }
                     return std::string{};
+                },
+                [&](const std::string& shortcut)
+                {
+                    return ApplyKeyboardShortcut(command, index, currentShortcut, shortcut);
                 });
-            if (!result) return;
-            if (index == bindPanel.lines.size())
-            {
-                if (!result->empty()) bindPanel.lines.push_back(*result + " " + command);
-            }
-            else if (result->empty())
-                bindPanel.lines.erase(bindPanel.lines.begin() + index);
-            else
-                bindPanel.lines[index] = *result + " " + command;
-            bindPanel.lineErrors.assign(bindPanel.lines.size(), "");
         }});
         y += rowH + 4;
     };
@@ -280,6 +275,128 @@ void SettingsWindow::DrawKeybindings(int x, int& y, int width, bool searching)
         }
         if (drewGroup) y += 6;
     }
+}
+
+std::string SettingsWindow::ApplyKeyboardShortcut(const std::string& command, size_t index,
+                                                  const std::string& currentShortcut, const std::string& newShortcut)
+{
+    if (newShortcut == currentShortcut)
+        return {};
+
+    const auto allActions = Actions(SettingsWorkspaceCount());
+    if (!newShortcut.empty())
+    {
+        const auto parsed = ParseCombo(newShortcut);
+        if (!parsed.valid || !XKeysymToKeycode(m_display, ResolveBindingKeysym(parsed.token)))
+            return "Choose a key on this keyboard.";
+    }
+
+    auto panelIt = std::find_if(m_rawBlocks.begin(), m_rawBlocks.end(),
+        [](const RawBlockPanel& block) { return block.id == "bind"; });
+    if (panelIt == m_rawBlocks.end())
+        return "Keyboard bindings configuration is unavailable.";
+    auto& bindPanel = *panelIt;
+
+    // Load fresh from disk so we persist ONLY this single shortcut change and
+    // never commit unrelated pending Settings edits.
+    ConfigWriter current;
+    std::error_code readError;
+    if (!current.Load(m_configPath) && (std::filesystem::exists(m_configPath, readError) || readError))
+        return "Could not read current configuration.";
+
+    auto diskLines = current.GetRawBlock("bind=");
+    const bool hadExisting = index < bindPanel.lines.size();
+    const std::string oldLine = hadExisting ? bindPanel.lines[index] : std::string{};
+    const Binding oldBinding = hadExisting ? ReadBinding(oldLine) : Binding{};
+
+    size_t diskIndex = diskLines.size();
+    if (hadExisting)
+    {
+        for (size_t i = 0; i < diskLines.size(); ++i)
+        {
+            if (diskLines[i] == oldLine)
+            {
+                diskIndex = i;
+                break;
+            }
+        }
+        if (diskIndex == diskLines.size())
+        {
+            for (size_t i = 0; i < diskLines.size(); ++i)
+            {
+                const auto candidate = ReadBinding(diskLines[i]);
+                if (SameShortcut(m_display, candidate.shortcut, oldBinding.shortcut) &&
+                    SameAction(candidate.action, oldBinding.action))
+                {
+                    diskIndex = i;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (!newShortcut.empty())
+    {
+        for (size_t i = 0; i < diskLines.size(); ++i)
+        {
+            if (i == diskIndex) continue;
+            const auto other = ReadBinding(diskLines[i]);
+            if (SameShortcut(m_display, newShortcut, other.shortcut))
+                return "Already assigned to " + ActionName(allActions, other.action);
+        }
+        for (size_t i = 0; i < bindPanel.lines.size(); ++i)
+        {
+            if (hadExisting && i == index) continue;
+            const auto other = ReadBinding(bindPanel.lines[i]);
+            if (SameShortcut(m_display, newShortcut, other.shortcut))
+                return "Already assigned to " + ActionName(allActions, other.action);
+        }
+    }
+
+    const std::string newLine = newShortcut.empty() ? std::string{} : (newShortcut + " " + command);
+    if (diskIndex < diskLines.size())
+    {
+        if (newShortcut.empty())
+            diskLines.erase(diskLines.begin() + static_cast<std::ptrdiff_t>(diskIndex));
+        else
+            diskLines[diskIndex] = newLine;
+    }
+    else if (!newShortcut.empty())
+    {
+        diskLines.push_back(newLine);
+    }
+
+    std::error_code dirError;
+    const auto directory = std::filesystem::path(m_configPath).parent_path();
+    if (!directory.empty())
+        std::filesystem::create_directories(directory, dirError);
+    current.ReplaceRawBlock("bind=", diskLines);
+    if (dirError || !current.Save(m_configPath))
+        return "Could not write " + m_configPath + " - check permissions.";
+
+    // Sync writer snapshot & this single binding entry without disturbing
+    // unrelated pending Settings fields or unrelated unsaved binding edits.
+    m_writer = std::move(current);
+    bindPanel.loadedLines = m_writer.GetRawBlock("bind=");
+    if (hadExisting)
+    {
+        if (newShortcut.empty())
+            bindPanel.lines.erase(bindPanel.lines.begin() + static_cast<std::ptrdiff_t>(index));
+        else
+            bindPanel.lines[index] = newLine;
+    }
+    else if (!newShortcut.empty())
+    {
+        bindPanel.lines.push_back(newLine);
+    }
+    bindPanel.lineErrors.assign(bindPanel.lines.size(), "");
+
+    const bool reloaded = ReloadRunningKohiko("reloadbindings");
+    if (reloaded)
+        ShowStatus(newShortcut.empty() ? "Shortcut cleared." : "Shortcut saved and applied.");
+    else
+        ShowStatus("Shortcut saved, but could not reach Kohiko to update live bindings.");
+    return {};
 }
 
 void SettingsWindow::RestoreKeybindings()
