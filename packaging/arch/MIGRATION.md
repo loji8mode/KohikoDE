@@ -26,7 +26,7 @@ Pacman will refuse to overwrite unmanaged files at those paths (this is a safety
    *(Note: do not touch unrelated system packages or Xorg.)*
 4. **Install the KohikoDE Arch package**:
    ```sh
-   sudo pacman -U ./kohikode-1.0.0-1-x86_64.pkg.tar.zst
+   sudo pacman -U ./kohikode-1.1.0-1-x86_64.pkg.tar.zst
    ```
    (Or `sudo pacman -S kohikode` once the signed repository is published.)
 5. **Update `~/.xinitrc` if you use `startx`**:
@@ -34,7 +34,7 @@ Pacman will refuse to overwrite unmanaged files at those paths (this is a safety
    ```sh
    exec /usr/bin/kohiko-session
    ```
-6. **Wallpaper compatibility**: Existing `wallpaper.default=/usr/local/share/kohiko/wallpapers/...` entries continue to work automatically via KohikoDE 1.0.0's built-in fallback to `/usr/share/kohiko/wallpapers/...`. You may optionally update those paths to `/usr/share/kohiko/wallpapers/...` at your convenience.
+6. **Wallpaper compatibility**: Existing `wallpaper.default=/usr/local/share/kohiko/wallpapers/...` entries continue to work automatically via KohikoDE 1.0.0+'s built-in fallback to `/usr/share/kohiko/wallpapers/...`. You may optionally update those paths to `/usr/share/kohiko/wallpapers/...` at your convenience.
 7. **Re-enable the optional Bluetooth pairing agent** if you used it:
    ```sh
    systemctl --user enable --now kohiko-bt-agent.service

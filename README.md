@@ -1,8 +1,8 @@
 # KohikoDE Unified
 
-**Current version: 1.1.0** · [Official Website & Live Demo](https://loji8mode.github.io/kohikode-website/) · [Latest Release (`v1.0.0`)](https://github.com/loji8mode/KohikoDE/releases/tag/v1.0.0) · [Documentation](https://loji8mode.github.io/kohikode-website/#/docs)
+**Current version: 1.1.0** · [Official Website & Live Demo](https://loji8mode.github.io/kohikode-website/) · [Latest Release (`v1.1.0`)](https://github.com/loji8mode/KohikoDE/releases/tag/v1.1.0) · [Documentation](https://loji8mode.github.io/kohikode-website/docs/)
 
-KohikoDE is a lightweight X11 desktop environment for Arch Linux built around a single C++20 BSP window manager with two placement modes (**Rules** and **Adaptive**). It includes a panel, XEmbed system tray, application launcher, file search, native Emoji Picker, persistent notepad, secure lock screen (no premature desktop exposure on locked startup), clipboard keeper, compact desktop notifications, and native Settings, Audio, Network and Bluetooth applications.
+KohikoDE is a lightweight Linux desktop environment for X11 built around its own C++20 BSP tiling window manager with two placement modes (**Rules** and **Adaptive**). Designed for Arch Linux, it includes a panel, XEmbed system tray, application launcher, file search, native Emoji & Kaomoji Picker, persistent Notepad, secure lock screen (no premature desktop exposure on locked startup), clipboard keeper, compact desktop notifications, and native Settings, Audio, Network and Bluetooth applications.
 
 See [docs/ICON_ARCHITECTURE.md](docs/ICON_ARCHITECTURE.md) for the shared `AppIdentity` and `IconSurfaceCache` infrastructure.
 
@@ -207,7 +207,7 @@ sudo pacman -Syu
 sudo pacman -S kohikode
 ```
 
-Direct `.pkg.tar.zst` downloads and `SHA256SUMS` are also available on the [`v1.0.0` release page](https://github.com/loji8mode/KohikoDE/releases/tag/v1.0.0) (`sudo pacman -U ./kohikode-1.0.0-1-x86_64.pkg.tar.zst`). Packaging files live under [`packaging/arch/`](packaging/arch/); AUR publication (`kohikode` / `kohikode-bin`) is temporarily postponed while new AUR account registration is closed.
+Direct `.pkg.tar.zst` downloads and `SHA256SUMS` are also available on the [`v1.1.0` release page](https://github.com/loji8mode/KohikoDE/releases/tag/v1.1.0) (`sudo pacman -U ./kohikode-1.1.0-1-x86_64.pkg.tar.zst`). Packaging files live under [`packaging/arch/`](packaging/arch/); AUR publication (`kohikode` / `kohikode-bin`) is temporarily postponed while new AUR account registration is closed.
 
 If migrating from a manual `/usr/local` installation, read [packaging/arch/MIGRATION.md](packaging/arch/MIGRATION.md) first so stale `/usr/local/bin/kohiko*` binaries do not shadow `/usr/bin/kohiko*`. Existing wallpaper paths under `/usr/local/share/kohiko/wallpapers/` automatically fall back to `/usr/share/kohiko/wallpapers/` when the manual directory is removed.
 

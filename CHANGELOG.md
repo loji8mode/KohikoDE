@@ -2,7 +2,7 @@
 
 ## Version 1.1.0
 
-Release date: 2026-12-22
+Release date: 2026-12-25
 
 KohikoDE Unified 1.1.0 adds a native system-wide Emoji Picker, upgrades the built-in minimal Notepad scratchpad, fixes Settings parent rendering corruption during secondary dialogs, simplifies the Input settings page, unifies application identity and icon resolution, and eliminates premature desktop exposure before startup authentication.
 
