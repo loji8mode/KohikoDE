@@ -288,10 +288,13 @@ build/test_textedit: tests/test_textedit.cpp build/TextEdit.o build/Utils.o buil
 build/test_emoji_data: tests/test_emoji_data.cpp build/EmojiData.o build/EmojiPicker.o build/TextEdit.o build/Font.o build/Config.o build/XConnection.o build/Xdg.o build/Utils.o build/Logger.o | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(UI_LIBS)
 
+build/test_notepad_layout: tests/test_notepad_layout.cpp build/Notepad.o build/TextEdit.o build/Font.o build/Config.o build/ConfigParser.o build/IniFile.o build/XConnection.o build/Xdg.o build/Utils.o build/Logger.o | build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(UI_LIBS)
+
 build/test_app_identity_icons: tests/test_app_identity_icons.cpp build/AppIdentity.o build/IconSurfaceCache.o build/IconResolver.o build/IniFile.o build/Xdg.o build/Utils.o | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ -lX11 $(RSVG_LIBS)
 
-test: all build/test_app_identity_icons build/test_emoji_data build/kohiko-lock-fixture build/test_settings_models build/test_panel_system build/test_uidrawing build/test_textedit build/test_fileindex build/test_appindex build/test_placementhabits build/test_clipboard_live build/x11_test_client build/test_bsptree build/test_launcherscoring build/test_windowrule build/test_windowruledraft build/test_windowrulestore build/test_autostartplan build/test_choosewindowmodel build/test_dbusvalue build/test_sessionstore build/test_configmigration build/test_recoverymode build/test_lockrecovery build/test_appdirwatcher build/test_autologinconfigurator build/test_consoleautologinconfigurator build/test_wallpapermanager build/test_desktopentry build/test_iconresolver build/test_eventloop build/test_windowplacementnotice build/test_rect_clamping build/test_notificationlayout build/test_devicenotificationdiff build/test_barlayout build/test_operationworker build/x11_input build/x11_probe build/lock_probe_app build/launch_or_raise_probe $(TEST_NETWORKMANAGERCLIENT) $(TEST_SCROLLHITTEST) $(TEST_NETWORKWINDOW) $(TEST_NETWORKMANAGER_LIVE_HARNESS) $(TEST_BLUETOOTHWINDOW) $(TEST_AUDIO_LIVE_DEPS) $(TEST_TRAY_REDRAW)
+test: all build/test_app_identity_icons build/test_emoji_data build/test_notepad_layout build/kohiko-lock-fixture build/test_settings_models build/test_panel_system build/test_uidrawing build/test_textedit build/test_fileindex build/test_appindex build/test_placementhabits build/test_clipboard_live build/x11_test_client build/test_bsptree build/test_launcherscoring build/test_windowrule build/test_windowruledraft build/test_windowrulestore build/test_autostartplan build/test_choosewindowmodel build/test_dbusvalue build/test_sessionstore build/test_configmigration build/test_recoverymode build/test_lockrecovery build/test_appdirwatcher build/test_autologinconfigurator build/test_consoleautologinconfigurator build/test_wallpapermanager build/test_desktopentry build/test_iconresolver build/test_eventloop build/test_windowplacementnotice build/test_rect_clamping build/test_notificationlayout build/test_devicenotificationdiff build/test_barlayout build/test_operationworker build/x11_input build/x11_probe build/lock_probe_app build/launch_or_raise_probe $(TEST_NETWORKMANAGERCLIENT) $(TEST_SCROLLHITTEST) $(TEST_NETWORKWINDOW) $(TEST_NETWORKMANAGER_LIVE_HARNESS) $(TEST_BLUETOOTHWINDOW) $(TEST_AUDIO_LIVE_DEPS) $(TEST_TRAY_REDRAW)
 	./build/test_bsptree
 	./build/test_launcherscoring
 	./build/test_windowrule
@@ -310,6 +313,7 @@ test: all build/test_app_identity_icons build/test_emoji_data build/kohiko-lock-
 	env -u DISPLAY xvfb-run -a -s "-screen 0 1280x800x24" ./build/test_wallpapermanager
 	./build/test_textedit
 	./build/test_emoji_data
+	env -u DISPLAY xvfb-run -a -s "-screen 0 1280x800x24" ./build/test_notepad_layout
 	sh tests/test_emoji_picker_live.sh
 	sh tests/test_notepad_live.sh
 	./build/test_fileindex

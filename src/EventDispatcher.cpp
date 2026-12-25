@@ -36,17 +36,14 @@ void EventDispatcher::Dispatch(
 
     if (m_windowManager.HandlePanelEvent(event)) return;
 
-    const bool skipEmojiPointer =
+    const bool wmPointerGesture =
         (event.type == ButtonPress && !m_windowManager.IsLocked() &&
          m_mouse.MatchesMoveOrResize(event.xbutton)) ||
         ((event.type == MotionNotify || event.type == ButtonRelease) && m_mouse.IsDragging());
-    if (!skipEmojiPointer && m_windowManager.EmojiPickerView().HandleEvent(event)) return;
-
-    if (!(event.type == ButtonPress && !m_windowManager.IsLocked() &&
-          m_mouse.MatchesMoveOrResize(event.xbutton)))
-    {
-        if (m_windowManager.LauncherView().EditEvent(event) || m_windowManager.NotepadView().EditEvent(event)) return;
-    }
+    if (!wmPointerGesture && m_windowManager.EmojiPickerView().HandleEvent(event)) return;
+    if (!wmPointerGesture &&
+        (m_windowManager.LauncherView().EditEvent(event) || m_windowManager.NotepadView().EditEvent(event)))
+        return;
 
     switch (event.type)
     {

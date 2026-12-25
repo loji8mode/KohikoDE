@@ -1009,6 +1009,15 @@ add_executable(test_emoji_data tests/test_emoji_data.cpp src/EmojiData.cpp src/E
 target_include_directories(test_emoji_data PRIVATE ${CMAKE_SOURCE_DIR}/include ${X11_INCLUDE_DIR})
 target_link_libraries(test_emoji_data PRIVATE PkgConfig::PangoCairo PkgConfig::Gio PkgConfig::Xft ${X11_LIBRARIES})
 add_test(NAME EmojiData COMMAND test_emoji_data)
+add_executable(test_notepad_layout tests/test_notepad_layout.cpp src/Notepad.cpp src/TextEdit.cpp src/Font.cpp src/Config.cpp src/ConfigParser.cpp src/IniFile.cpp src/XConnection.cpp src/Xdg.cpp src/Utils.cpp src/Logger.cpp)
+target_include_directories(test_notepad_layout PRIVATE ${CMAKE_SOURCE_DIR}/include ${X11_INCLUDE_DIR})
+target_link_libraries(test_notepad_layout PRIVATE PkgConfig::PangoCairo PkgConfig::Gio PkgConfig::Xft ${X11_LIBRARIES})
+if(XVFB_RUN_EXECUTABLE)
+    add_test(NAME NotepadLayout COMMAND ${CMAKE_COMMAND} -E env --unset=DISPLAY
+        ${XVFB_RUN_EXECUTABLE} -a -s "-screen 0 1280x800x24" $<TARGET_FILE:test_notepad_layout>)
+else()
+    add_test(NAME NotepadLayout COMMAND test_notepad_layout)
+endif()
 add_test(NAME EmojiPickerLive COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_emoji_picker_live.sh
     $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl> $<TARGET_FILE:kohiko-clipboard>)
 add_test(NAME NotepadLive COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_notepad_live.sh

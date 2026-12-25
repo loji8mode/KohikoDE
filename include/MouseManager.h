@@ -59,6 +59,7 @@ public:
     // Reads mouse.swap / mouse.resize and grabs each one (with
     // NumLock/CapsLock variants) on the root window.
     void Cancel(ManagedWindow* window);
+    void CancelNotepadDrag();
     void CancelEmojiDrag();
 
     bool IsDragging() const { return m_mode != DragMode::Idle; }
@@ -117,6 +118,7 @@ private:
 
     DragMode m_mode = DragMode::Idle;
     ManagedWindow* m_dragWindow = nullptr;
+    unsigned int m_dragButton = 0;
 
     int m_lastX = 0;
     int m_lastY = 0;

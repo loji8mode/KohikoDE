@@ -3881,6 +3881,7 @@ void WindowManager::CloseNotepad()
     if (!m_notepad.IsOpen())
         return;
 
+    m_mouse.CancelNotepadDrag();
     m_notepadDragging = false;
     m_notepadResizing = false;
     m_notepad.Close();
@@ -4045,6 +4046,9 @@ bool WindowManager::BeginNotepadPointerAction(const XButtonEvent& event, bool mo
     if (m_emojiPicker.IsOpen() && m_emojiPicker.Geometry().Contains(cursor))
         return false;
 
+    // Consume/cancel any in-progress editor selection before starting a WM drag or resize.
+    m_notepad.CancelSelectionDrag();
+
     m_resizeStartRect = m_notepad.Geometry();
     m_resizeStartCursor = cursor;
     if (move)
@@ -4067,11 +4071,10 @@ void WindowManager::UpdateNotepadDrag(const Point& cursor)
 {
     if (!m_notepadDragging || !m_notepad.IsOpen())
         return;
-    Rect r = m_notepad.Geometry();
-    r.x = cursor.x - m_dragOffsetX;
-    r.y = cursor.y - m_dragOffsetY;
-    Monitor* under = m_monitors.Containing({r.CenterX(), r.CenterY()});
-    m_notepad.SetGeometry(r, under ? under->Name() : m_notepad.MonitorName(), false);
+    Point next{cursor.x - m_dragOffsetX, cursor.y - m_dragOffsetY};
+    Point center{next.x + m_notepad.Geometry().width / 2, next.y + m_notepad.Geometry().height / 2};
+    Monitor* under = m_monitors.Containing(center);
+    m_notepad.SetPosition(next, under ? under->Name() : m_notepad.MonitorName(), false);
 }
 
 void WindowManager::EndNotepadDrag(const Point& cursor)
@@ -4085,7 +4088,7 @@ void WindowManager::EndNotepadDrag(const Point& cursor)
     Monitor* landed = m_monitors.Containing({r.CenterX(), r.CenterY()});
     Monitor& mon = landed ? *landed : FocusedMonitor();
     r = r.ClampedTo(mon.WorkArea(), Notepad::kBorderWidth);
-    m_notepad.SetGeometry(r, mon.Name(), true);
+    m_notepad.SetPosition({r.x, r.y}, mon.Name(), true);
 }
 
 void WindowManager::UpdateNotepadResize(const Point& cursor)
@@ -5066,6 +5069,12 @@ std::string WindowManager::DumpNotepadJson() const
         << ",\"text\":" << Json::String(m_notepad.Text())
         << ",\"caret\":" << m_notepad.Caret()
         << ",\"anchor\":" << m_notepad.SelectionAnchor()
+        << ",\"scroll_y\":" << m_notepad.ScrollY()
+        << ",\"max_scroll_y\":" << m_notepad.MaxScrollY()
+        << ",\"content_height\":" << m_notepad.ContentHeight()
+        << ",\"viewport_height\":" << m_notepad.ViewportHeight()
+        << ",\"selecting\":" << (m_notepad.IsSelecting() ? "true" : "false")
+        << ",\"line_count\":" << m_notepad.LineCount()
         << ",\"window\":" << m_notepad.WindowId() << "}";
     return out.str();
 }

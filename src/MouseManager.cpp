@@ -66,12 +66,28 @@ void MouseManager::Cancel(ManagedWindow* window)
         m_windowManager.SetResizingCursor(false);
     m_mode = DragMode::Idle;
     m_dragWindow = nullptr;
+    m_dragButton = 0;
+}
+
+void MouseManager::CancelNotepadDrag()
+{
+    if (m_mode != DragMode::NotepadMove && m_mode != DragMode::NotepadResize)
+        return;
+    if (m_mode == DragMode::NotepadResize)
+        m_windowManager.SetResizingCursor(false);
+    m_mode = DragMode::Idle;
+    m_dragWindow = nullptr;
+    m_dragButton = 0;
 }
 
 void MouseManager::CancelEmojiDrag()
 {
     if (m_mode == DragMode::EmojiMove)
+    {
         m_mode = DragMode::Idle;
+        m_dragWindow = nullptr;
+        m_dragButton = 0;
+    }
 }
 
 bool MouseManager::MatchesMoveOrResize(const XButtonEvent& event) const
@@ -91,6 +107,7 @@ void MouseManager::HandlePress(const XButtonEvent& event)
         m_lastX = point.x;
         m_lastY = point.y;
         m_mode = DragMode::EmojiMove;
+        m_dragButton = event.button;
         return;
     }
     if (!move && m_windowManager.IsPointOnEmojiPicker(point))
@@ -100,6 +117,7 @@ void MouseManager::HandlePress(const XButtonEvent& event)
         m_lastX = point.x;
         m_lastY = point.y;
         m_mode = move ? DragMode::NotepadMove : DragMode::NotepadResize;
+        m_dragButton = event.button;
         if (!move)
             m_windowManager.SetResizingCursor(true);
         return;
@@ -110,6 +128,7 @@ void MouseManager::HandlePress(const XButtonEvent& event)
 
     m_lastX = point.x;
     m_lastY = point.y;
+    m_dragButton = event.button;
     if (move)
     {
         m_mode = m_dragWindow->IsFloating() ? DragMode::Move : DragMode::Swap;
@@ -196,6 +215,11 @@ void MouseManager::HandleMotion(
 void MouseManager::HandleRelease(
     const XButtonEvent& event)
 {
+    if (m_mode == DragMode::Idle)
+        return;
+    if (m_dragButton != 0 && event.button != m_dragButton)
+        return;
+
     if (m_mode == DragMode::EmojiMove)
     {
         m_windowManager.EndEmojiDrag({event.x_root, event.y_root});
@@ -232,6 +256,7 @@ void MouseManager::HandleRelease(
 
     m_mode = DragMode::Idle;
     m_dragWindow = nullptr;
+    m_dragButton = 0;
 }
 
 void WindowManager::HandleLauncherButtonPress(
