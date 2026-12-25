@@ -1,10 +1,10 @@
 # KohikoDE Boot Splash Guide
 
-KohikoDE includes an **optional** branded Plymouth boot splash (`kohiko`) and a declarative, script-free custom theme format. Plymouth is never a mandatory dependency of KohikoDE.
+KohikoDE includes a branded Plymouth boot splash (`kohiko`) and a declarative, script-free custom theme format. On Arch Linux, `plymouth`, `polkit`, and `polkit-gnome` are included in the standard package dependencies so the desktop ships ready for Boot Splash out of the box, while the core `kohiko` window manager remains completely independent of Plymouth at runtime.
 
 ## System requirements & supported configurations
 
-- **Optional packages:** `plymouth` (including `script.so`) and `polkit` (`pkexec`).
+- **Packages (included in Arch `PKGBUILD` `depends`):** `plymouth` (including `script.so`), `polkit` (`pkexec`), and a Polkit authentication agent (`polkit-gnome`; `kohiko-session` automatically reuses any already-running agent and never launches duplicates).
 - **Supported bootloaders:**
   - `systemd-boot` (`/boot/loader/entries/*.conf` or `/efi/loader/entries/*.conf`)
   - `GRUB` (`/etc/default/grub` + `grub-mkconfig`)
@@ -20,13 +20,20 @@ KohikoDE includes an **optional** branded Plymouth boot splash (`kohiko`) and a 
 1. Open **Kohiko Settings → Startup → Boot Splash**.
 2. Inspect the reported Plymouth, bootloader, and initramfs status.
 3. Click **Live preview** to run an unprivileged animated preview (`Escape` or click closes it).
-4. Toggle **Enable branded boot splash** on and click **Apply boot splash (requires authorization)**.
+4. Toggle **Enable branded boot splash** on and click **Apply changes** (shield icon).
    - Settings never runs as root; only the minimal `kohiko-bootsplash-helper` runs via `pkexec` (`org.kohikode.bootsplash.manage`).
    - Reboot after apply completes successfully to see the splash.
-5. To disable, toggle **Enable branded boot splash** off and click **Disable boot splash (restore logs)**.
+5. To disable, toggle **Enable branded boot splash** off and click **Apply changes**.
    - Restores visible boot logs by removing `splash` and only kernel tokens KohikoDE added.
    - Removes KohikoDE's `plymouth` initramfs hook/drop-in only if KohikoDE added it.
+   - Records `user_disabled=true` so future upgrades never silently re-enable it.
    - Preserves unrelated kernel parameters, your selected theme, and installed packages.
+
+### Fresh installs vs upgrades
+
+- On **fresh supported installations**, `scripts/install-arch.sh` displays the boot configuration plan and enables the built-in `kohiko` theme under installation authorization.
+- On **upgrades**, existing enabled themes and explicit disabled preferences (`user_disabled=true` or `bootsplash.enabled=false`) are always preserved.
+- On **unsupported configurations** or if helper activation fails, KohikoDE finishes installing normally with visible boot logs intact.
 
 ### Revealing boot logs & early prompts
 

@@ -120,5 +120,26 @@ check "$(pgrep -f "$WORKDIR/ignores-sigterm" >/dev/null && echo found || echo no
     "no orphaned child process remains"
 
 echo
+echo "-- Polkit agent: launches when none running, cleans up on exit --"
+cat > "$WORKDIR/mock-polkit-agent" <<EOF
+#!/bin/sh
+echo started > "$WORKDIR/polkit-started"
+trap 'exit 0' TERM
+while true; do sleep 0.1; done
+EOF
+chmod +x "$WORKDIR/mock-polkit-agent"
+rm -f "$WORKDIR/polkit-started"
+env DISPLAY=:99 KOHIKO_POLKIT_AGENT="$WORKDIR/mock-polkit-agent" KOHIKO_BIN="$WORKDIR/crash-after-stable" "$WORKDIR/wrapper-fast" > "$WORKDIR/out5" 2>&1 &
+pk_wrapper=$!
+sleep 0.5
+check "$(test -f "$WORKDIR/polkit-started" && echo yes || echo no)" "yes" \
+    "starts Polkit agent when DISPLAY is set and none is running"
+kill -TERM "$pk_wrapper"
+wait "$pk_wrapper" 2>/dev/null
+sleep 0.3
+check "$(pgrep -f "$WORKDIR/mock-polkit-agent" >/dev/null && echo alive || echo gone)" "gone" \
+    "stops started Polkit agent cleanly on session exit"
+
+echo
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

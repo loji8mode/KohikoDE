@@ -1,6 +1,7 @@
 #include "UiTheme.h"
 #include "UiDrawing.h"
 #include "ChooseWindowDialog.h"
+#include "IconSurfaceCache.h"
 
 #include "Config.h"
 #include "Utils.h"
@@ -439,6 +440,7 @@ ChooseWindowModel::Action ChooseWindowDialog::Run()
     classHint.res_name = const_cast<char*>("kohiko-choose-window");
     classHint.res_class = const_cast<char*>("Kohiko-choose-window");
     XSetClassHint(m_display, m_window, &classHint);
+    SetWindowIconFromName(m_display, m_window, "kohiko-settings");
 
     std::string title = "Window Rules - " + (m_identity.appKey.empty() ? std::string("window") : m_identity.appKey);
     XStoreName(m_display, m_window, title.c_str());

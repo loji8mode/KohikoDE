@@ -36,32 +36,52 @@ class Authenticator
 {
 public:
 
+    // Why an authentication call is being performed. Only the automatic
+    // startup/lock passwordless-account probe may skip PAM_FAIL_DELAY;
+    // interactive submissions always preserve unmodified PAM delay rules,
+    // including when the user submits an empty password field.
+    enum class AuthPurpose
+    {
+        Interactive,
+        PasswordlessProbe,
+    };
+
+    // Pure policy helper used by both AuthenticateInChildProcess() and unit tests.
+    static bool ShouldBypassFailDelay(AuthPurpose purpose, const std::string& password);
+
     // Synchronous - blocks for as long as the fork/PAM conversation/
     // wait takes (typically near-instant for pam_unix). Returns true
     // only on a genuine successful authentication *and* a passing
     // account check (pam_acct_mgmt - catches an expired or locked
     // account even if the password itself was right).
     //
-    // Also how LockScreen detects "this account has no password
-    // configured" (see the spec's own wording for that case): calling
-    // this with an empty `password` either succeeds (nothing further
-    // to check) or fails as usual (a real password is required) -
-    // there's no separate code path or /etc/shadow parsing needed for
-    // that case at all.
+    // Strictly for interactive user-submitted authentication.
+    // Never bypasses PAM_FAIL_DELAY, even if `password` is empty.
     static bool Authenticate(
         const std::string& username,
         const std::string& password
     );
 
+    // Automatic probe used by LockScreen::Lock() while the opaque lock
+    // cover and grabs are held to detect passwordless accounts without
+    // incurring PAM's default fail-delay on normal passworded accounts.
+    static bool ProbePasswordless(const std::string& username);
+
 private:
 
     // The actual pam_start/pam_authenticate/pam_acct_mgmt/pam_end
-    // sequence - always run inside the child process Authenticate()
-    // forks, never directly in the caller's own process. See this
-    // class's own header comment for why.
+    // sequence - always run inside the child process Authenticate()/
+    // ProbePasswordless() forks, never directly in the caller's own process.
     static bool AuthenticateInChildProcess(
         const std::string& username,
-        const std::string& password
+        const std::string& password,
+        AuthPurpose purpose
+    );
+
+    static bool RunInFork(
+        const std::string& username,
+        const std::string& password,
+        AuthPurpose purpose
     );
 
 };

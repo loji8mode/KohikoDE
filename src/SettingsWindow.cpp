@@ -1,3 +1,4 @@
+#include "AppIdentity.h"
 #include "OperationWorker.h"
 #include "ConfigPath.h"
 #include "SettingsWindow.h"
@@ -21,7 +22,6 @@
 #include "Process.h"
 #include "Utils.h"
 
-#include <Imlib2.h>
 #include <X11/Xatom.h>
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
@@ -178,6 +178,8 @@ void SettingsWindow::ConfigureTheme(const Config& config)
     m_font.Load(m_display, m_screen, NativeFont(config, 14));
     m_boldFont.Load(m_display, m_screen, NativeFont(config, 14, "semibold"));
     m_titleFont.Load(m_display, m_screen, NativeFont(config, 21, "bold"));
+    if (m_settingsIcons)
+        m_settingsIcons->Invalidate();
     if (m_window)
         XSetWindowBackground(m_display, m_window, m_backgroundPixel);
 }
@@ -279,6 +281,8 @@ void SettingsWindow::SetWmProperties()
     // itself) so Kohiko (or any other WM) tiles/manages this exactly
     // like any other application. See this class's own header
     // comment.
+    SetWindowIconFromName(m_display, m_window, "kohiko-settings");
+
     XClassHint classHint;
     classHint.res_name = const_cast<char*>("kohiko-settings");
     classHint.res_class = const_cast<char*>("kohiko-settings");
@@ -2054,19 +2058,15 @@ void SettingsWindow::DrawDefaults(int x, int& y, int width)
     auto draw = [&](const Rect& box, std::string text, const std::string& icon, bool active) {
         UiRound(m_display, m_frame, m_gc, box, active ? m_accentPixel : m_borderPixel);
         UiRound(m_display, m_frame, m_gc, box.Shrunk(1), m_fieldPixel, 6);
+        bool drewIcon = false;
+        const Rect iconBox{box.x + 7, box.y + 6, 18, 18};
         if (!icon.empty() && box.y >= m_contentRect.y && box.Bottom() <= m_contentRect.Bottom())
         {
-            if (auto image = imlib_load_image(icon.c_str()))
-            {
-                imlib_context_set_display(m_display);
-                imlib_context_set_visual(DefaultVisual(m_display, m_screen));
-                imlib_context_set_colormap(DefaultColormap(m_display, m_screen));
-                imlib_context_set_drawable(m_frame);
-                imlib_context_set_image(image);
-                imlib_render_image_on_drawable_at_size(box.x + 7, box.y + 6, 18, 18);
-                imlib_free_image();
-            }
+            if (auto* cr = UiPaintFrame::Context(m_frame))
+                drewIcon = m_settingsIcons->Draw(cr, icon, iconBox, m_foregroundPixel);
         }
+        if (!drewIcon && box.y >= m_contentRect.y && box.Bottom() <= m_contentRect.Bottom() && !icon.empty())
+            UiSymbol(m_display, m_frame, m_gc, iconBox, "application-x-executable", m_mutedPixel);
         while (!text.empty() && m_font.TextWidth(text) > box.width - 60)
             text.resize(Utils::Utf8PrevBoundary(text, text.size()));
         DrawText(box.x + 32, box.y + 15 + m_font.Ascent() / 2, text, m_foregroundPixel);
@@ -2412,13 +2412,24 @@ void SettingsWindow::DrawNotifications(int x, int& y, int width)
         DrawText(x, y + m_font.Ascent(), "Apps appear here after they send a notification.", m_mutedPixel);
         y += 29;
     }
+    LoadStartupApps();
     for (const auto& app : m_notificationApps)
     {
         Rect row{x, y, width, 40};
         if (row.Bottom() >= m_contentRect.y && row.y < m_contentRect.Bottom())
         {
             UiRound(m_display, m_frame, m_gc, row, m_panelPixel);
-            UiSymbol(m_display, m_frame, m_gc, {x + 11, y + 11, 18, 18}, "bell", m_mutedPixel);
+            const Rect iconBox{x + 11, y + 11, 18, 18};
+            bool drewIcon = false;
+            auto match = AppIdentity::MatchNotificationApp(
+                m_startupApps, app.id, app.name, m_settingsIcons ? &m_settingsIcons->Resolver() : nullptr);
+            if (!match.icon.empty() && m_settingsIcons)
+            {
+                if (auto* cr = UiPaintFrame::Context(m_frame))
+                    drewIcon = m_settingsIcons->Draw(cr, match.icon, iconBox, m_foregroundPixel);
+            }
+            if (!drewIcon)
+                UiSymbol(m_display, m_frame, m_gc, iconBox, "bell", m_mutedPixel);
             auto label = app.name.empty() ? app.id : app.name;
             while (!label.empty() && m_font.TextWidth(label) > width - 110)
                 label.resize(Utils::Utf8PrevBoundary(label, label.size()));
@@ -3322,7 +3333,7 @@ void SettingsWindow::LayoutAndDrawStructuredBlock(
     // (row, cell) is the one currently focused - shared by every
     // text cell below, both WindowRule's and Monitor's.
     auto drawCell = [&](const Rect& rect, const std::string& placeholder, const std::string& value,
-                         std::size_t row, StructuredCell cell)
+                         std::size_t row, StructuredCell cell, const std::string& leadingIcon = {})
     {
         bool focused = (m_focusedRawBlock == &panel) && (panel.caretRow == row) && (m_focusedCell == cell);
 
@@ -3334,6 +3345,16 @@ void SettingsWindow::LayoutAndDrawStructuredBlock(
                        static_cast<unsigned int>(rect.height - 1));
 
         int textStartX = rect.x + 6;
+        if (!leadingIcon.empty() && m_settingsIcons &&
+            rect.y >= m_contentRect.y && rect.Bottom() <= m_contentRect.Bottom())
+        {
+            if (auto* cr = UiPaintFrame::Context(m_frame))
+            {
+                const Rect iconBox{rect.x + 5, rect.y + (rect.height - 16) / 2, 16, 16};
+                if (m_settingsIcons->Draw(cr, leadingIcon, iconBox, m_foregroundPixel))
+                    textStartX = rect.x + 25;
+            }
+        }
         bool showingPlaceholder = value.empty() && !focused;
 
         XRectangle clip{
@@ -3362,6 +3383,7 @@ void SettingsWindow::LayoutAndDrawStructuredBlock(
 
         if (panel.kind == RawBlockPanel::Kind::WindowRule)
         {
+            LoadStartupApps();
             WindowRuleDraft draft = ParseWindowRuleDraft(panel.lines[i]);
 
             // Line 1: WHICH windows - the application (exact `app:` key,
@@ -3374,11 +3396,13 @@ void SettingsWindow::LayoutAndDrawStructuredBlock(
             int firstW = std::max(100, fieldsTotalW / 2);
             int smallW = std::max(60, (fieldsTotalW - firstW - 2 * kStructuredFieldGap) / 2);
 
+            auto ruleMatch = AppIdentity::MatchWindowRuleIdentity(
+                m_startupApps, draft.appText, draft.classText);
             rowRects.classRect = Rect{rx, rowY, firstW, kStructuredRowH};
             drawCell(rowRects.classRect,
                      draft.firstCellIsClass() ? "class:" : "application, e.g. firefox",
                      draft.firstCellIsClass() ? draft.classText : draft.appText,
-                     i, StructuredCell::Class);
+                     i, StructuredCell::Class, ruleMatch.icon);
             rx += firstW + kStructuredFieldGap;
 
             rowRects.instanceRect = Rect{rx, rowY, smallW, kStructuredRowH};

@@ -18,6 +18,8 @@ struct BootSplashStatus
     bool hasDisplayManager = false;
     bool hasConsoleAutologin = false;
     bool enabled = false;
+    bool stateFileExists = false;
+    bool userDisabled = false;
     std::string activeThemeId;
     std::string activeThemeName;
     bool rebootRequired = false;

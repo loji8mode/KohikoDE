@@ -308,6 +308,7 @@ std::vector<fs::path> SystemdBootEntries(const fs::path& root)
 
 std::string WriteStateContent(
     bool enabled,
+    bool userDisabled,
     const std::string& themeId,
     const std::string& themeName,
     bool addedMkinitcpio,
@@ -315,6 +316,7 @@ std::string WriteStateContent(
 {
     std::ostringstream oss;
     oss << "enabled=" << (enabled ? "true" : "false") << "\n"
+        << "user_disabled=" << (userDisabled ? "true" : "false") << "\n"
         << "theme_id=" << themeId << "\n"
         << "theme_name=" << themeName << "\n"
         << "added_mkinitcpio_hook=" << (addedMkinitcpio ? "true" : "false") << "\n"
@@ -412,8 +414,11 @@ BootSplashStatus BootSplashSystem::Probe(const fs::path& root)
         }
     }
 
-    auto state = ReadState(ResolveRootPath(root, "/var/lib/kohiko/boot-splash-state.conf"));
+    const fs::path statePath = ResolveRootPath(root, "/var/lib/kohiko/boot-splash-state.conf");
+    st.stateFileExists = fs::is_regular_file(statePath, ec);
+    auto state = ReadState(statePath);
     st.enabled = state["enabled"] == "true";
+    st.userDisabled = state["user_disabled"] == "true";
     st.activeThemeId = state["theme_id"];
     st.activeThemeName = state["theme_name"];
     if (st.activeThemeId.empty())
@@ -427,7 +432,7 @@ BootSplashStatus BootSplashSystem::Probe(const fs::path& root)
     }
 
     if (!st.plymouthAvailable)
-        st.reason = "Plymouth is not installed (optional).";
+        st.reason = "Plymouth is not installed.";
     else if (!st.plymouthScriptPlugin)
         st.reason = "Plymouth script plugin (script.so) is missing.";
     else if (st.bootloader == "unsupported")
@@ -825,7 +830,7 @@ bool BootSplashSystem::Apply(const BootSplashOptions& opts, std::string& outMess
     }
 
     if (!WriteTextAtomic(statePath,
-                         WriteStateContent(true, theme.id, theme.name, addedMkinit, addedTokens),
+                         WriteStateContent(true, false, theme.id, theme.name, addedMkinit, addedTokens),
                          0644, outMessage))
         return failAndRollback(outMessage);
 
@@ -980,7 +985,7 @@ bool BootSplashSystem::Disable(const BootSplashOptions& opts, std::string& outMe
     }
 
     if (!WriteTextAtomic(statePath,
-                         WriteStateContent(false, preservedId, preservedName, false, {}),
+                         WriteStateContent(false, true, preservedId, preservedName, false, {}),
                          0644, outMessage))
         return failAndRollback(outMessage);
 

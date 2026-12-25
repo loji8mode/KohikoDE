@@ -60,7 +60,7 @@ DESKTOP_APP_ONLY_SRC := src/PipeWireClient.cpp src/NetworkManagerClient.cpp src/
 # ChooseWindowModel.cpp has no X11 in it but is part of that tool only.
 CHOOSER_SRC := src/ChooseWindowDialog.cpp src/ChooseWindowModel.cpp
 
-GUI_ONLY_SRC := src/OpenWithDialog.cpp src/ColorPicker.cpp src/FolderPicker.cpp src/SettingsWindow.cpp src/SettingsDialogs.cpp src/SettingsFormat.cpp src/SettingsInteractive.cpp src/SettingsKeyboard.cpp src/SettingsBindings.cpp src/SettingsAutostart.cpp src/SettingsBootSplash.cpp src/BootSplashPreview.cpp src/BootSplashSystem.cpp src/BootSplashTheme.cpp src/SettingsWallpaper.cpp src/WallpaperPicker.cpp src/WallpaperPreview.cpp src/ShortcutEditor.cpp src/WindowRuleDraft.cpp $(CHOOSER_SRC) $(DESKTOP_SHARED_SRC) $(DESKTOP_APP_ONLY_SRC)
+GUI_ONLY_SRC := src/AppIdentity.cpp src/OpenWithDialog.cpp src/ColorPicker.cpp src/FolderPicker.cpp src/SettingsWindow.cpp src/SettingsDialogs.cpp src/SettingsFormat.cpp src/SettingsInteractive.cpp src/SettingsKeyboard.cpp src/SettingsBindings.cpp src/SettingsAutostart.cpp src/SettingsBootSplash.cpp src/BootSplashPreview.cpp src/BootSplashSystem.cpp src/BootSplashTheme.cpp src/SettingsWallpaper.cpp src/WallpaperPicker.cpp src/WallpaperPreview.cpp src/ShortcutEditor.cpp src/WindowRuleDraft.cpp $(CHOOSER_SRC) $(DESKTOP_SHARED_SRC) $(DESKTOP_APP_ONLY_SRC)
 
 SRC := $(filter-out $(GUI_ONLY_SRC),$(wildcard src/*.cpp))
 OBJ := $(patsubst src/%.cpp,build/%.o,$(SRC))
@@ -71,7 +71,7 @@ OBJ := $(patsubst src/%.cpp,build/%.o,$(SRC))
 # helpers) - deliberately NOT the whole $(SRC) list above, which is
 # full of WM-only code (BSP layout, EWMH, XRandr monitor handling,
 # ...) kohiko-settings has no use for.
-SETTINGS_SRC := src/WallpaperRuleConfig.cpp src/AutostartPlan.cpp src/KeyboardLayoutConfig.cpp src/KeyCombo.cpp src/Command.cpp src/NotificationPreferences.cpp src/TextEdit.cpp src/SearchPaths.cpp src/SettingsWindow.cpp src/SettingsDialogs.cpp src/SettingsFormat.cpp src/SettingsInteractive.cpp src/SettingsKeyboard.cpp src/SettingsBindings.cpp src/SettingsAutostart.cpp src/SettingsBootSplash.cpp src/BootSplashPreview.cpp src/BootSplashSystem.cpp src/BootSplashTheme.cpp src/SettingsWallpaper.cpp src/WallpaperPicker.cpp src/WallpaperPreview.cpp src/ShortcutEditor.cpp src/WindowRuleDraft.cpp src/ConfigWriter.cpp src/ConfigSchema.cpp src/Config.cpp src/Utils.cpp src/Font.cpp src/WindowRule.cpp src/Logger.cpp
+SETTINGS_SRC := src/AppIdentity.cpp src/WallpaperRuleConfig.cpp src/AutostartPlan.cpp src/KeyboardLayoutConfig.cpp src/KeyCombo.cpp src/Command.cpp src/NotificationPreferences.cpp src/TextEdit.cpp src/SearchPaths.cpp src/SettingsWindow.cpp src/SettingsDialogs.cpp src/SettingsFormat.cpp src/SettingsInteractive.cpp src/SettingsKeyboard.cpp src/SettingsBindings.cpp src/SettingsAutostart.cpp src/SettingsBootSplash.cpp src/BootSplashPreview.cpp src/BootSplashSystem.cpp src/BootSplashTheme.cpp src/SettingsWallpaper.cpp src/WallpaperPicker.cpp src/WallpaperPreview.cpp src/ShortcutEditor.cpp src/WindowRuleDraft.cpp src/ConfigWriter.cpp src/ConfigSchema.cpp src/Config.cpp src/Utils.cpp src/Font.cpp src/WindowRule.cpp src/Logger.cpp
 SETTINGS_OBJ := $(patsubst src/%.cpp,build/%.o,$(SETTINGS_SRC))
 
 ifeq ($(shell pkg-config --exists xrandr && echo yes),yes)
@@ -132,7 +132,7 @@ DESKTOP_SHARED_OBJ := $(patsubst src/%.cpp,build/%.o,$(DESKTOP_SHARED_SRC)) buil
 # Xft text rendering) - reused as-is via the same generic
 # `build/%.o: src/%.cpp` pattern rule below rather than recompiled a
 # second time under a different name.
-DESKTOP_COMMON_OBJ := build/TextEdit.o build/Font.o build/Config.o build/IconResolver.o build/Xdg.o build/Utils.o build/IniFile.o \
+DESKTOP_COMMON_OBJ := build/TextEdit.o build/Font.o build/Config.o build/IconResolver.o build/IconSurfaceCache.o build/Xdg.o build/Utils.o build/IniFile.o \
     build/NotificationPopup.o build/NotificationCenter.o build/NotificationPreferences.o
 
 .PHONY: all clean test install uninstall clipboard-test
@@ -178,7 +178,7 @@ kohikoctl: tools/kohikoctl.cpp src/IpcPath.cpp src/AutologinConfigurator.cpp src
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@
 
 # The command-line opener and Settings share one GIO integration layer.
-UI_OBJ := build/UiWidget.o build/UiWindow.o build/UiIconCache.o build/SvgRenderer.o build/Config.o build/Font.o build/TextEdit.o build/OperationWorker.o
+UI_OBJ := build/UiWidget.o build/UiWindow.o build/UiIconCache.o build/IconSurfaceCache.o build/SvgRenderer.o build/Config.o build/Font.o build/TextEdit.o build/OperationWorker.o
 UI_LIBS := -lX11 -lImlib2 $(GIO_LIBS) $(RSVG_LIBS) $(PANGO_LIBS) $(shell pkg-config --libs xft fontconfig)
 
 kohiko-open: $(APP_OBJ) $(UI_OBJ) build/OpenWithDialog.o build/kohiko-open-main.o
@@ -194,7 +194,7 @@ build/kohiko-settings-main.o: tools/kohiko-settings.cpp | build
 	$(CXX) $(CXXFLAGS) $(DEPFLAGS) $(INCLUDES) -c $< -o $@
 
 # The X11 rule chooser uses the same Cairo controls as Settings.
-CHOOSER_APP_SRC := $(CHOOSER_SRC) src/WindowRule.cpp src/WindowRuleStore.cpp src/ConfigWriter.cpp src/Config.cpp src/Utils.cpp src/Font.cpp src/Logger.cpp
+CHOOSER_APP_SRC := $(CHOOSER_SRC) src/IconSurfaceCache.cpp src/IconResolver.cpp src/IniFile.cpp src/Xdg.cpp src/WindowRule.cpp src/WindowRuleStore.cpp src/ConfigWriter.cpp src/Config.cpp src/Utils.cpp src/Font.cpp src/Logger.cpp
 CHOOSER_APP_OBJ := $(patsubst src/%.cpp,build/%.o,$(CHOOSER_APP_SRC))
 
 kohiko-choose-window: $(CHOOSER_APP_OBJ) build/kohiko-choose-window-main.o
@@ -294,7 +294,10 @@ build/test_bootsplash: tests/test_bootsplash.cpp build/BootSplashSystem.o build/
 build/test_emoji_data: tests/test_emoji_data.cpp build/EmojiData.o build/EmojiPicker.o build/TextEdit.o build/Font.o build/Config.o build/XConnection.o build/Xdg.o build/Utils.o build/Logger.o | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(UI_LIBS)
 
-test: all build/test_bootsplash build/test_emoji_data build/kohiko-lock-fixture build/test_settings_models build/test_panel_system build/test_uidrawing build/test_textedit build/test_fileindex build/test_appindex build/test_placementhabits build/test_clipboard_live build/x11_test_client build/test_bsptree build/test_launcherscoring build/test_windowrule build/test_windowruledraft build/test_windowrulestore build/test_autostartplan build/test_choosewindowmodel build/test_dbusvalue build/test_sessionstore build/test_configmigration build/test_recoverymode build/test_lockrecovery build/test_appdirwatcher build/test_autologinconfigurator build/test_consoleautologinconfigurator build/test_wallpapermanager build/test_desktopentry build/test_iconresolver build/test_eventloop build/test_windowplacementnotice build/test_rect_clamping build/test_notificationlayout build/test_devicenotificationdiff build/test_barlayout build/test_operationworker build/x11_input build/x11_probe build/lock_probe_app build/launch_or_raise_probe $(TEST_NETWORKMANAGERCLIENT) $(TEST_SCROLLHITTEST) $(TEST_NETWORKWINDOW) $(TEST_NETWORKMANAGER_LIVE_HARNESS) $(TEST_BLUETOOTHWINDOW) $(TEST_AUDIO_LIVE_DEPS) $(TEST_TRAY_REDRAW)
+build/test_app_identity_icons: tests/test_app_identity_icons.cpp build/AppIdentity.o build/IconSurfaceCache.o build/IconResolver.o build/IniFile.o build/Xdg.o build/Utils.o | build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ -lX11 $(RSVG_LIBS)
+
+test: all build/test_app_identity_icons build/test_bootsplash build/test_emoji_data build/kohiko-lock-fixture build/test_settings_models build/test_panel_system build/test_uidrawing build/test_textedit build/test_fileindex build/test_appindex build/test_placementhabits build/test_clipboard_live build/x11_test_client build/test_bsptree build/test_launcherscoring build/test_windowrule build/test_windowruledraft build/test_windowrulestore build/test_autostartplan build/test_choosewindowmodel build/test_dbusvalue build/test_sessionstore build/test_configmigration build/test_recoverymode build/test_lockrecovery build/test_appdirwatcher build/test_autologinconfigurator build/test_consoleautologinconfigurator build/test_wallpapermanager build/test_desktopentry build/test_iconresolver build/test_eventloop build/test_windowplacementnotice build/test_rect_clamping build/test_notificationlayout build/test_devicenotificationdiff build/test_barlayout build/test_operationworker build/x11_input build/x11_probe build/lock_probe_app build/launch_or_raise_probe $(TEST_NETWORKMANAGERCLIENT) $(TEST_SCROLLHITTEST) $(TEST_NETWORKWINDOW) $(TEST_NETWORKMANAGER_LIVE_HARNESS) $(TEST_BLUETOOTHWINDOW) $(TEST_AUDIO_LIVE_DEPS) $(TEST_TRAY_REDRAW)
 	./build/test_bsptree
 	./build/test_launcherscoring
 	./build/test_windowrule
@@ -321,6 +324,7 @@ test: all build/test_bootsplash build/test_emoji_data build/kohiko-lock-fixture 
 	./build/test_appindex
 	./build/test_desktopentry
 	./build/test_iconresolver
+	env -u DISPLAY xvfb-run -a -s "-screen 0 1280x800x24" ./build/test_app_identity_icons
 	./build/test_eventloop
 	./build/test_windowplacementnotice
 	./build/test_rect_clamping

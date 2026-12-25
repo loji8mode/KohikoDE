@@ -1,8 +1,5 @@
 #include "UiIconCache.h"
 
-#include "SvgRenderer.h"
-
-#include <Imlib2.h>
 #include <algorithm>
 
 namespace Kohiko
@@ -14,16 +11,8 @@ UiIconCache::UiIconCache(Display* display, Visual* visual, Colormap colormap, Wi
     , m_colormap(colormap)
     , m_contextDrawable(contextDrawable)
     , m_depth(24)
-    , m_resolver()
+    , m_surfaceCache(128)
 {
-    // contextDrawable's actual depth, queried once (it's fixed for
-    // the lifetime of the window this was constructed with) - needed
-    // by SvgRenderer::RenderToPixmaps() to create a colour Pixmap
-    // that actually matches it; m_depth's 24 above is just a
-    // reasonable default if this somehow fails, not a real fallback
-    // path (XGetGeometry failing here would mean contextDrawable
-    // itself is already invalid, at which point nothing downstream
-    // is going to work regardless).
     Window rootReturn;
     int xReturn, yReturn;
     unsigned int widthReturn, heightReturn, borderWidthReturn, depthReturn;
@@ -42,16 +31,32 @@ UiIconCache::~UiIconCache()
 
 void UiIconCache::FreeIcon(CachedIcon& icon)
 {
-    if (icon.fromImlib)
-    {
-        imlib_context_set_display(m_display);
-        if (icon.pixmap != None) imlib_free_pixmap_and_mask(icon.pixmap);
-    }
-    else
-    {
-        if (icon.pixmap != None) XFreePixmap(m_display, icon.pixmap);
-        if (icon.mask != None) XFreePixmap(m_display, icon.mask);
-    }
+    if (icon.pixmap != None) XFreePixmap(m_display, icon.pixmap);
+    if (icon.mask != None) XFreePixmap(m_display, icon.mask);
+}
+
+void UiIconCache::Invalidate()
+{
+    for (auto& [key, icon] : m_cache) FreeIcon(icon);
+    m_cache.clear();
+    m_surfaceCache.Invalidate();
+}
+
+std::shared_ptr<cairo_surface_t> UiIconCache::GetSurface(
+    const std::string& iconName,
+    int size,
+    std::uint32_t symbolicColorRgb)
+{
+    return m_surfaceCache.Get(iconName, size, symbolicColorRgb);
+}
+
+bool UiIconCache::Draw(
+    cairo_t* cr,
+    const std::string& iconName,
+    const Rect& target,
+    std::uint32_t symbolicColorRgb)
+{
+    return m_surfaceCache.Draw(cr, iconName, target, symbolicColorRgb);
 }
 
 bool UiIconCache::Get(const std::string& iconName, int size, Pixmap& outPixmap, Pixmap& outMask)
@@ -74,45 +79,26 @@ bool UiIconCache::Get(const std::string& iconName, int size, Pixmap& outPixmap, 
         FreeIcon(oldest->second);
         m_cache.erase(oldest);
     }
-    std::string path = m_resolver.Resolve(iconName, size);
-    if (path.empty())
+
+    auto surface = m_surfaceCache.Get(iconName, size);
+    if (!surface)
     {
-        m_cache[key] = {None, None, false, ++m_used};
+        m_cache[key] = {None, None, ++m_used};
         return false;
     }
 
     Pixmap pixmap = None, mask = None;
-
-    const bool viaSvg = SvgRenderer::CanHandle(path);
-    if (viaSvg)
+    if (!SurfaceToPixmaps(m_display, m_visual, m_depth, m_contextDrawable,
+                          surface.get(), pixmap, mask))
     {
-        // See SvgRenderer.h's own comment for why .svg/.svgz is
-        // rendered through librsvg/Cairo directly rather than through
-        // Imlib2's own SVG loader plugin below.
-        SvgRenderer::RenderToPixmaps(
-            m_display, m_visual, m_depth, m_contextDrawable, path, size, pixmap, mask);
-    }
-    else
-    {
-        imlib_context_set_display(m_display);
-        imlib_context_set_visual(m_visual);
-        imlib_context_set_colormap(m_colormap);
-        imlib_context_set_drawable(m_contextDrawable);
-
-        Imlib_Image image = imlib_load_image(path.c_str());
-
-        if (image)
-        {
-            imlib_context_set_image(image);
-            imlib_render_pixmaps_for_whole_image_at_size(&pixmap, &mask, size, size);
-            imlib_free_image();
-        }
+        m_cache[key] = {None, None, ++m_used};
+        return false;
     }
 
-    m_cache[key] = {pixmap, mask, !viaSvg, ++m_used};
+    m_cache[key] = {pixmap, mask, ++m_used};
     outPixmap = pixmap;
     outMask = mask;
     return pixmap != None;
 }
 
-}
+} // namespace Kohiko

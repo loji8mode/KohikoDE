@@ -27,6 +27,30 @@ void SettingsWindow::InteractiveButton(Rect rect, const std::string& label, std:
     if (enabled) m_interactiveActions.push_back({rect, std::move(action)});
 }
 
+void SettingsWindow::InteractiveIconButton(Rect rect, const std::string& iconName, const std::string& label,
+                                           std::function<void()> action, bool enabled)
+{
+    unsigned long background = !enabled ? m_panelPixel : m_fieldPixel;
+    UiRound(m_display, m_frame, m_gc, rect, background, 7);
+    unsigned long textPixel = !enabled ? m_mutedPixel : m_foregroundPixel;
+    constexpr int iconSize = 15;
+    constexpr int gap = 7;
+    auto text = label;
+    const int avail = std::max(0, rect.width - 16 - iconSize - gap);
+    if (m_font.TextWidth(text) > avail)
+    {
+        while (!text.empty() && m_font.TextWidth(text + "…") > avail)
+            text.resize(Utils::Utf8PrevBoundary(text, text.size()));
+        if (!text.empty()) text += "…";
+    }
+    const int totalW = iconSize + gap + m_font.TextWidth(text);
+    const int startX = rect.x + (rect.width - totalW) / 2;
+    const Rect iconBox{startX, rect.y + (rect.height - iconSize) / 2, iconSize, iconSize};
+    UiSymbol(m_display, m_frame, m_gc, iconBox, iconName, textPixel);
+    DrawText(startX + iconSize + gap, rect.y + rect.height / 2 + m_font.Ascent() / 2, text, textPixel);
+    if (enabled) m_interactiveActions.push_back({rect, std::move(action)});
+}
+
 int SettingsWindow::SettingsWorkspaceCount()
 {
     try { return std::clamp(std::stoi(Setting("workspace.count").currentValue), 1, 64); }

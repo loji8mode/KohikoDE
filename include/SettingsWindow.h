@@ -243,6 +243,7 @@ private:
     Field& Setting(const std::string& key);
     void StageSetting(const std::string& key, std::string value);
     void InteractiveButton(Rect rect, const std::string& label, std::function<void()> action, bool enabled = true);
+    void InteractiveIconButton(Rect rect, const std::string& iconName, const std::string& label, std::function<void()> action, bool enabled = true);
     void DrawKeyboardLayouts(int x, int& y, int width);
     void EditKeyboardSwitch(Field& field);
     std::string KeyboardSwitchSummary(const Field& field) const;
@@ -266,6 +267,7 @@ private:
     bool m_bootSplashStateLoaded = false;
     bool m_bootSplashApplying = false;
     bool m_bootSplashRebootRequired = false;
+    std::string m_bootSplashLastError;
     void LoadStartupApps();
     struct StartupRow
     {

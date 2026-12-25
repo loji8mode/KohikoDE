@@ -122,9 +122,15 @@ void CloseInheritedFileDescriptors()
 
 }
 
+bool Authenticator::ShouldBypassFailDelay(AuthPurpose purpose, const std::string& password)
+{
+    return purpose == AuthPurpose::PasswordlessProbe && password.empty();
+}
+
 bool Authenticator::AuthenticateInChildProcess(
     const std::string& username,
-    const std::string& password)
+    const std::string& password,
+    AuthPurpose purpose)
 {
     ConversationData data{&password};
     struct pam_conv conv{&Conversation, &data};
@@ -134,7 +140,7 @@ bool Authenticator::AuthenticateInChildProcess(
     if (pam_start("kohiko", username.c_str(), &conv, &handle) != PAM_SUCCESS)
         return false;
 
-    if (password.empty())
+    if (ShouldBypassFailDelay(purpose, password))
         pam_set_item(handle, PAM_FAIL_DELAY, reinterpret_cast<const void*>(&NoFailDelay));
 
     int result = pam_authenticate(handle, 0);
@@ -147,9 +153,10 @@ bool Authenticator::AuthenticateInChildProcess(
     return result == PAM_SUCCESS;
 }
 
-bool Authenticator::Authenticate(
+bool Authenticator::RunInFork(
     const std::string& username,
-    const std::string& password)
+    const std::string& password,
+    AuthPurpose purpose)
 {
     // See this class's own header comment for why this runs in a
     // forked child rather than directly here. SIGCHLD is temporarily
@@ -184,7 +191,7 @@ bool Authenticator::Authenticate(
         // thing that makes it back to the parent.
         CloseInheritedFileDescriptors();
 
-        bool ok = AuthenticateInChildProcess(username, password);
+        bool ok = AuthenticateInChildProcess(username, password, purpose);
         _exit(ok ? 0 : 1);
     }
 
@@ -194,6 +201,18 @@ bool Authenticator::Authenticate(
     sigaction(SIGCHLD, &previousAction, nullptr);
 
     return waited == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+bool Authenticator::Authenticate(
+    const std::string& username,
+    const std::string& password)
+{
+    return RunInFork(username, password, AuthPurpose::Interactive);
+}
+
+bool Authenticator::ProbePasswordless(const std::string& username)
+{
+    return RunInFork(username, "", AuthPurpose::PasswordlessProbe);
 }
 
 }

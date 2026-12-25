@@ -376,8 +376,8 @@ LockScreen::LockResult LockScreen::Lock(
     m_username = pw ? pw->pw_name : std::string();
 
     // Check passwordless accounts while the opaque cover and grabs are held;
-    // Authenticator skips PAM_FAIL_DELAY for empty probes so this is fast.
-    if (Authenticator::Authenticate(m_username, ""))
+    // ProbePasswordless() is the sole path that skips PAM_FAIL_DELAY.
+    if (Authenticator::ProbePasswordless(m_username))
     {
         XUngrabKeyboard(display, CurrentTime);
         XUngrabPointer(display, CurrentTime);

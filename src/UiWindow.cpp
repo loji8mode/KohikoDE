@@ -68,6 +68,8 @@ bool UiWindow::Create(const std::string& title, const std::string& wmClass, int 
 
     XStoreName(m_display, m_window, title.c_str());
 
+    SetWindowIconFromName(m_display, m_window, wmClass);
+
     XClassHint* classHint = XAllocClassHint();
     if (classHint)
     {
@@ -158,6 +160,7 @@ void UiWindow::ReadTheme()
         m_titleFont.Load(m_display, m_screen, NativeFont(config, 23, "bold"));
         m_secondaryFont.Load(m_display, m_screen, NativeFont(config, 12));
     }
+    if (m_iconCache) m_iconCache->Invalidate();
     if (m_resizeHandler && !Pressed()) m_resizeHandler(m_width, m_height);
     RequestRedraw();
 }
@@ -357,9 +360,23 @@ void UiWindow::DrawIcon(const Rect& rect, const std::string& iconName, bool appl
     if (size <= 0)
         return;
 
-    Pixmap pixmap = None, mask = None;
     const bool internal = !application && !UiIconName(iconName).empty();
-    if (internal || !m_iconCache->Get(iconName, size, pixmap, mask))
+    if (internal)
+    {
+        UiSymbol(m_display, m_backing, m_gc, rect, iconName, m_theme.accent);
+        return;
+    }
+
+    if (auto* cr = PaintContext())
+    {
+        if (m_iconCache->Draw(cr, iconName, rect, m_theme.foreground))
+            return;
+        UiSymbol(m_display, m_backing, m_gc, rect, iconName, m_theme.accent);
+        return;
+    }
+
+    Pixmap pixmap = None, mask = None;
+    if (!m_iconCache->Get(iconName, size, pixmap, mask))
     {
         UiSymbol(m_display, m_backing, m_gc, rect, iconName, m_theme.accent);
         return;

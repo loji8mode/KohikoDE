@@ -12,7 +12,7 @@ namespace fs = std::filesystem;
 
 static std::string FindFile(const fs::path& base, const std::string& name)
 {
-    for (auto ext : {".png", ".svg", ".xpm"})
+    for (auto ext : {".png", ".svg", ".svgz", ".xpm"})
     {
         auto file = base / (name + ext);
         std::error_code ec;
@@ -150,6 +150,8 @@ std::string IconResolver::Resolve(const std::string& iconName, int pixelSize)
     auto name = iconName;
     if (name.ends_with(".png") || name.ends_with(".svg") || name.ends_with(".xpm"))
         name.resize(name.size() - 4);
+    else if (name.ends_with(".svgz"))
+        name.resize(name.size() - 5);
     auto result = Search(name, pixelSize);
     if (result.empty() && !name.ends_with("-symbolic"))
         result = Search(name + "-symbolic", pixelSize);

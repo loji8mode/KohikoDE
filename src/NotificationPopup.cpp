@@ -1,4 +1,5 @@
 #include "UiDrawing.h"
+#include "IconSurfaceCache.h"
 #include "NotificationPopup.h"
 
 #include "NotificationLayout.h"
@@ -277,26 +278,8 @@ bool SmallPng(const std::string& path)
 Surface RasterizeAppIcon(const std::string& path)
 {
     using namespace NotificationLayout;
-    auto surface = OwnSurface(cairo_image_surface_create(CAIRO_FORMAT_ARGB32, kDeskIcon, kDeskIcon));
-    auto* cr = cairo_create(surface.get());
-    bool ok = false;
-    if (path.ends_with(".png") && SmallPng(path))
-    {
-        auto original = OwnSurface(cairo_image_surface_create_from_png(path.c_str()));
-        ok = cairo_surface_status(original.get()) == CAIRO_STATUS_SUCCESS;
-        if (ok) DrawImage(cr, original.get(), {0, 0, kDeskIcon, kDeskIcon}, 0);
-    }
-    else if (path.ends_with(".svg") || path.ends_with(".svgz"))
-    {
-        if (auto* handle = rsvg_handle_new_from_file(path.c_str(), nullptr))
-        {
-            const RsvgRectangle viewport{0, 0, kDeskIcon, kDeskIcon};
-            ok = rsvg_handle_render_document(handle, cr, &viewport, nullptr);
-            g_object_unref(handle);
-        }
-    }
-    cairo_destroy(cr);
-    return ok ? surface : Surface{};
+    if (path.ends_with(".png") && !SmallPng(path)) return {};
+    return DecodeIconFileToSurface(path, kDeskIcon, IsSymbolicIconName(path));
 }
 
 Surface AppIcon(const std::string& path)

@@ -1,8 +1,8 @@
 #include "LauncherIcons.h"
 #include "IconResolver.h"
+#include "IconSurfaceCache.h"
 
 #include <cairo.h>
-#include <librsvg/rsvg.h>
 #include <algorithm>
 #include <cerrno>
 #include <poll.h>
@@ -95,51 +95,7 @@ public:
 
 Image Decode(const std::string& path, int size)
 {
-    Image image(cairo_image_surface_create(CAIRO_FORMAT_ARGB32, size, size), cairo_surface_destroy);
-    std::unique_ptr<cairo_t, decltype(&cairo_destroy)> context(cairo_create(image.get()), cairo_destroy);
-    auto cr = context.get();
-    if (path.ends_with(".svg") || path.ends_with(".svgz"))
-    {
-        auto handle = rsvg_handle_new_from_file(path.c_str(), nullptr);
-        if (!handle) return {};
-        RsvgRectangle viewport{0, 0, double(size), double(size)};
-        bool ok = rsvg_handle_render_document(handle, cr, &viewport, nullptr);
-        g_object_unref(handle);
-        if (!ok) return {};
-    }
-    else if (path.ends_with(".xpm"))
-    {
-        auto pixbuf = gdk_pixbuf_new_from_file_at_scale(path.c_str(), size, size, true, nullptr);
-        if (!pixbuf) return {};
-        int w = gdk_pixbuf_get_width(pixbuf), h = gdk_pixbuf_get_height(pixbuf);
-        int channels = gdk_pixbuf_get_n_channels(pixbuf);
-        for (int y = 0; y < h; ++y)
-        {
-            auto p = gdk_pixbuf_read_pixels(pixbuf) + y * gdk_pixbuf_get_rowstride(pixbuf);
-            for (int x = 0; x < w; ++x, p += channels)
-            {
-                cairo_set_source_rgba(cr, p[0]/255., p[1]/255., p[2]/255., channels == 4 ? p[3]/255. : 1.);
-                cairo_rectangle(cr, (size-w)/2 + x, (size-h)/2 + y, 1, 1);
-                cairo_fill(cr);
-            }
-        }
-        g_object_unref(pixbuf);
-    }
-    else
-    {
-        Image source(cairo_image_surface_create_from_png(path.c_str()), cairo_surface_destroy);
-        int w = cairo_image_surface_get_width(source.get()), h = cairo_image_surface_get_height(source.get());
-        if (cairo_surface_status(source.get()) || w <= 0 || h <= 0) return {};
-        double scale = double(size) / std::max(w, h);
-        cairo_translate(cr, (size - w * scale) / 2, (size - h * scale) / 2);
-        cairo_scale(cr, scale, scale);
-        cairo_set_source_surface(cr, source.get(), 0, 0);
-        cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
-        cairo_paint(cr);
-    }
-    if (cairo_status(cr)) return {};
-    cairo_surface_flush(image.get());
-    return image;
+    return DecodeIconFileToSurface(path, size, IsSymbolicIconName(path));
 }
 }
 

@@ -19,7 +19,7 @@ int main(int argc, char** argv)
 
     if (argc < 2)
     {
-        std::cerr << "Usage: kohiko-bootsplash-helper <status|apply|disable|rollback> [options]\n";
+        std::cerr << "Usage: kohiko-bootsplash-helper <status|plan|apply|disable|rollback> [options]\n";
         return 2;
     }
 
@@ -59,10 +59,31 @@ int main(int argc, char** argv)
                   << "bootloader=" << st.bootloader << "\n"
                   << "initramfs=" << st.initramfs << "\n"
                   << "supported=" << (st.supported ? "yes" : "no") << "\n"
+                  << "configured=" << (st.stateFileExists ? "yes" : "no") << "\n"
                   << "enabled=" << (st.enabled ? "yes" : "no") << "\n"
+                  << "user_disabled=" << (st.userDisabled ? "yes" : "no") << "\n"
                   << "active_theme_id=" << st.activeThemeId << "\n"
                   << "active_theme_name=" << st.activeThemeName << "\n"
                   << "reason=" << st.reason << "\n";
+        return 0;
+    }
+
+    if (cmd == "plan")
+    {
+        auto st = Kohiko::BootSplashSystem::Probe(opts.root);
+        if (!st.supported)
+        {
+            std::cout << "Boot splash activation would be skipped: " << st.reason << "\n";
+            return 0;
+        }
+        std::cout << "Boot splash activation plan:\n"
+                  << "  - Bootloader: " << st.bootloader << " (add quiet splash if missing; preserve unrelated options)\n"
+                  << "  - Initramfs: " << st.initramfs << " (enable plymouth hook/module and rebuild)\n"
+                  << "  - Theme: " << (opts.themeId.empty() ? std::string("kohiko") : opts.themeId) << "\n"
+                  << "  - Plymouth config: /etc/plymouth/plymouthd.conf (Theme=kohiko-active)\n"
+                  << "  - Backup & rollback: /var/lib/kohiko/boot-splash-backup/\n";
+        if (!st.hasDisplayManager && st.hasConsoleAutologin)
+            std::cout << "  - Console handoff: /etc/systemd/system/getty@tty1.service.d/61-kohiko-plymouth-handoff.conf\n";
         return 0;
     }
 

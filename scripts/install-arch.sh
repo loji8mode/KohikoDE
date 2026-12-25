@@ -40,6 +40,7 @@ echo "==> Checking installed Arch dependencies (local queries only)"
 required=(
     gcc make pkgconf libx11 imlib2 libxft fontconfig pam libxrandr libxss
     dbus glib2 sqlite shared-mime-info xdg-utils libpipewire pipewire librsvg pango ttf-dejavu
+    plymouth polkit
     xorg-server xorg-server-common xf86-input-libinput libinput
 )
 # Deptest prints unsatisfied targets with status 127. Treat database and
@@ -99,6 +100,20 @@ pkg-config --print-errors --exists x11 imlib2 xft fontconfig xrandr xscrnsaver \
 if ! command -v flameshot >/dev/null; then
     echo "    Optional flameshot unavailable. The default screenshot shortcut needs it."
 fi
+polkit_agent_found=false
+for agent in \
+    /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1 \
+    /usr/libexec/polkit-gnome-authentication-agent-1 \
+    /usr/lib/polkit-kde-authentication-agent-1 \
+    /usr/lib/xfce-polkit/xfce-polkit \
+    /usr/bin/lxpolkit \
+    /usr/lib/mate-polkit/polkit-mate-authentication-agent-1 \
+    /usr/bin/lxqt-policykit-agent; do
+    if [ -x "$agent" ]; then polkit_agent_found=true; break; fi
+done
+if ! "$polkit_agent_found"; then
+    echo "    Optional Polkit authentication agent not found (e.g. polkit-gnome). Install one for graphical Settings authorization."
+fi
 bluetooth_setup=false
 missing=$(missing_packages bluez bluez-tools)
 if [ -z "$missing" ] && command -v bt-agent >/dev/null && command -v systemctl >/dev/null; then
@@ -118,13 +133,69 @@ sudo make install
 
 CONFIG_DIR="$HOME/.config/kohiko"
 CONFIG_FILE="$CONFIG_DIR/kohiko.conf"
+IS_FRESH_CONFIG=false
 
 if [ ! -f "$CONFIG_FILE" ]; then
+    IS_FRESH_CONFIG=true
     echo "==> Installing default config to $CONFIG_FILE"
     mkdir -p "$CONFIG_DIR"
     cp config/default.conf "$CONFIG_FILE"
 else
     echo "==> $CONFIG_FILE already exists - leaving it alone"
+fi
+
+# --- Default Boot Splash activation (fresh supported installs only) ----------
+# Upgrades and existing installations ALWAYS preserve the user's boot splash
+# choice (never re-enable if disabled, never overwrite custom themes).
+# Unsupported configs or helper failures leave visible boot logs untouched and
+# never abort the desktop installation.
+BOOTSPLASH_HELPER="${KOHIKO_BOOTSPLASH_HELPER:-/usr/local/libexec/kohiko/kohiko-bootsplash-helper}"
+BOOTSPLASH_THEME_DIR="${KOHIKO_BOOTSPLASH_THEME_DIR:-/usr/local/share/kohiko/boot-splash/themes/kohiko}"
+if [ -x "$BOOTSPLASH_HELPER" ] && [ -d "$BOOTSPLASH_THEME_DIR" ]; then
+    bs_status=$("$BOOTSPLASH_HELPER" status 2>/dev/null || true)
+    bs_val() { printf '%s\n' "$bs_status" | sed -n "s/^$1=//p"; }
+    bs_supported=$(bs_val supported)
+    bs_configured=$(bs_val configured)
+    bs_enabled=$(bs_val enabled)
+    bs_user_disabled=$(bs_val user_disabled)
+    bs_reason=$(bs_val reason)
+
+    if [ "$bs_enabled" = "yes" ]; then
+        echo "==> Boot splash is already enabled - preserving existing active theme"
+    elif [ "$bs_user_disabled" = "yes" ]; then
+        echo "==> Boot splash was previously disabled by user - preserving preference"
+    elif [ "$IS_FRESH_CONFIG" != "true" ]; then
+        if grep -Eq '^[[:space:]]*bootsplash\.enabled[[:space:]]*=[[:space:]]*false' "$CONFIG_FILE" 2>/dev/null; then
+            echo "==> Existing config has bootsplash.enabled=false - preserving preference"
+        else
+            echo "==> Existing installation detected - leaving boot configuration unchanged"
+            echo "    Configure boot splash anytime in Settings -> Startup -> Boot Splash."
+        fi
+    elif [ "$bs_configured" = "yes" ]; then
+        echo "==> Existing boot splash state found - leaving boot configuration unchanged"
+    elif [ "$bs_supported" != "yes" ]; then
+        echo "==> Skipping default boot splash activation: ${bs_reason:-unsupported boot configuration}"
+        echo "    Visible boot logs are preserved. KohikoDE installation continues normally."
+    else
+        echo "==> Default KohikoDE Boot Splash (fresh supported installation)"
+        "$BOOTSPLASH_HELPER" plan --theme-id kohiko 2>/dev/null || true
+        if sudo "$BOOTSPLASH_HELPER" apply --theme-dir "$BOOTSPLASH_THEME_DIR" --theme-id kohiko; then
+            bs_after=$("$BOOTSPLASH_HELPER" status 2>/dev/null || true)
+            if printf '%s\n' "$bs_after" | grep -qx 'enabled=yes'; then
+                if grep -Eq '^bootsplash\.enabled=' "$CONFIG_FILE" 2>/dev/null; then
+                    sed -i 's/^bootsplash\.enabled=.*/bootsplash.enabled=true/' "$CONFIG_FILE"
+                else
+                    printf '\nbootsplash.enabled=true\n' >> "$CONFIG_FILE"
+                fi
+                echo "==> Default boot splash activated (reboot required to see it)"
+            else
+                echo "==> Boot splash helper exited cleanly, but status did not confirm activation"
+            fi
+        else
+            echo "==> Boot splash activation skipped or failed (previous boot configuration preserved)."
+            echo "    KohikoDE installation continues normally."
+        fi
+    fi
 fi
 
 XINITRC="$HOME/.xinitrc"

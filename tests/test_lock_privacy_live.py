@@ -103,7 +103,9 @@ def run(folder):
                       f'bar.background_color=0x{BAR_PIXEL:x}\n'
                       'bootsplash.enabled=false\n'
                       f'auto_start_programs={autostart}\n')
+    auth_log = folder / 'auth.log'
     env.update(KOHIKO_CONFIG_PATH=str(config), KOHIKO_STATE_DIR=str(folder),
+               KOHIKO_TEST_AUTH_LOG=str(auth_log),
                KOHIKO_NO_AUTO_VOLUMES='1', DBUS_SYSTEM_BUS_ADDRESS=f'unix:path={folder}/none')
 
     with closing(display.Display()) as d:
@@ -245,7 +247,14 @@ def run(folder):
             for win in burst:
                 win.destroy()
             d.sync()
-            # Wrong password and Escape cancel must keep desktop locked.
+            # Empty Enter, wrong password, and Escape cancel must keep desktop locked.
+            # Interactive empty Enter must hit Authenticate(), never ProbePasswordless().
+            key('Return')
+            d.sync()
+            check_for(0.15, lambda: cover.get_attributes().map_state == X.IsViewable)
+            auth_entries = auth_log.read_text().splitlines()
+            assert auth_entries and auth_entries[0] == 'probe:empty', auth_entries
+            assert 'interactive:empty' in auth_entries, auth_entries
             for symbol in 'wrong':
                 key(symbol)
             key('Return')

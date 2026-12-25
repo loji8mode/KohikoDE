@@ -121,43 +121,76 @@ void SettingsWindow::DrawBootSplash(int x, int& y, int width)
     if (selectedTheme) selectedId = selectedTheme->id;
     EnsureBootSplashPreviewLoaded(selectedTheme);
 
-    const bool pendingChange =
+    const bool pendingChange = m_bootSplashStatus.supported && (
         (desiredEnabled != m_bootSplashStatus.enabled) ||
-        (desiredEnabled && selectedId != m_bootSplashStatus.activeThemeId);
+        (desiredEnabled && selectedId != m_bootSplashStatus.activeThemeId));
 
-    // Status summary card
+    // Status summary card: clearly distinguish dependencies, active system state,
+    // desired pending changes, reboot requirement, and last error/rollback.
     const Rect statusCard{x, y, width, 66};
     UiRound(m_display, m_frame, m_gc, statusCard, m_panelPixel, 7);
-    std::string line1 = std::string("Plymouth: ") +
-        (m_bootSplashStatus.plymouthAvailable ? "Available" : "Not installed (optional)") +
+    const std::string plymouthState = m_bootSplashStatus.plymouthAvailable
+        ? (m_bootSplashStatus.plymouthScriptPlugin ? "Installed" : "Missing script plugin")
+        : "Not installed";
+    std::string line1 = "Plymouth: " + plymouthState +
         "  ·  Boot: " + m_bootSplashStatus.bootloader +
         " / " + m_bootSplashStatus.initramfs;
-    std::string line2 = m_bootSplashStatus.enabled
-        ? ("Active system theme: " + (m_bootSplashStatus.activeThemeName.empty()
-                                       ? m_bootSplashStatus.activeThemeId
-                                       : m_bootSplashStatus.activeThemeName))
-        : "System boot splash: Disabled (visible boot logs)";
-    if (!m_bootSplashStatus.supported && !m_bootSplashStatus.reason.empty())
-        line2 = m_bootSplashStatus.reason;
-    else if (m_bootSplashRebootRequired)
-        line2 += "  ·  Reboot required";
-    else if (pendingChange)
-        line2 += "  ·  Pending privileged apply";
+    std::string line2;
+    unsigned long line2Color = m_mutedPixel;
+    if (!m_bootSplashStatus.supported)
+    {
+        line2 = m_bootSplashStatus.reason.empty()
+            ? "Unsupported boot configuration — visible boot logs preserved."
+            : m_bootSplashStatus.reason;
+        line2Color = m_accentPixel;
+    }
+    else if (!m_bootSplashLastError.empty())
+    {
+        line2 = "Last update failed: " + m_bootSplashLastError;
+        line2Color = m_errorPixel;
+    }
+    else
+    {
+        line2 = m_bootSplashStatus.enabled
+            ? ("Active: " + (m_bootSplashStatus.activeThemeName.empty()
+                               ? m_bootSplashStatus.activeThemeId
+                               : m_bootSplashStatus.activeThemeName))
+            : "Inactive (visible boot logs)";
+        if (m_bootSplashRebootRequired)
+        {
+            line2 += "  ·  Reboot required";
+            line2Color = m_accentPixel;
+        }
+        else if (pendingChange)
+        {
+            line2 += "  ·  Pending changes";
+            line2Color = m_accentPixel;
+        }
+    }
+    while (!line2.empty() && m_font.TextWidth(line2) > width - 24)
+        line2.resize(Utils::Utf8PrevBoundary(line2, line2.size()));
     DrawText(x + 12, y + 25, line1, m_foregroundPixel);
-    DrawText(x + 12, y + 48, line2, (!m_bootSplashStatus.supported || pendingChange) ? m_accentPixel : m_mutedPixel);
+    DrawText(x + 12, y + 48, line2, line2Color);
     y += 76;
 
-    // Enable toggle row
+    // Enable toggle row (disabled when Plymouth/boot config is unavailable so the
+    // UI never misleads the user into thinking boot splash is active).
     const Rect toggleRow{x, y, width, 38};
     UiRound(m_display, m_frame, m_gc, toggleRow, m_panelPixel, 7);
-    DrawText(x + 12, y + 24, "Enable branded boot splash", m_foregroundPixel);
+    const bool toggleEditable = m_bootSplashStatus.supported && !m_bootSplashApplying;
+    const bool displayedToggle = m_bootSplashStatus.supported ? desiredEnabled : false;
+    DrawText(x + 12, y + 24, "Enable branded boot splash", toggleEditable ? m_foregroundPixel : m_mutedPixel);
     const Rect sw{toggleRow.Right() - 56, y + 8, 44, 22};
-    DrawSwitch(sw, desiredEnabled);
-    m_interactiveActions.push_back({toggleRow, [this, desiredEnabled]
+    DrawSwitch(sw, displayedToggle);
+    if (toggleEditable)
     {
-        StageSetting("bootsplash.enabled", desiredEnabled ? "false" : "true");
-        Redraw();
-    }});
+        m_interactiveActions.push_back({toggleRow, [this, desiredEnabled]
+        {
+            StageSetting("bootsplash.enabled", desiredEnabled ? "false" : "true");
+            m_bootSplashLastError.clear();
+            Redraw();
+        }});
+    }
     y += 46;
 
     // Preview + controls row
@@ -267,11 +300,12 @@ void SettingsWindow::DrawBootSplash(int x, int& y, int width)
     y += std::max(thumbH, 136) + 10;
 
     // Explicit privileged apply button (never runs Settings as root).
-    const bool canApply = m_bootSplashStatus.supported && !m_bootSplashStatus.helperPath.empty() && !m_bootSplashApplying;
-    const std::string applyLabel = m_bootSplashApplying
-        ? "Applying boot splash..."
-        : (desiredEnabled ? "Apply boot splash (requires authorization)" : "Disable boot splash (restore logs)");
-    InteractiveButton({x, y, width, 32}, applyLabel, [this, desiredEnabled, selectedTheme]
+    const bool canApply = m_bootSplashStatus.supported &&
+                          !m_bootSplashStatus.helperPath.empty() &&
+                          !m_bootSplashApplying &&
+                          pendingChange;
+    const std::string applyLabel = m_bootSplashApplying ? "Applying changes..." : "Apply changes";
+    InteractiveIconButton({x, y, width, 32}, "shield-check", applyLabel, [this, desiredEnabled, selectedTheme]
     {
         if (!selectedTheme || m_bootSplashStatus.helperPath.empty() || m_settingsWorker->Fd() < 0) return;
         std::vector<std::string> cmd = {"pkexec", m_bootSplashStatus.helperPath.string()};
@@ -288,6 +322,7 @@ void SettingsWindow::DrawBootSplash(int x, int& y, int width)
             cmd.push_back("disable");
         }
         m_bootSplashApplying = true;
+        m_bootSplashLastError.clear();
         ShowStatus("Waiting for authorization to update boot splash...");
         Redraw();
         auto outMsg = std::make_shared<std::string>();
@@ -304,16 +339,33 @@ void SettingsWindow::DrawBootSplash(int x, int& y, int width)
                 if (res.ok)
                 {
                     m_bootSplashRebootRequired = true;
+                    m_bootSplashLastError.clear();
                     ShowStatus(res.message.empty() ? "Boot splash updated. Reboot to see changes." : res.message);
                 }
                 else
                 {
-                    ShowStatus(res.message.empty() ? "Boot splash update cancelled or failed." : res.message);
+                    m_bootSplashLastError = res.message.empty()
+                        ? "Update cancelled or failed."
+                        : res.message;
+                    ShowStatus(m_bootSplashLastError);
                 }
                 Redraw();
             });
     }, canApply);
-    y += 42;
+    y += 38;
+    std::string hint;
+    if (!m_bootSplashStatus.supported)
+        hint = "Theme previews and imports work without Plymouth. Install Plymouth on a supported boot setup to apply.";
+    else if (!pendingChange)
+        hint = "No pending boot splash changes.";
+    else if (desiredEnabled)
+        hint = "Requires administrator authorization to update initramfs and bootloader settings.";
+    else
+        hint = "Requires administrator authorization. Disabling restores visible boot logs without removing Plymouth.";
+    while (!hint.empty() && m_font.TextWidth(hint) > width - 8)
+        hint.resize(Utils::Utf8PrevBoundary(hint, hint.size()));
+    DrawText(x + 4, y + 12, hint, m_mutedPixel);
+    y += 24;
 }
 
 } // namespace Kohiko

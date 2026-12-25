@@ -1,3 +1,4 @@
+#include "AppIdentity.h"
 #include "OperationWorker.h"
 #include "SettingsWindow.h"
 
@@ -227,33 +228,45 @@ void SettingsWindow::DrawAutostart(int x, int& y, int width)
         const Rect card{x, y, width, 47};
         UiRound(m_display, m_frame, m_gc, card, m_panelPixel, 7);
         std::string label = row.entry.target, icon;
-        auto app = std::find_if(m_startupApps.begin(), m_startupApps.end(), [&](const auto& item)
-        {
-            return row.entry.desktop ? item.desktopId + ".desktop" == row.entry.target :
-                item.execBinary == ProgramIdentity(row.entry.target) && !item.execBinary.empty();
-        });
-        if (app != m_startupApps.end())
-        {
-            label = app->name;
-            icon = app->iconPath.empty() ? app->icon : app->iconPath;
-        }
+        AppIdentityMatch match = row.entry.desktop
+            ? AppIdentity::MatchDesktopEntry(m_startupApps, row.entry.target)
+            : AppIdentity::MatchCommand(m_startupApps, row.entry.target, &m_settingsIcons->Resolver());
+        if (match.app)
+            label = match.displayName;
+        icon = match.icon;
         const int right = card.Right() - 128;
         const Rect chip{x + 8, y + 13, 21, 21};
-        Pixmap pixmap, mask;
-        if (chip.y >= m_contentRect.y && chip.Bottom() <= m_contentRect.Bottom() &&
-            !icon.empty() && m_settingsIcons->Get(icon, chip.width, pixmap, mask))
+        bool drewIcon = false;
+        if (chip.y >= m_contentRect.y && chip.Bottom() <= m_contentRect.Bottom() && !icon.empty())
         {
-            XSetClipMask(m_display, m_gc, mask);
-            XSetClipOrigin(m_display, m_gc, chip.x, chip.y);
-            XCopyArea(m_display, pixmap, m_frame, m_gc, 0, 0, chip.width, chip.height, chip.x, chip.y);
-            XRectangle clip{short(m_contentRect.x), short(m_contentRect.y),
-                static_cast<unsigned short>(m_contentRect.width), static_cast<unsigned short>(m_contentRect.height)};
-            XSetClipRectangles(m_display, m_gc, 0, 0, &clip, 1, Unsorted);
+            if (auto* cr = UiPaintFrame::Context(m_frame))
+                drewIcon = m_settingsIcons->Draw(cr, icon, chip, m_foregroundPixel);
+            else
+            {
+                Pixmap pixmap, mask;
+                if (m_settingsIcons->Get(icon, chip.width, pixmap, mask))
+                {
+                    if (mask != None)
+                    {
+                        XSetClipMask(m_display, m_gc, mask);
+                        XSetClipOrigin(m_display, m_gc, chip.x, chip.y);
+                    }
+                    XCopyArea(m_display, pixmap, m_frame, m_gc, 0, 0, chip.width, chip.height, chip.x, chip.y);
+                    if (mask != None)
+                    {
+                        XRectangle clip{short(m_contentRect.x), short(m_contentRect.y),
+                            static_cast<unsigned short>(m_contentRect.width), static_cast<unsigned short>(m_contentRect.height)};
+                        XSetClipRectangles(m_display, m_gc, 0, 0, &clip, 1, Unsorted);
+                    }
+                    drewIcon = true;
+                }
+            }
         }
-        else UiSymbol(m_display, m_frame, m_gc, chip, "application-x-executable", m_mutedPixel);
+        if (!drewIcon)
+            UiSymbol(m_display, m_frame, m_gc, chip, "application-x-executable", m_mutedPixel);
         std::string detail = !row.editable ? "Advanced startup entry" :
             WorkspaceName(row.entry.workspace) + " · " + StartupModeName(row.entry.mode);
-        if (row.entry.desktop && m_startupAppsLoaded && app == m_startupApps.end()) detail += " · Unavailable";
+        if (row.entry.desktop && m_startupAppsLoaded && !match.app) detail += " · Unavailable";
         const int start = x + 36;
         for (auto* text : {&label, &detail})
             while (!text->empty() && m_font.TextWidth(*text) > right - start - 8)

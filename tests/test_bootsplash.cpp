@@ -303,15 +303,19 @@ int main()
     assert(entryAfter.find("usbcore.autosuspend=-1") != std::string::npos);
     assert(entryAfter.find("quiet splash") != std::string::npos);
     assert(BootSplashSystem::Probe(fakeRoot).enabled);
+    assert(BootSplashSystem::Probe(fakeRoot).stateFileExists);
+    assert(!BootSplashSystem::Probe(fakeRoot).userDisabled);
     assert(BootSplashSystem::Probe(fakeRoot).activeThemeId == "kohiko");
 
     // Idempotent repeat apply
     assert(BootSplashSystem::Apply(opts, msg));
     assert(ReadFile(fakeRoot / "boot/loader/entries/arch-zen.conf") == entryAfter);
 
-    // Disable restores visible logs, removes plymouth hook we added, preserves theme id
+    // Disable restores visible logs, removes plymouth hook we added, marks userDisabled, preserves theme id
     assert(BootSplashSystem::Disable(opts, msg));
     assert(!BootSplashSystem::Probe(fakeRoot).enabled);
+    assert(BootSplashSystem::Probe(fakeRoot).stateFileExists);
+    assert(BootSplashSystem::Probe(fakeRoot).userDisabled);
     assert(BootSplashSystem::Probe(fakeRoot).activeThemeId == "kohiko");
     assert(ReadFile(fakeRoot / "etc/mkinitcpio.conf") == origMkinit);
     assert(ReadFile(fakeRoot / "boot/loader/entries/arch-zen.conf") == origEntry);
@@ -392,6 +396,7 @@ int main()
         };
         std::string common = " --root '" + fakeRoot.string() + "' --mock-bin '" + mockBin.string() + "'";
         assert(runHelper("status" + common) == 0);
+        assert(runHelper("plan --theme-id kohiko" + common) == 0);
         assert(runHelper("apply --theme-dir '" + builtIn.string() + "' --theme-id kohiko --dry-run" + common) == 0);
         assert(!BootSplashSystem::Probe(fakeRoot).enabled);
         assert(runHelper("apply --theme-dir '" + builtIn.string() + "' --theme-id kohiko" + common) == 0);
