@@ -2,8 +2,6 @@
 
 #include "Applications.h"
 #include "AutostartPlan.h"
-#include "BootSplashSystem.h"
-#include "BootSplashTheme.h"
 #include "TextEdit.h"
 #include "ConfigSchema.h"
 #include "ConfigWriter.h"
@@ -23,7 +21,6 @@ namespace Kohiko
 {
 class OperationWorker;
 class UiIconCache;
-struct BootSplashPreviewAssets;
 struct WallpaperThumbnail;
 class Config;
 
@@ -243,7 +240,6 @@ private:
     Field& Setting(const std::string& key);
     void StageSetting(const std::string& key, std::string value);
     void InteractiveButton(Rect rect, const std::string& label, std::function<void()> action, bool enabled = true);
-    void InteractiveIconButton(Rect rect, const std::string& iconName, const std::string& label, std::function<void()> action, bool enabled = true);
     void DrawKeyboardLayouts(int x, int& y, int width);
     void EditKeyboardSwitch(Field& field);
     std::string KeyboardSwitchSummary(const Field& field) const;
@@ -257,17 +253,6 @@ private:
     void EditMouseBinding(Field& field);
     bool m_advancedKeybindings = false;
     void DrawAutostart(int x, int& y, int width);
-    void DrawBootSplash(int x, int& y, int width);
-    void RefreshBootSplashState();
-    void EnsureBootSplashPreviewLoaded(const BootSplashTheme* theme);
-    BootSplashStatus m_bootSplashStatus;
-    std::vector<BootSplashTheme> m_bootSplashThemes;
-    std::shared_ptr<BootSplashPreviewAssets> m_bootSplashPreview;
-    std::string m_bootSplashPreviewId;
-    bool m_bootSplashStateLoaded = false;
-    bool m_bootSplashApplying = false;
-    bool m_bootSplashRebootRequired = false;
-    std::string m_bootSplashLastError;
     void LoadStartupApps();
     struct StartupRow
     {

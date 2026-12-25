@@ -10,7 +10,8 @@ _warn_legacy_manual_install() {
         /usr/local/bin/kohiko-audio /usr/local/bin/kohiko-network \
         /usr/local/bin/kohiko-bluetooth /usr/local/bin/kohiko-audio-tray \
         /usr/local/bin/kohiko-network-tray /usr/local/bin/kohiko-bluetooth-tray \
-        /usr/local/bin/kohiko-session /usr/local/bin/kohiko-startx /usr/local/libexec/kohiko/xdg-open
+        /usr/local/bin/kohiko-session /usr/local/bin/kohiko-startx \
+        /usr/local/libexec/kohiko/kohiko-bootsplash-helper /usr/local/libexec/kohiko/xdg-open
     Your ~/.config/kohiko and ~/.local/share/kohiko data are untouched.
 EOF
     fi
@@ -21,10 +22,6 @@ _print_notes() {
 ==> KohikoDE 1.1.0 quick start:
     - Display manager: select "Kohiko" at login.
     - startx: add `exec /usr/bin/kohiko-session` to ~/.xinitrc.
-    - Boot splash: Plymouth and Polkit are installed with KohikoDE.
-      Enable, preview, or customize the theme under Settings -> Startup ->
-      Boot Splash (requires administrator authorization and reboot).
-      Existing boot configurations and disabled preferences are preserved.
     - Optional user config seed (as your normal user):
         mkdir -p ~/.config/kohiko
         cp -n /usr/share/kohiko/default.conf ~/.config/kohiko/kohiko.conf
@@ -40,6 +37,16 @@ post_install() {
 
 post_upgrade() {
     _warn_legacy_manual_install
+    if [ -e /var/lib/kohiko/boot-splash-state.conf ] || \
+       [ -e /etc/systemd/system/plymouth-quit.service.d/60-kohiko-bootsplash.conf ] || \
+       [ -d /usr/share/plymouth/themes/kohiko-active ]; then
+        cat <<'EOF'
+==> Legacy KohikoDE Boot Splash configuration detected.
+    Boot Splash integration has been discontinued in KohikoDE 1.1.0.
+    To safely restore your pre-Kohiko boot configuration, run:
+      sudo /usr/share/kohiko/retire-legacy-bootsplash.sh
+EOF
+    fi
     cat <<'EOF'
 ==> KohikoDE upgraded. Log out and back in to restart the session cleanly.
     User configuration and Adaptive/Rules preferences are preserved.

@@ -193,11 +193,7 @@ std::string ConsoleAutologinConfigurator::ProfileBlock(
         "# Kohiko ends this shell too (exec replaces it), so the next boot-time\n"
         "# getty on " + tty + " simply repeats this same automatic cycle.\n"
         "if [ -z \"${DISPLAY:-}\" ] && [ \"$(tty)\" = \"/dev/" + tty + "\" ]; then\n"
-        "    if command -v kohiko-startx >/dev/null 2>&1; then\n"
-        "        exec kohiko-startx\n"
-        "    else\n"
-        "        exec startx\n"
-        "    fi\n"
+        "    exec startx\n"
         "fi\n" +
         kEndMarker + "\n";
 }

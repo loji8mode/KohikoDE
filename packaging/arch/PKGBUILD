@@ -26,7 +26,6 @@ depends=(
     'pam'
     'pango'
     'pipewire'
-    'plymouth'
     'polkit'
     'polkit-gnome'
     'shared-mime-info'

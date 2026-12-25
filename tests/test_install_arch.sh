@@ -37,14 +37,14 @@ case $tool in
                 if [[ $CASE == optional_error ]]; then exit 1; fi
                 if [[ $CASE == optional ]]; then echo bluez-tools; exit 127; fi ;;
             '-T '*)
-                for pkg in glib2 sqlite shared-mime-info xdg-utils gcc make pkgconf libx11 pam plymouth polkit xorg-server xorg-server-common xf86-input-libinput libinput; do
+                for pkg in glib2 sqlite shared-mime-info xdg-utils gcc make pkgconf libx11 pam polkit xorg-server xorg-server-common xf86-input-libinput libinput; do
                     [[ " $* " == *" $pkg "* ]] || exit 2
                 done
                 case $CASE in
                     missing) printf 'pam\nxf86-input-libinput\n'; exit 127 ;;
                     auto_install|auto_install_decline|auto_install_fail)
                         if [[ ! -f $SANDBOX/installed_deps ]]; then
-                            printf 'plymouth\npolkit\n'
+                            printf 'polkit\n'
                             exit 127
                         fi ;;
                     broken) exit 1 ;;
@@ -80,10 +80,6 @@ case $tool in
         if [[ $* == 'pacman -Syu --needed '* ]]; then
             shift
             exec "${0%/*}/pacman" "$@"
-        fi
-        if [[ $* == *'kohiko-bootsplash-helper apply '* ]]; then
-            [[ $CASE == bs_fail ]] && exit 1
-            exit 0
         fi
         if [[ $* != 'make install' ]]; then
             echo "FORBIDDEN sudo $*" >> "$LOG"; exit 92
@@ -163,7 +159,7 @@ rm -f "$sandbox/installed_deps"
 run_case auto_install_fail error 'pacman failed to install' --yes
 rm -f "$sandbox/installed_deps"
 run_case auto_install install 'Done.' --yes
-grep -Eq '^SYNCED -Syu --needed plymouth polkit( polkit-gnome)?$' "$log" || fail "did not run coherent pacman -Syu --needed"
+grep -Eq '^SYNCED -Syu --needed polkit( polkit-gnome)?$' "$log" || fail "did not run coherent pacman -Syu --needed"
 rm -f "$sandbox/installed_deps"
 run_case broken error 'query failed'
 run_case empty error 'query failed'
@@ -189,55 +185,6 @@ echo existing > "$home/.xinitrc"
 run_case installed install 'Done.'
 grep -qx custom "$home/.config/kohiko/kohiko.conf" || fail "config replaced"
 grep -qx existing "$home/.xinitrc" || fail "session replaced"
-
-# Boot splash activation integration checks using a mocked helper (never touches host /boot).
-bs_dir=$sandbox/bs
-bs_theme=$bs_dir/theme
-bs_helper=$bs_dir/kohiko-bootsplash-helper
-mkdir -p "$bs_theme"
-cat > "$bs_helper" <<'BSHELPER'
-#!/bin/bash
-echo "helper $*" >> "$LOG"
-case $1 in
-    status)
-        case $BS_CASE in
-            fresh)
-                echo "plymouth=yes"; echo "script_plugin=yes"; echo "bootloader=systemd-boot"; echo "initramfs=mkinitcpio"
-                echo "supported=yes"; echo "configured=no"; echo "enabled=no"; echo "user_disabled=no"; echo "reason=" ;;
-            disabled)
-                echo "plymouth=yes"; echo "script_plugin=yes"; echo "bootloader=systemd-boot"; echo "initramfs=mkinitcpio"
-                echo "supported=yes"; echo "configured=yes"; echo "enabled=no"; echo "user_disabled=yes"; echo "reason=" ;;
-            enabled)
-                echo "plymouth=yes"; echo "script_plugin=yes"; echo "bootloader=systemd-boot"; echo "initramfs=mkinitcpio"
-                echo "supported=yes"; echo "configured=yes"; echo "enabled=yes"; echo "user_disabled=no"; echo "active_theme_id=custom-theme" ;;
-            unsupported)
-                echo "plymouth=yes"; echo "script_plugin=yes"; echo "bootloader=unsupported"; echo "initramfs=mkinitcpio"
-                echo "supported=no"; echo "configured=no"; echo "enabled=no"; echo "user_disabled=no"; echo "reason=Unsupported bootloader" ;;
-        esac ;;
-    plan) echo "Boot splash activation plan:" ;;
-esac
-BSHELPER
-chmod +x "$bs_helper"
-
-for bs_case in fresh disabled enabled unsupported; do
-    scenario="bs_$bs_case"
-    home="$sandbox/$scenario"
-    mkdir -p "$home"
-    : > "$log"
-    env -i HOME="$home" USER=test PATH="$bin" LOG="$log" CASE="$scenario" BS_CASE="$bs_case" \
-        KOHIKO_BOOTSPLASH_HELPER="$bs_helper" KOHIKO_BOOTSPLASH_THEME_DIR="$bs_theme" \
-        SERVER=21.1.26-1 COMMON=21.1.26-1 DRIVER=1.5.0-1 \
-        /bin/bash "$repo/scripts/install-arch.sh" > "$out" 2>&1 || fail "bootsplash case $bs_case failed"
-    case $bs_case in
-        fresh) grep -q 'bootsplash-helper apply' "$log" || fail "fresh install did not invoke helper apply" ;;
-        disabled) grep -Fq 'previously disabled by user' "$out" || fail "did not preserve disabled state" ;;
-        enabled) grep -Fq 'preserving existing active theme' "$out" || fail "did not preserve enabled theme" ;;
-        unsupported) grep -Fq 'Skipping default boot splash activation' "$out" || fail "did not skip unsupported config" ;;
-    esac
-    echo "PASS installer bootsplash_$bs_case"
-done
-home="$sandbox/installed"
-
 
 scenario=uninstall
 : > "$log"

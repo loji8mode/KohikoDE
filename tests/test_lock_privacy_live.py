@@ -101,7 +101,6 @@ def run(folder):
                       'lockscreen.use_desktop_wallpaper=false\n'
                       f'wallpaper.default={wallpaper}\n'
                       f'bar.background_color=0x{BAR_PIXEL:x}\n'
-                      'bootsplash.enabled=false\n'
                       f'auto_start_programs={autostart}\n')
     auth_log = folder / 'auth.log'
     env.update(KOHIKO_CONFIG_PATH=str(config), KOHIKO_STATE_DIR=str(folder),
@@ -393,9 +392,7 @@ def run(folder):
         fail_rc = subprocess.call([FIXTURE], env=fail_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         assert fail_rc != 0, 'startup lock failure did not fail closed'
 
-        # Verify crash-recovery fallback preserves lockscreen.after=always even with bootsplash.enabled=true.
-        rec_cfg = folder / 'kohiko.conf'
-        rec_cfg.write_text(rec_cfg.read_text().replace('bootsplash.enabled=false', 'bootsplash.enabled=true'))
+        # Verify crash-recovery fallback preserves lockscreen.after=always.
         state_dir = folder / 'XDG_DATA_HOME' / 'kohiko'
         state_dir.mkdir(parents=True, exist_ok=True)
         (state_dir / 'starting').write_text('')
@@ -405,7 +402,7 @@ def run(folder):
             wait(lambda: '[INFO] ready' in (folder / 'recovery.log').read_text(), 'recovery WM not ready')
             rec_focus = d.get_input_focus().focus
             assert rec_focus.get_attributes().override_redirect, 'crash recovery did not stay locked'
-            print(f'PASS {MODE} {TOPOLOGY}: fail-closed lock failure and crash-recovery lock preserved (bootsplash=true)')
+            print(f'PASS {MODE} {TOPOLOGY}: fail-closed lock failure and crash-recovery lock preserved')
         finally:
             rec_proc.terminate()
             rec_proc.wait(8)

@@ -364,7 +364,7 @@ void SettingsWindow::BuildFields()
         {"Appearance", false},  {"Launcher & Search", false},
              {"Bar", false},
         {"Input", true},        {"Monitors", true},
-        {"Workspaces", false},  {"Startup", false},
+        {"Workspaces", false},  {"Autostart", false},
         {"Window Rules", true}, {"Power", false},
         {"Notepad", false},     {"Scratchpad", false},
         {"Developer", true},    {"Lock Screen", false},
@@ -439,7 +439,7 @@ void SettingsWindow::BuildWorkspaceFields()
     for (int n = 1; n <= count; ++n)
     {
         ConfigOption option;
-        option.category = "Startup";
+        option.category = "Autostart";
         option.group = "Launch on a workspace";
         option.key = "workspace" + std::to_string(n);
         option.type = ConfigValueType::String;
@@ -523,7 +523,7 @@ void SettingsWindow::BuildRawBlocks()
             RawBlockPanel::Kind::RawText
         },
         {
-            "startup", "Startup", "Advanced startup entries", "autostart.entry=",
+            "startup", "Autostart", "Advanced startup entries", "autostart.entry=",
             "Each entry describes one application or custom command for the next session.",
             RawBlockPanel::Kind::RawText
         },
@@ -2155,7 +2155,7 @@ bool SettingsWindow::Save(Field* immediate)
 
         current.SetScalar(field.option->key, field.currentValue);
         savedFields.push_back(&field);
-        reloadLive |= field.option->category != "Startup";
+        reloadLive |= field.option->category != "Autostart";
         ++applied;
     };
 
@@ -2187,7 +2187,7 @@ bool SettingsWindow::Save(Field* immediate)
 
         current.ReplaceRawBlock(panel.prefix, nonEmpty);
         savedBlocks.push_back(&panel);
-        reloadLive |= panel.category != "Startup";
+        reloadLive |= panel.category != "Autostart";
         ++applied;
     }
 
@@ -2271,7 +2271,7 @@ void SettingsWindow::ResetVisibleToDefault()
     }
 
     auto blocks = VisibleRawBlocks();
-    if (m_searchText.empty() && m_categories[m_selectedCategory].name == "Startup" && !m_advancedStartup)
+    if (m_searchText.empty() && m_categories[m_selectedCategory].name == "Autostart" && !m_advancedStartup)
         for (auto& raw : m_rawBlocks)
             if (raw.id == "startup") blocks.push_back(&raw);
     for (auto* raw : blocks)
@@ -2461,8 +2461,7 @@ std::vector<SettingsWindow::Field*> SettingsWindow::VisibleFields(bool advanced)
     {
         if (f.option->key == "notifications.disabled_apps") return false;
         if (!advanced && (f.option->key == "keyboard.layouts" || f.option->key == "keyboard.variants")) return false;
-        if (!advanced && !m_advancedStartup && f.option->category == "Startup" &&
-            (needle.empty() || !f.option->key.starts_with("bootsplash."))) return false;
+        if (!advanced && !m_advancedStartup && f.option->category == "Autostart") return false;
         if (!advanced && !m_advancedWallpaper && (f.option->key == "wallpaper.default" || f.option->key == "wallpaper.mode"))
             return false;
         if (needle.empty())
@@ -2671,7 +2670,7 @@ void SettingsWindow::LayoutAndDrawSidebar(
         const char* icon = label == "Appearance" ? "preferences-desktop-theme"
             : label == "Launcher & Search" ? "edit-find" : label == "Notifications" ? "bell" : label == "Input" ? "input-keyboard"
             : label == "Monitors" || label == "Workspaces" ? "display"
-            : label == "Default Applications" || label == "Startup" ? "application-x-executable"
+            : label == "Default Applications" || label == "Autostart" ? "application-x-executable"
             : label == "Lock Screen" ? "network-lock" : "settings";
         unsigned long textPixel = selected ? m_foregroundPixel : m_mutedPixel;
         UiSymbol(m_display, m_frame, m_gc, {20, y + (rowH - 16) / 2, 16, 16}, icon, textPixel);
@@ -2901,11 +2900,8 @@ void SettingsWindow::LayoutAndDrawContent(
     m_interactiveActions.clear();
     if (m_searchText.empty() && m_categories[m_selectedCategory].name == "Input")
         DrawKeyboardLayouts(x, y, width);
-    if (m_searchText.empty() && m_categories[m_selectedCategory].name == "Startup")
-    {
+    if (m_searchText.empty() && m_categories[m_selectedCategory].name == "Autostart")
         DrawAutostart(x, y, width);
-        DrawBootSplash(x, y, width);
-    }
     if (m_searchText.empty() && m_categories[m_selectedCategory].name == "Wallpaper")
         DrawWallpaper(x, y, width);
     else

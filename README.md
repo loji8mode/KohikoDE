@@ -2,9 +2,9 @@
 
 **Current version: 1.1.0** · [Official Website & Live Demo](https://loji8mode.github.io/kohikode-website/) · [Latest Release (`v1.0.0`)](https://github.com/loji8mode/KohikoDE/releases/tag/v1.0.0) · [Documentation](https://loji8mode.github.io/kohikode-website/#/docs)
 
-KohikoDE is a lightweight X11 desktop environment for Arch Linux built around a single C++20 BSP window manager with two placement modes (**Rules** and **Adaptive**). It includes a panel, XEmbed system tray, application launcher, file search, native Emoji Picker, persistent notepad, secure lock screen (no premature desktop exposure on locked startup), branded Plymouth boot splash with declarative custom themes, clipboard keeper, compact desktop notifications, and native Settings, Audio, Network and Bluetooth applications.
+KohikoDE is a lightweight X11 desktop environment for Arch Linux built around a single C++20 BSP window manager with two placement modes (**Rules** and **Adaptive**). It includes a panel, XEmbed system tray, application launcher, file search, native Emoji Picker, persistent notepad, secure lock screen (no premature desktop exposure on locked startup), clipboard keeper, compact desktop notifications, and native Settings, Audio, Network and Bluetooth applications.
 
-See [docs/BOOT_SPLASH.md](docs/BOOT_SPLASH.md) for boot splash setup (Arch installs include `plymouth`, `polkit`, and `polkit-gnome`; core `kohiko` stays Plymouth-free at runtime), custom theme format, security limits, and recovery procedures. See [docs/ICON_ARCHITECTURE.md](docs/ICON_ARCHITECTURE.md) for the shared `AppIdentity` and `IconSurfaceCache` infrastructure.
+See [docs/ICON_ARCHITECTURE.md](docs/ICON_ARCHITECTURE.md) for the shared `AppIdentity` and `IconSurfaceCache` infrastructure.
 
 ## Choose a mode
 
@@ -220,7 +220,7 @@ The helper checks for a full desktop build and a standard Arch Xorg/libinput ses
 ```text
 gcc make pkgconf libx11 imlib2 libxft fontconfig pam libxrandr libxss
 dbus glib2 sqlite shared-mime-info xdg-utils libpipewire pipewire librsvg pango ttf-dejavu
-plymouth polkit
+polkit
 xorg-server xorg-server-common xf86-input-libinput libinput
 ```
 
@@ -232,7 +232,7 @@ Stage first. The install uses the existing Kohiko names and paths, including abs
 
 On that target choose one installation method.
 
-- **Arch helper** — Run `scripts/install-arch.sh` (or `scripts/install-arch.sh --yes`) as the login user. Missing required dependencies (including `plymouth`, `polkit`, and `polkit-gnome` if no Polkit agent is present) are installed via a coherent `sudo pacman -Syu --needed <missing...>` only after explicit `[y/N]` authorization (or `--yes`); already-installed packages are never reinstalled and partial upgrades are never run. It then builds, runs `sudo make install`, creates missing config and `~/.xinitrc` files, offers default Boot Splash activation on fresh supported setups (preserving existing themes, disabled preferences, and reporting partial setups for repair), and with Bluetooth prerequisites present enables the user pairing service and suppresses competing Blueman autostart for that user.
+- **Arch helper** — Run `scripts/install-arch.sh` (or `scripts/install-arch.sh --yes`) as the login user. Missing required dependencies (including `polkit`, and `polkit-gnome` if no Polkit agent is present) are installed via a coherent `sudo pacman -Syu --needed <missing...>` only after explicit `[y/N]` authorization (or `--yes`); already-installed packages are never reinstalled and partial upgrades are never run. It then builds, runs `sudo make install`, creates missing config and `~/.xinitrc` files, checks for any legacy KohikoDE Boot Splash state (printing the cleanup command without modifying boot files), and with Bluetooth prerequisites present enables the user pairing service and suppresses competing Blueman autostart for that user. If upgrading from an earlier 1.1.0 release candidate that enabled the discontinued Plymouth Boot Splash integration, run `sudo scripts/retire-legacy-bootsplash.sh --dry-run` and then `sudo scripts/retire-legacy-bootsplash.sh` to restore your pre-Kohiko boot configuration safely without uninstalling `plymouth`.
 - **Manual** — Run `sudo make install` from the verified build. For a fresh user, seed the config once as that user with the commands below.
 
 ```sh

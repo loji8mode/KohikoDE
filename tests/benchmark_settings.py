@@ -99,7 +99,7 @@ def measure(root):
                 editor = frame('binding_open_ms', 'Keyboard shortcuts', lambda: click(settings, 356, 402))
                 search(editor, 'binding_search_ms', 'z')
                 ui.close('Keyboard shortcuts')
-                ui.page(settings, 'Startup')
+                ui.page(settings, 'Autostart')
                 apps = frame('app_picker_open_ms', 'Add startup application', lambda: click(settings, 331, 102))
                 responsive('application catalog', lambda: len(set(pixels(apps, 23, 94, 12, 33))) > 15)
                 search(apps, 'app_picker_search_ms', 'f')
