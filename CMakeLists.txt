@@ -86,6 +86,10 @@ list(REMOVE_ITEM KOHIKO_SOURCES
     ${CMAKE_SOURCE_DIR}/src/SettingsKeyboard.cpp
     ${CMAKE_SOURCE_DIR}/src/SettingsBindings.cpp
     ${CMAKE_SOURCE_DIR}/src/SettingsAutostart.cpp
+    ${CMAKE_SOURCE_DIR}/src/SettingsBootSplash.cpp
+    ${CMAKE_SOURCE_DIR}/src/BootSplashPreview.cpp
+    ${CMAKE_SOURCE_DIR}/src/BootSplashSystem.cpp
+    ${CMAKE_SOURCE_DIR}/src/BootSplashTheme.cpp
     ${CMAKE_SOURCE_DIR}/src/SettingsWallpaper.cpp
     ${CMAKE_SOURCE_DIR}/src/WallpaperPicker.cpp
     ${CMAKE_SOURCE_DIR}/src/WallpaperPreview.cpp
@@ -118,13 +122,14 @@ list(REMOVE_ITEM KOHIKO_SOURCES
     ${CMAKE_SOURCE_DIR}/src/BluetoothWindow.cpp
 )
 
-list(REMOVE_ITEM KOHIKO_SOURCES ${CMAKE_SOURCE_DIR}/src/Authenticator.cpp)
+list(REMOVE_ITEM KOHIKO_SOURCES ${CMAKE_SOURCE_DIR}/src/Authenticator.cpp ${CMAKE_SOURCE_DIR}/src/LockScreen.cpp)
 add_library(kohiko-wm-objects OBJECT ${KOHIKO_SOURCES})
-add_executable(kohiko src/Authenticator.cpp)
+add_executable(kohiko src/Authenticator.cpp src/LockScreen.cpp)
 target_link_libraries(kohiko PRIVATE kohiko-wm-objects ${PAM_LIBRARY})
 target_compile_options(kohiko PRIVATE -Wall -Wextra)
 
-add_executable(kohiko-lock-fixture tests/fakes/FixtureAuthenticator.cpp)
+add_executable(kohiko-lock-fixture tests/fakes/FixtureAuthenticator.cpp src/LockScreen.cpp)
+target_compile_definitions(kohiko-lock-fixture PRIVATE KOHIKO_TEST_LOCK_FIXTURE_BUILD)
 target_link_libraries(kohiko-lock-fixture PRIVATE kohiko-wm-objects)
 
 target_include_directories(kohiko-wm-objects PUBLIC ${CMAKE_SOURCE_DIR}/include ${X11_INCLUDE_DIR})
@@ -189,6 +194,10 @@ add_executable(kohiko-settings
     src/SettingsKeyboard.cpp
     src/SettingsBindings.cpp
     src/SettingsAutostart.cpp
+    src/SettingsBootSplash.cpp
+    src/BootSplashPreview.cpp
+    src/BootSplashSystem.cpp
+    src/BootSplashTheme.cpp
     src/SettingsWallpaper.cpp
     src/WallpaperPicker.cpp
     src/WallpaperPreview.cpp
@@ -393,6 +402,29 @@ add_test(NAME IpcResponsiveLive COMMAND sh
     ${CMAKE_SOURCE_DIR}/tests/test_ipc_responsive_live.sh $<TARGET_FILE:kohiko>)
 add_test(NAME NativeCaptureLive COMMAND sh
     ${CMAKE_SOURCE_DIR}/tests/test_native_capture_live.sh $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl>)
+add_executable(kohiko-bootsplash-helper
+    tools/kohiko-bootsplash-helper.cpp
+    src/BootSplashSystem.cpp
+    src/BootSplashTheme.cpp
+    src/Utils.cpp
+    src/Xdg.cpp
+)
+target_include_directories(kohiko-bootsplash-helper PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_compile_options(kohiko-bootsplash-helper PRIVATE -Wall -Wextra)
+
+add_executable(test_bootsplash
+    tests/test_bootsplash.cpp
+    src/BootSplashSystem.cpp
+    src/BootSplashTheme.cpp
+    src/Utils.cpp
+    src/Xdg.cpp
+)
+target_include_directories(test_bootsplash PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME BootSplash COMMAND test_bootsplash)
+set_tests_properties(BootSplash PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+add_test(NAME BootSplashPreviewLive COMMAND sh
+    ${CMAKE_SOURCE_DIR}/tests/test_bootsplash_preview_live.sh $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl> $<TARGET_FILE:kohiko-settings>)
+
 add_test(NAME InteractiveSettings COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_interactive_settings.sh
     $<TARGET_FILE:kohiko> $<TARGET_FILE:kohikoctl> $<TARGET_FILE:kohiko-settings>)
 add_test(NAME ManagedStartupLive COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_managed_startup_live.sh
@@ -1015,6 +1047,18 @@ string(REPLACE "/usr/local/bin/kohiko-session" "${CMAKE_INSTALL_PREFIX}/bin/kohi
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/kohiko.desktop" "${KOHIKO_DESKTOP_CONTENT}")
 
 install(PROGRAMS scripts/xdg-open DESTINATION "${KOHIKO_LIBEXECDIR}")
+install(TARGETS kohiko-bootsplash-helper RUNTIME DESTINATION "${KOHIKO_LIBEXECDIR}")
+if(IS_ABSOLUTE "${KOHIKO_LIBEXECDIR}")
+    set(BOOTSPLASH_LIBEXECDIR "${KOHIKO_LIBEXECDIR}")
+else()
+    set(BOOTSPLASH_LIBEXECDIR "${CMAKE_INSTALL_PREFIX}/${KOHIKO_LIBEXECDIR}")
+endif()
+file(READ "${CMAKE_SOURCE_DIR}/polkit/org.kohikode.bootsplash.policy" BOOTSPLASH_POLICY_CONTENT)
+string(REPLACE "@LIBEXECDIR@" "${BOOTSPLASH_LIBEXECDIR}" BOOTSPLASH_POLICY_CONTENT "${BOOTSPLASH_POLICY_CONTENT}")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/org.kohikode.bootsplash.policy" "${BOOTSPLASH_POLICY_CONTENT}")
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/org.kohikode.bootsplash.policy" DESTINATION /usr/share/polkit-1/actions)
+install(FILES docs/BOOT_SPLASH.md DESTINATION share/kohiko)
+install(DIRECTORY assets/boot-splash/themes/kohiko DESTINATION share/kohiko/boot-splash/themes)
 install(FILES desktop/kohiko-portals.conf DESTINATION share/xdg-desktop-portal)
 install(TARGETS kohiko kohiko-open kohikoctl kohiko-settings kohiko-choose-window kohiko-clipboard RUNTIME DESTINATION bin)
 install(FILES desktop/kohiko-clipboard.desktop DESTINATION /etc/xdg/autostart)

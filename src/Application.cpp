@@ -6,6 +6,7 @@
 #include "EventLoop.h"
 #include "Logger.h"
 #include "RecoveryMode.h"
+#include "Utils.h"
 #include "Version.h"
 #include "WindowManager.h"
 
@@ -50,6 +51,7 @@ int Application::Run(
         return 1;
     }
 
+    bool forceStartupLock = false;
     if (previousStartupCrashed)
     {
         // Don't retry the same configuration that (most likely) just
@@ -58,6 +60,14 @@ int Application::Run(
         // Config.h). The suspect file is left completely alone beyond
         // this one backup: not migrated, not loaded, not deleted -
         // it's exactly what the user needs to go fix.
+        // Exception for privacy: preserve lockscreen.after=always so a
+        // crash-recovery fallback cannot downgrade startup locking.
+        Config probe;
+        if (probe.Load(configPath) &&
+            Utils::Lower(probe.GetString("lockscreen.after", "suspend")) == "always")
+        {
+            forceStartupLock = true;
+        }
         if (!ConfigMigration::BackupConfig(configPath))
             Logger::Warning("Could not back up " + configPath);
         Logger::Warning(
@@ -80,7 +90,11 @@ int Application::Run(
     }
 
     WindowManager windowManager(m_connection, m_config, configPath);
-    windowManager.Initialize();
+    if (!windowManager.Initialize(forceStartupLock))
+    {
+        Logger::Fatal("startup failed - refusing to expose desktop");
+        return 1;
+    }
 
     Logger::Info("ready");
 

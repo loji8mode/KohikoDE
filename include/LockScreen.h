@@ -45,6 +45,13 @@ class LockScreen
 {
 public:
 
+    enum class LockResult
+    {
+        Locked,
+        Passwordless,
+        Failed
+    };
+
     explicit LockScreen(
         XConnection& connection
     );
@@ -58,18 +65,17 @@ public:
         const Config& config
     );
 
-    // Locks immediately - UNLESS the current user's account has no
-    // password configured at all (see Authenticator's own header
-    // comment for exactly how that's detected), in which case this
-    // returns without ever mapping anything, per the spec.
-    //
-    // `wallpapers` is consulted only when lockscreen.background_image
-    // is empty and lockscreen.use_desktop_wallpaper is turned on -
-    // see Redraw()'s own comment for exactly how the two combine.
-    void Lock(
+    // Maps the opaque cover and acquires keyboard/pointer grabs immediately
+    // BEFORE running the passwordless check or rendering background assets,
+    // preventing any brief desktop exposure. Returns Failed (leaving the
+    // cover intact when requested by startup) if window creation or grabs fail.
+    LockResult Lock(
         const MonitorManager& monitors,
         const WallpaperManager& wallpapers
     );
+
+    // Re-raises the lock cover above any newly mapped override-redirect window.
+    void EnsureTop();
 
     // Only ever called internally, once Authenticate() actually
     // succeeds (see HandleKeyPress()) - there is deliberately no other

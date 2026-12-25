@@ -54,9 +54,25 @@ void EventDispatcher::Dispatch(
             m_windowManager.HandleMapRequest(event.xmaprequest);
             break;
 
+        case MapNotify:
+            if (m_windowManager.IsLocked() && event.xmap.window != m_windowManager.LockScreenWindowId())
+                m_windowManager.EnsureLockScreenTop();
+            break;
+
+        case VisibilityNotify:
+            if (m_windowManager.IsLocked() &&
+                event.xvisibility.window == m_windowManager.LockScreenWindowId() &&
+                event.xvisibility.state != VisibilityUnobscured)
+            {
+                m_windowManager.EnsureLockScreenTop();
+            }
+            break;
+
         case ConfigureNotify:
             if (event.xconfigure.window == m_windowManager.LauncherWindowId())
                 m_windowManager.LauncherView().Resize(event.xconfigure.width, event.xconfigure.height);
+            if (m_windowManager.IsLocked() && event.xconfigure.window != m_windowManager.LockScreenWindowId())
+                m_windowManager.EnsureLockScreenTop();
             break;
 
         case ConfigureRequest:

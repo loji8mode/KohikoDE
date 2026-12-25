@@ -20,6 +20,7 @@
 #include <cstring>
 #include <ctime>
 #include <pwd.h>
+#include <string_view>
 #include <unistd.h>
 
 namespace Kohiko
@@ -172,7 +173,7 @@ void LockScreen::Configure(
         XSetWindowAttributes attrs{};
         attrs.override_redirect = True; // this is *our* window - never redirect it back to ourselves as a MapRequest
         attrs.background_pixel = m_backgroundPixel;
-        attrs.event_mask = ExposureMask | KeyPressMask | ButtonPressMask;
+        attrs.event_mask = ExposureMask | KeyPressMask | ButtonPressMask | VisibilityChangeMask;
 
         m_window = XCreateWindow(
             display,
@@ -302,55 +303,48 @@ void LockScreen::RenderBackgroundPixmaps(
     }
 }
 
-void LockScreen::Lock(
+LockScreen::LockResult LockScreen::Lock(
     const MonitorManager& monitors,
     const WallpaperManager& wallpapers)
 {
-    if (m_locked || m_window == 0)
-        return;
+    if (m_locked)
+        return LockResult::Locked;
 
-    struct passwd* pw = getpwuid(getuid());
-    m_username = pw ? pw->pw_name : std::string();
+#ifdef KOHIKO_TEST_LOCK_FIXTURE_BUILD
+    if (const char* fail = std::getenv("KOHIKO_TEST_LOCK_FAIL"); fail && std::string_view(fail) == "1")
+        return LockResult::Failed;
+#endif
 
-    // Per the spec: an account with no password configured at all
-    // unlocks immediately - which, using PAM for the check the exact
-    // same way a real attempt would, just means trying an empty
-    // password right now, before ever mapping anything. See
-    // Authenticator's own header comment.
-    if (Authenticator::Authenticate(m_username, ""))
-        return;
+    if (m_window == 0)
+        return LockResult::Failed;
 
     Display* display = m_connection.GetDisplay();
+    if (!display)
+        return LockResult::Failed;
 
-    RenderBackgroundPixmaps(monitors, wallpapers);
-
+    // Raise and map the opaque cover FIRST so neither the desktop nor any
+    // previously painted root contents can flash during PAM probing or
+    // synchronous background decoding.
     ResizeCover();
     m_connection.SetLockCover(m_window);
     m_connection.MapWindow(m_window);
+    XClearWindow(display, m_window);
+    XFlush(display);
 
-    // XGrabKeyboard/XGrabPointer, not just stacking + real X input
-    // focus the way Launcher/Notepad get away with - see this class's
-    // own header comment for why a *cooperative* focus model isn't
-    // enough for a lock screen specifically: any client that calls
-    // XSetInputFocus on itself (some do, bypassing the WM entirely)
-    // could otherwise steal keystrokes - including the password
-    // itself - right out from under it. An active grab makes Kohiko
-    // the sole arbiter of where input goes, full stop, regardless of
-    // what any other client does.
-    //
-    // GrabNotViewable can happen transiently for a window that was
-    // *just* mapped (the map request may not have reached the server
-    // yet) - a short bounded retry is the standard fix every other
-    // X11 locker uses for this exact race, not a sign of anything
-    // actually wrong.
+    // Acquire active keyboard and pointer grabs immediately. A startup lock
+    // fails closed if either grab cannot be established.
+    bool kbdGrabbed = false;
     for (int attempt = 0; attempt < 50; ++attempt)
     {
         if (XGrabKeyboard(display, m_window, False, GrabModeAsync, GrabModeAsync, CurrentTime) == GrabSuccess)
+        {
+            kbdGrabbed = true;
             break;
-
+        }
         usleep(20000);
     }
 
+    bool ptrGrabbed = false;
     for (int attempt = 0; attempt < 50; ++attempt)
     {
         if (XGrabPointer(
@@ -358,12 +352,42 @@ void LockScreen::Lock(
                 ButtonPressMask | ButtonReleaseMask,
                 GrabModeAsync, GrabModeAsync,
                 m_window, None, CurrentTime) == GrabSuccess)
+        {
+            ptrGrabbed = true;
             break;
-
+        }
         usleep(20000);
     }
 
+    if (!kbdGrabbed || !ptrGrabbed)
+    {
+        if (kbdGrabbed) XUngrabKeyboard(display, CurrentTime);
+        if (ptrGrabbed) XUngrabPointer(display, CurrentTime);
+        m_connection.UnmapWindow(m_window);
+        m_connection.SetLockCover(None);
+        XFlush(display);
+        return LockResult::Failed;
+    }
+
     m_connection.SetInputFocus(m_window);
+    XFlush(display);
+
+    struct passwd* pw = getpwuid(getuid());
+    m_username = pw ? pw->pw_name : std::string();
+
+    // Check passwordless accounts while the opaque cover and grabs are held;
+    // Authenticator skips PAM_FAIL_DELAY for empty probes so this is fast.
+    if (Authenticator::Authenticate(m_username, ""))
+    {
+        XUngrabKeyboard(display, CurrentTime);
+        XUngrabPointer(display, CurrentTime);
+        m_connection.UnmapWindow(m_window);
+        m_connection.SetLockCover(None);
+        XFlush(display);
+        return LockResult::Passwordless;
+    }
+
+    RenderBackgroundPixmaps(monitors, wallpapers);
 
     Utils::SecureErase(m_typed);
     m_showError = false;
@@ -373,6 +397,16 @@ void LockScreen::Lock(
 
     if (m_lockStateChanged)
         m_lockStateChanged(true);
+
+    return LockResult::Locked;
+}
+
+void LockScreen::EnsureTop()
+{
+    if (!m_locked || m_window == 0)
+        return;
+    m_connection.Raise(m_window);
+    XFlush(m_connection.GetDisplay());
 }
 
 void LockScreen::Unlock()

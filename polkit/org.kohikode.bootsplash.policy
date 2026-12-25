@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>KohikoDE</vendor>
+  <vendor_url>https://github.com/loji8mode/KohikoDE</vendor_url>
+
+  <action id="org.kohikode.bootsplash.manage">
+    <description>Configure the optional KohikoDE boot splash</description>
+    <message>Authentication is required to update the system boot splash theme, initramfs, and kernel boot options.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">@LIBEXECDIR@/kohiko-bootsplash-helper</annotate>
+  </action>
+</policyconfig>

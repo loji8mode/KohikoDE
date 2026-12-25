@@ -39,6 +39,8 @@ makedepends=(
 optdepends=(
     'flameshot: default screenshot shortcut'
     'noto-fonts-emoji: color emoji rendering in Emoji Picker and Notepad'
+    'plymouth: optional branded boot splash integration'
+    'polkit: authorization prompt for applying boot splash changes in Settings'
     'bluez: Bluetooth backend support'
     'bluez-tools: headless bt-agent for kohiko-bt-agent.service'
     'networkmanager: Wi-Fi, Ethernet, and VPN control'

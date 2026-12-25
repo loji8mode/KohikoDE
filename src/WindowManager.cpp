@@ -57,66 +57,87 @@ WindowManager::WindowManager(
 {
 }
 
-void WindowManager::Initialize()
+bool WindowManager::Initialize(bool forceStartupLock)
 {
     m_placement.Select(ReadMode(m_config));
     Logger::Info(std::string("Window management mode ") + ModeName(m_placement.Mode()));
     m_atoms.Initialize();
     m_cursor.Initialize();
 
-    // m_session already loaded its file in its own constructor (well
-    // before this point), so this is safe to wire up before the first
-    // Detect() call below - which is exactly when it's first needed,
-    // for that call's own "new output, no rule matched it" fallback.
-    // See SetSessionWorkspaceLookup()'s comment.
     m_monitors.SetSessionWorkspaceLookup(
         [this](const std::string& monitorName)
         {
             return m_session.LastWorkspaceForMonitor(monitorName);
         });
 
-    // Loads `monitor=` rules, turns on XRandR hotplug reporting (when
-    // available), and runs the first Detect() - every Monitor exists
-    // and has an ActiveWorkspace() assigned by the time this returns.
     m_monitors.Initialize(m_config);
+    m_monitors.SetBeforeMonitorRemovedCallback([](Monitor&) {});
 
-    // Gives WindowManager one last look at a Monitor object right
-    // before Detect() actually destroys it (a physical unplug, or a
-    // resolution change XRandR reports as a full output replacement) -
-    // see HandleMonitorTopologyChanged()/RelocateOrphanedFloatingWindows()
-    // for what "relocate affected windows safely" means here.
-    m_monitors.SetBeforeMonitorRemovedCallback(
-        [](Monitor&)
+    // Configure wallpaper, lock screen, and notification center BEFORE
+    // mapping any bar, painting the root window, or starting the D-Bus
+    // notification server so a locked startup never exposes desktop content.
+    m_wallpaperManager.Configure(m_config);
+    m_lockScreen.Configure(m_config);
+    InitializeNotificationCenter();
+
+    m_lockScreen.SetLockStateChangedCallback(
+        [this](bool locked)
         {
-            // Nothing needs the about-to-be-destroyed Monitor object
-            // itself - Workspace objects (and therefore every window
-            // on them, tiled or floating) live in WorkspaceManager
-            // independently of any Monitor and are completely
-            // unaffected by one disappearing; they simply stop being
-            // displayed anywhere until some monitor switches back to
-            // them, exactly like backgrounding a workspace normally
-            // works. The one thing that *does* need fixing up -
-            // floating/fullscreen windows whose absolute geometry no
-            // longer overlaps any surviving monitor - is handled
-            // uniformly afterwards, once the final surviving monitor
-            // set is known, by HandleMonitorTopologyChanged() (called
-            // right after every Detect() that changed anything -
-            // see HandleMonitorEvent()) rather than per-monitor here.
+            if (locked)
+            {
+                m_notifications.SetLocked(true);
+                CloseEmojiPicker();
+                CloseLauncher(false);
+                m_notepad.FlushSave();
+                CloseNotepad();
+                m_powerMenu.Close();
+            }
+            else
+            {
+                for (auto& [monitor, bar] : m_bars)
+                    if (!bar->IsVisible())
+                        bar->Show();
+                UpdateAllBars();
+                m_wallpaperManager.ApplyToRoot(m_connection, m_monitors, /*forceRerender=*/false, /*refreshRoot=*/true);
+                std::vector<Rect> outputs;
+                for (const auto& monitor : m_monitors.All())
+                    outputs.push_back(monitor->Geometry());
+                m_notifications.SetLocked(false, FocusedMonitor().Geometry(), outputs);
+                if (FocusFollowsMouse())
+                    UpdateFocusedMonitorFromPointer(m_connection.QueryPointer());
+                FocusNextAvailableOn(FocusedMonitor(), true);
+            }
+            m_sessionLockBridge.NotifyLocked(locked);
+
+            if (locked)
+                LockRecovery::NoteLocked();
+            else
+                LockRecovery::NoteUnlocked();
         });
 
-    // Creates one Bar per connected monitor and shows them; the system
-    // tray pointer gets attached to whichever one is Primary()'s right
-    // away too (safe even before m_tray.Initialize() below actually
-    // creates its window - AttachSystemTray() just stores the pointer,
-    // nothing dereferences it until the first real Redraw()).
+    const bool hadCrashLock = LockRecovery::WasLockedAtLastExit();
+    if (hadCrashLock)
+        Logger::Info("the screen was locked when the previous session ended unexpectedly - locking again");
+
+    const bool requireStartupLock = forceStartupLock || hadCrashLock || LockScreenAutoOnStartup();
+    if (requireStartupLock)
+    {
+        m_notifications.SetLocked(true);
+        const auto lockResult = LockSession();
+        if (lockResult == LockScreen::LockResult::Failed)
+        {
+            Logger::Fatal("startup lock screen failed to initialize - refusing to expose desktop");
+            return false;
+        }
+        if (lockResult == LockScreen::LockResult::Passwordless)
+            m_notifications.SetLocked(false);
+    }
+
+    // Bars are configured (so the tray can attach to primaryBar->WindowId())
+    // but remain unmapped until unlock when the session starts locked.
     RebuildBars();
     ConfigurePanel(m_config);
 
-    // Advertise EWMH support - _NET_SUPPORTED/_NET_SUPPORTING_WM_CHECK
-    // let tools that check for a compliant window manager (flameshot's
-    // screenshot overlay among them) trust _NET_CLIENT_LIST and
-    // _NET_ACTIVE_WINDOW, which Manage()/Unmanage()/Focus() below keep
-    // current from here on.
     m_connection.InitializeEwmhSupport(m_atoms, "kohiko");
     m_connection.SetCardinal(m_connection.Root(), m_atoms.NET_NUMBER_OF_DESKTOPS, m_workspaces.Count());
     PublishCurrentDesktop();
@@ -157,114 +178,29 @@ void WindowManager::Initialize()
             kEmojiCopyNotificationId);
     });
     m_powerMenu.Configure(m_config);
-    m_lockScreen.Configure(m_config);
-    InitializeNotificationCenter();
     m_connection.SetRootMarker(kKohikoToastRelay, 1);
     m_notificationServer.Start(m_notifications, [this] { return FocusedMonitor().Geometry(); });
     m_idleWatcher.Initialize(m_connection.GetDisplay());
     m_sleepInhibitor.Initialize();
     m_appDirWatcher.Initialize();
     m_sessionLockBridge.Initialize();
-
-    // Every monitor already exists with its geometry/starting
-    // workspace assigned by this point (m_monitors.Initialize() ran
-    // earlier in this same function), so the very first render
-    // already has everything ResolveFor() needs - no separate
-    // "initial paint" special case beyond just calling this once,
-    // here, the same way every later re-render (workspace switch,
-    // topology change, config reload - see those call sites) does.
-    m_wallpaperManager.Configure(m_config);
-    m_wallpaperManager.ApplyToRoot(m_connection, m_monitors);
-
-    // Relays LockScreen's own state to logind's SetLockedHint() -
-    // fires for every trigger (keybind, kohikoctl, suspend/startup
-    // config, or an external session-lock request below), since they
-    // all funnel through LockScreen::Lock()/Unlock() already. See
-    // SessionLockBridge.h. Also maintains LockRecovery's own crash
-    // marker here, for the same reason and via the same single
-    // funnel - see LockRecovery.h.
-    m_lockScreen.SetLockStateChangedCallback(
-        [this](bool locked)
-        {
-            if (locked)
-            {
-                m_notifications.SetLocked(true);
-                CloseEmojiPicker();
-                CloseLauncher(false);
-                m_notepad.FlushSave();
-                CloseNotepad();
-                m_powerMenu.Close();
-            }
-            else
-            {
-                std::vector<Rect> outputs;
-                for (const auto& monitor : m_monitors.All())
-                    outputs.push_back(monitor->Geometry());
-                m_notifications.SetLocked(false, FocusedMonitor().Geometry(), outputs);
-                m_wallpaperManager.ApplyToRoot(m_connection, m_monitors, /*forceRerender=*/false, /*refreshRoot=*/true);
-                if (FocusFollowsMouse())
-                    UpdateFocusedMonitorFromPointer(m_connection.QueryPointer());
-                FocusNextAvailableOn(FocusedMonitor(), true);
-            }
-            m_sessionLockBridge.NotifyLocked(locked);
-
-            if (locked)
-                LockRecovery::NoteLocked();
-            else
-                LockRecovery::NoteUnlocked();
-        });
-
-    // The other direction: `loginctl lock-session`/an equivalent
-    // external request reaches Kohiko's own real lock screen, exactly
-    // like every other way of locking it - never a second/duplicate
-    // lock screen, never a separate authentication path. See
-    // SessionLockBridge.h.
     m_sessionLockBridge.SetLockRequestedCallback(
         [this]()
         {
             LockSession();
         });
+    if (m_lockScreen.IsLocked())
+        m_sessionLockBridge.NotifyLocked(true);
 
-    // Suspend integration without needing a DBus/logind sleep-signal
-    // dependency: Kohiko itself is what spawns the suspend command
-    // (see PowerMenu), so it locks the screen *before* issuing it
-    // rather than trying to detect the resume afterward. Since
-    // suspend just freezes the whole machine - X server, this
-    // process, and every active grab included - and resumes it
-    // exactly as it was, "lock right before suspending" and "lock
-    // screen is already there the instant it wakes back up" end up
-    // being the same thing, with no separate wake-detection code
-    // needed at all. Whether this actually locks is governed by
-    // lockscreen.after - see LockScreenAutoOnSuspend()'s own comment.
+    if (!m_lockScreen.IsLocked())
+        m_wallpaperManager.ApplyToRoot(m_connection, m_monitors);
+
     m_powerMenu.SetSuspendCallback(
         [this]()
         {
             if (LockScreenAutoOnSuspend())
                 LockSession();
         });
-
-    // LockRecovery::WasLockedAtLastExit() covers a case config alone
-    // can't: the *previous* Kohiko process ended - crashed, was
-    // killed, or lost power - without ever unlocking. Confirmed live:
-    // without this, that resumes into a completely exposed desktop,
-    // no lock screen anywhere, nothing on screen to say anything went
-    // wrong. See LockRecovery.h. Checked first, but order doesn't
-    // actually matter - Lock() is a safe no-op if already locked, so
-    // it makes no difference which of this or the config-driven check
-    // just below actually does the locking when both apply.
-    if (LockRecovery::WasLockedAtLastExit())
-    {
-        Logger::Info("the screen was locked when the previous session ended unexpectedly - locking again");
-        LockSession();
-    }
-
-    // lockscreen.after=always additionally locks once right here, at
-    // startup - covering a freshly started or just-restarted session
-    // the same way "suspend"/"always" already cover a resume. A no-op
-    // for an account with no password configured, same as every other
-    // call to Lock() - see its own comment.
-    if (LockScreenAutoOnStartup())
-        LockSession();
 
     m_windowRules = LoadWindowRules(m_config);
 
@@ -283,51 +219,18 @@ void WindowManager::Initialize()
             return HandleIpcCommand(request);
         });
 
-    // Keyboard layouts are applied via setxkbmap (real XKB groups),
-    // not anything Kohiko's own KeyboardManager tracks - that's what
-    // makes typing in any listed language work in every window, not
-    // just ones Kohiko manages, and it's why Super+H/J/K/L etc. never
-    // needed special-casing for non-English layouts in the first
-    // place: KeyboardManager grabs by physical keycode (see its class
-    // comment), and a keycode means the same physical key no matter
-    // which XKB group is currently active.
     ApplyKeyboardLayouts();
-
-    // Adopt whatever a previous window manager (or no window manager
-    // at all) left mapped, before autostart adds anything new - see
-    // AdoptExistingWindows()'s own comment for why this needs
-    // m_windowRules/monitors/bars already set up, which by this point
-    // in Initialize() they are.
     AdoptExistingWindows();
-
-    // Autostart programs launch exactly once here, after the bar/tray/
-    // launcher above are already up, so anything they immediately try
-    // to dock (a tray icon, a notification) has somewhere to land.
     RunAutostart();
 
     RefreshMonitorWorkAreas();
     Arrange();
-
-    // Nothing has generated a MotionNotify/EnterNotify yet at this
-    // point, so m_monitors.Focused() is still whatever Detect() fell
-    // back to (Primary()) - which is wrong whenever the pointer
-    // already happens to be sitting over a *different* monitor when
-    // Kohiko starts. An empty monitor especially has nothing on it to
-    // move over or enter, so without this, that monitor would stay
-    // "unfocused" - unable to receive a keybind-launched window, etc,
-    // even though it's exactly where the pointer already is - until
-    // the pointer physically moves. Querying it directly here instead
-    // of waiting for an event fixes that for the actual, common case
-    // of "start Kohiko while the pointer is already on a monitor
-    // that's still empty." Also reconciles *window* focus the same
-    // way: AdoptExistingWindows() above focuses each surviving window
-    // in turn as it re-manages them (same as any freshly opened
-    // window), so whichever one happened to be last in the root's own
-    // child z-order is what ends up focused - not whatever the pointer
-    // is actually resting over, and not necessarily whatever was
-    // focused before Kohiko last exited either, since nothing records
-    // that. See SyncFocusToPointer()'s own comment.
     SyncFocusToPointer();
+
+    if (m_lockScreen.IsLocked())
+        m_lockScreen.EnsureTop();
+
+    return true;
 }
 
 const SessionWindowState* WindowManager::ConsumeSessionRecord(WindowID id)
@@ -588,15 +491,15 @@ void WindowManager::ServiceModalDeadlines(std::chrono::steady_clock::time_point 
         m_notepad.FlushSave();
 }
 
-void WindowManager::LockSession()
+LockScreen::LockResult WindowManager::LockSession()
 {
     if (m_lockScreen.IsLocked())
-        return;
+        return LockScreen::LockResult::Locked;
     CloseEmojiPicker();
     m_notepad.FlushSave();
     for (const auto& [monitor, bar] : m_bars)
         bar->Hover({-1, -1});
-    m_lockScreen.Lock(m_monitors, m_wallpaperManager);
+    return m_lockScreen.Lock(m_monitors, m_wallpaperManager);
 }
 
 void WindowManager::CheckIdleTimeoutLock()
@@ -4882,22 +4785,16 @@ void WindowManager::HandleMonitorTopologyChanged()
 {
     for (auto* window : m_repository.All())
         CancelInteraction(window);
+    if (m_lockScreen.IsLocked())
+        m_lockScreen.Reposition(m_monitors, m_wallpaperManager);
     RebuildBars();
     m_stack.clear();
     RefreshMonitorWorkAreas();
     RelocateOrphanedFloatingWindows();
 
-    // A monitor connecting, disconnecting, or changing resolution
-    // always changes what the composite root-window wallpaper needs
-    // to look like (a new region to cover, one less region, or an
-    // existing region resized) - see WallpaperManager::ApplyToRoot()'s
-    // own comment. Before Reposition()/Arrange() below, for the same
-    // "no visible flash of stale content" reasoning as
-    // SwitchWorkspaceOnMonitor().
-    m_wallpaperManager.ApplyToRoot(m_connection, m_monitors, /*forceRerender=*/false, /*refreshRoot=*/true);
-
-    if (m_lockScreen.IsLocked())
-        m_lockScreen.Reposition(m_monitors, m_wallpaperManager);
+    // Defer root wallpaper recomposition while locked; unlock refreshes it.
+    if (!m_lockScreen.IsLocked())
+        m_wallpaperManager.ApplyToRoot(m_connection, m_monitors, /*forceRerender=*/false, /*refreshRoot=*/true);
 
     if (m_notepad.HasSavedGeometry() || m_notepad.IsOpen())
     {
@@ -4918,20 +4815,10 @@ void WindowManager::HandleMonitorTopologyChanged()
     }
 
     Arrange();
-
-    // Same reasoning as the call at the end of Initialize(): a monitor
-    // that just appeared (or one whose geometry just moved) generates
-    // no MotionNotify/EnterNotify of its own, so if the pointer already
-    // happens to be sitting over it - plugging in a second monitor to
-    // the side the pointer was already resting near is the common
-    // case - it needs to be checked directly rather than waiting for
-    // the pointer to move before it's recognized as focused. Also
-    // reconciles *window* focus - Arrange() above can map/unmap/
-    // reposition windows across monitors (RelocateOrphanedFloatingWindows()
-    // in particular, for whatever a disconnected monitor was showing),
-    // any of which can leave a stale window focused relative to
-    // wherever the pointer actually ends up. See SyncFocusToPointer().
     SyncFocusToPointer();
+
+    if (m_lockScreen.IsLocked())
+        m_lockScreen.EnsureTop();
 }
 
 void WindowManager::RebuildBars()
@@ -4954,7 +4841,8 @@ void WindowManager::RebuildBars()
         {
             auto bar = std::make_unique<Bar>(m_connection);
             bar->Configure(m_panelConfig ? *m_panelConfig : m_config, monitor->Geometry());
-            bar->Show();
+            if (!m_lockScreen.IsLocked())
+                bar->Show();
 
             it = m_bars.emplace(monitor, std::move(bar)).first;
         }

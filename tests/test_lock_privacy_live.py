@@ -20,6 +20,8 @@ assert os.environ.get('KOHIKO_TEST_LOCK_FIXTURE') == '1'
 INTERFACE = 'org.freedesktop.Notifications'
 OBJECT = '/org/freedesktop/Notifications'
 PRIVATE_PIXEL = 0xf1369a
+WALLPAPER_PIXEL = 0x00cc44
+BAR_PIXEL = 0xdd4400
 COVER_PIXEL = 0x162839
 DBusGMainLoop(set_as_default=True)
 loop = GLib.MainContext.default()
@@ -57,14 +59,20 @@ def observe_cover(stop, result, width):
     with closing(display.Display()) as observer:
         root = observer.screen().root
         while not stop.is_set():
-            row = root.get_image(0, 350, width, 1, X.ZPixmap, 0xffffff).data
-            samples = [int.from_bytes(row[x * 4:x * 4 + 3], sys.byteorder)
-                       for x in range(180, width, 320)]
-            result['samples'] += 1
-            if COVER_PIXEL in samples:
-                result['locked'] += 1
-            if result['locked'] and any(pixel != COVER_PIXEL for pixel in samples):
-                result['unexpected'].append(samples)
+            # Sample both the bar strip (y=12) and main desktop/client row (y=350)
+            # from t=0 before the WM even starts, catching any premature exposure.
+            for row_y in (12, 350):
+                row = root.get_image(0, row_y, width, 1, X.ZPixmap, 0xffffff).data
+                samples = [int.from_bytes(row[x * 4:x * 4 + 3], sys.byteorder)
+                           for x in range(180, width, 320)]
+                if row_y == 350:
+                    result['samples'] += 1
+                    if COVER_PIXEL in samples:
+                        result['locked'] += 1
+                if any(px in (WALLPAPER_PIXEL, BAR_PIXEL, PRIVATE_PIXEL) for px in samples):
+                    result['exposed'].append((row_y, samples))
+                if result['locked'] and any(pixel != COVER_PIXEL for pixel in samples):
+                    result['unexpected'].append((row_y, samples))
             stop.wait(.001)
 
 
@@ -84,9 +92,16 @@ def run(folder):
     probe = Path(__file__).parent / 'fixtures/x11_launch_probe.py'
     autostart.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{probe}" AutostartProbe\n')
     autostart.chmod(0o700)
+    from PIL import Image
+    wallpaper = folder / 'distinct-wallpaper.png'
+    Image.new('RGB', (128, 128), ((WALLPAPER_PIXEL >> 16) & 0xff, (WALLPAPER_PIXEL >> 8) & 0xff, WALLPAPER_PIXEL & 0xff)).save(wallpaper)
     config.write_text(f'general.window_management_mode={MODE}\nkeyboard.layouts=\n'
                       'launcher.file_search=false\nlockscreen.after=always\nlockscreen.show_username=false\n'
                       f'lockscreen.background_color=0x{COVER_PIXEL:x}\n'
+                      'lockscreen.use_desktop_wallpaper=false\n'
+                      f'wallpaper.default={wallpaper}\n'
+                      f'bar.background_color=0x{BAR_PIXEL:x}\n'
+                      'bootsplash.enabled=false\n'
                       f'auto_start_programs={autostart}\n')
     env.update(KOHIKO_CONFIG_PATH=str(config), KOHIKO_STATE_DIR=str(folder),
                KOHIKO_NO_AUTO_VOLUMES='1', DBUS_SYSTEM_BUS_ADDRESS=f'unix:path={folder}/none')
@@ -159,7 +174,7 @@ def run(folder):
             assert not cards(), 'notification mapped during lock'
 
         stop = Event()
-        result = {'samples': 0, 'locked': 0, 'unexpected': []}
+        result = {'samples': 0, 'locked': 0, 'unexpected': [], 'exposed': []}
         observer = Thread(target=observe_cover, args=(stop, result, width), daemon=True)
         observer.start()
         log = (folder / 'wm.log').open('w+')
@@ -199,6 +214,26 @@ def run(folder):
                 d.flush()
                 time.sleep(.004)
             assert under_cover(burst) and d.get_input_focus().focus == cover
+
+            # Override-redirect popup mapped while locked must be pushed beneath cover.
+            or_popup = root.create_window(120, 120, 320, 220, 0, X.CopyFromParent, X.InputOutput,
+                                          background_pixel=PRIVATE_PIXEL, override_redirect=True)
+            or_popup.map()
+            d.sync()
+            wait(lambda: root.query_tree().children.index(or_popup) < root.query_tree().children.index(cover),
+                 'override-redirect popup was not pushed below lock cover')
+            or_popup.destroy()
+            d.sync()
+            # Drain the transient VisibilityNotify caused by mapping the synthetic
+            # override-redirect test window, asserting cover ended unobscured.
+            or_vis = []
+            while d.pending_events():
+                ev = d.next_event()
+                if ev.type == X.VisibilityNotify and ev.window == cover:
+                    or_vis.append(ev.state)
+            if or_vis:
+                assert or_vis[-1] == X.VisibilityUnobscured, 'lock cover remained obscured after override-redirect popup'
+
             key('z')
             key('BackSpace')
             d.sync()
@@ -210,9 +245,22 @@ def run(folder):
             for win in burst:
                 win.destroy()
             d.sync()
+            # Wrong password and Escape cancel must keep desktop locked.
+            for symbol in 'wrong':
+                key(symbol)
+            key('Return')
+            d.sync()
+            check_for(0.15, lambda: cover.get_attributes().map_state == X.IsViewable)
+            for symbol in 'fi':
+                key(symbol)
+            key('Escape')
+            key('Return')
+            d.sync()
+            check_for(0.15, lambda: cover.get_attributes().map_state == X.IsViewable)
+
             stop.set()
             observer.join(3)
-            assert result['locked'] >= 30 and not result['unexpected'], result
+            assert result['locked'] >= 30 and not result['unexpected'] and not result['exposed'], result
             if TOPOLOGY == 'dual':
                 for settings in (['--off'], ['--mode', '1280x720', '--right-of', 'screen']):
                     subprocess.run(['xrandr', '--output', 'screen_1', *settings], check=True)
@@ -316,7 +364,8 @@ def run(folder):
             wait(lambda: (behind_stack, 1) in closed, 'waiting notification did not expire after showing')
 
             print(f'PASS {MODE} {TOPOLOGY}: {result["locked"]} lock frames, '
-                  'startup, managed stacking, focus, notification pause, queue, delivery and overflow')
+                  'zero premature bar/wallpaper/client exposure, wrong password, Escape cancel, '
+                  'managed stacking, focus, notification pause, queue, delivery and overflow')
         finally:
             stop.set()
             observer.join(3)
@@ -328,6 +377,30 @@ def run(folder):
                 log.seek(0)
                 print(log.read(), file=sys.stderr)
             log.close()
+
+        # Verify fail-closed startup when LockScreen initialization fails (after primary WM exits).
+        fail_env = env.copy()
+        fail_env['KOHIKO_TEST_LOCK_FAIL'] = '1'
+        fail_rc = subprocess.call([FIXTURE], env=fail_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        assert fail_rc != 0, 'startup lock failure did not fail closed'
+
+        # Verify crash-recovery fallback preserves lockscreen.after=always even with bootsplash.enabled=true.
+        rec_cfg = folder / 'kohiko.conf'
+        rec_cfg.write_text(rec_cfg.read_text().replace('bootsplash.enabled=false', 'bootsplash.enabled=true'))
+        state_dir = folder / 'XDG_DATA_HOME' / 'kohiko'
+        state_dir.mkdir(parents=True, exist_ok=True)
+        (state_dir / 'starting').write_text('')
+        rec_log = (folder / 'recovery.log').open('w+')
+        rec_proc = subprocess.Popen([FIXTURE], env=env, stdout=rec_log, stderr=subprocess.STDOUT)
+        try:
+            wait(lambda: '[INFO] ready' in (folder / 'recovery.log').read_text(), 'recovery WM not ready')
+            rec_focus = d.get_input_focus().focus
+            assert rec_focus.get_attributes().override_redirect, 'crash recovery did not stay locked'
+            print(f'PASS {MODE} {TOPOLOGY}: fail-closed lock failure and crash-recovery lock preserved (bootsplash=true)')
+        finally:
+            rec_proc.terminate()
+            rec_proc.wait(8)
+            rec_log.close()
 
 
 with tempfile.TemporaryDirectory(prefix='kohiko-lock-privacy-') as tmp:

@@ -16,6 +16,11 @@ namespace Kohiko
 namespace
 {
 
+// Avoids PAM's ~2s fail-delay specifically when LockScreen probes for an
+// empty (passwordless) account under the opaque lock cover. Normal password
+// verification never installs this callback, preserving full PAM delay behavior.
+void NoFailDelay(int, unsigned int, void*) {}
+
 // The password conv() gets called with - pam_unix (and most other
 // auth modules) only ever asks one PAM_PROMPT_ECHO_OFF question
 // ("Password:"), so there's no real back-and-forth to model here,
@@ -128,6 +133,9 @@ bool Authenticator::AuthenticateInChildProcess(
 
     if (pam_start("kohiko", username.c_str(), &conv, &handle) != PAM_SUCCESS)
         return false;
+
+    if (password.empty())
+        pam_set_item(handle, PAM_FAIL_DELAY, reinterpret_cast<const void*>(&NoFailDelay));
 
     int result = pam_authenticate(handle, 0);
 

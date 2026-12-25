@@ -4,7 +4,22 @@
 
 Release date: 2026-12-22
 
-KohikoDE Unified 1.1.0 adds a native system-wide Emoji Picker, upgrades the built-in minimal Notepad scratchpad, fixes Settings parent rendering corruption during secondary dialogs, and simplifies the Input settings page.
+KohikoDE Unified 1.1.0 adds a native system-wide Emoji Picker, upgrades the built-in minimal Notepad scratchpad, fixes Settings parent rendering corruption during secondary dialogs, simplifies the Input settings page, eliminates premature desktop exposure before startup authentication, and adds an optional branded Plymouth boot splash with safe declarative custom theme support.
+
+- **Secure startup (no premature desktop exposure):**
+  - Reorder `WindowManager::Initialize()` to configure wallpaper/lock screen/notification center and lock the session (mapping the opaque fullscreen cover and acquiring active keyboard/pointer grabs) **before** creating/mapping panel bars, painting the root wallpaper, starting the D-Bus notification server, adopting windows, or running autostart.
+  - Keep `Bar` windows unmapped while locked at startup and show them immediately upon unlock; defer root wallpaper painting until unlock.
+  - Skip PAM's ~2 s fail-delay strictly on `LockScreen`'s empty-password probe under the held cover (`PAM_FAIL_DELAY` untouched for real password attempts).
+  - Fail closed if startup `LockScreen::Lock()` cannot create its window or acquire keyboard/pointer grabs (returning `1` without calling `RecoveryMode::MarkStartupSucceeded()` or mapping any desktop content).
+  - Preserve `lockscreen.after=always` during `RecoveryMode` crash-recovery fallbacks by probing only that key before applying defaults.
+  - Reposition `LockScreen` first during monitor topology changes and skip root wallpaper recomposition while locked; re-raise `LockScreen` on `MapNotify`, `ConfigureNotify`, and `VisibilityNotify` events so override-redirect popups cannot cover it.
+- **Optional branded Boot Splash (Plymouth) & custom themes:**
+  - Add built-in declarative theme (`assets/boot-splash/themes/kohiko/`, ~195 KiB total) generated reproducibly from the approved prototype (`tools/generate_bootsplash_assets.py`): dark indigo gradient (`#101019`–`#181625`), subtle dual ambient glows (`#303454`, `#30233F`, ~15 FPS, 9 s loop), stationary `KohikoDE` wordmark (`#F0EFF8`/`#91B3F5`), and three-tile BSP rounded opacity animation (~30 FPS, 2.8 s loop). Includes minimal static example template (`docs/examples/minimal-boot-splash-theme/`).
+  - Add script-free declarative theme engine & validator (`BootSplashThemeEngine`, `schema_version: 1`) enforcing `O_NOFOLLOW`, no symlinks/hardlinks/executables/dotfiles/non-PNG files, path traversal protection, PNG `IHDR` dimension & 64 MiB decoded memory limits, 16 MiB total size, 80 files, and 60 frames.
+  - Generate trusted Plymouth `script` themes from validated numeric constants and sanitized asset filenames with authentic LUKS/password prompt handling and `Escape` log reveal (zero fake percentages or boot text; user scripts never executed).
+  - Add minimal `kohiko-bootsplash-helper` + polkit policy (`org.kohikode.bootsplash.manage`) supporting `systemd-boot` / `GRUB` and `mkinitcpio` / `dracut` with full backup snapshots, staged theme swap, initramfs-first updates, automatic rollback on failure, idempotent enable/disable preserving unrelated kernel options, and manual `rollback` recovery.
+  - Rename Settings sidebar category `Autostart` → `Startup` (preserving index, config keys, and Startup applications UI) and add **Boot Splash** management with status reporting, enable toggle, theme picker, inline Cairo thumbnail, unprivileged animated **Live preview**, import/remove/restore default, guide link, and `pkexec` apply/disable.
+  - Add `docs/BOOT_SPLASH.md`, add `plymouth` and `polkit` to `PKGBUILD` `optdepends` (never mandatory), and add `BootSplash` and `BootSplashPreviewLive` regression tests.
 
 - **Native Emoji Picker (`Super+H`):**
   - Compact native popup (`396×356`) following `UiTheme` (dark/light/custom), double-buffered to an off-screen backing `Pixmap` and presented atomically with `XCopyArea` (eliminating mid-frame blank/partial redraws during hover sweeps, scrolling, category switches, and forced exposure), with `MotionNotify` coalescing and `ConfigureNotify` handling.

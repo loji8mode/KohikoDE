@@ -18,9 +18,11 @@ EOF
 
 _print_notes() {
     cat <<'EOF'
-==> KohikoDE 1.0.0 quick start:
+==> KohikoDE 1.1.0 quick start:
     - Display manager: select "Kohiko" at login.
     - startx: add `exec /usr/bin/kohiko-session` to ~/.xinitrc.
+    - Optional boot splash: install `plymouth` and `polkit`, then configure
+      under Settings -> Startup -> Boot Splash (requires reboot).
     - Optional user config seed (as your normal user):
         mkdir -p ~/.config/kohiko
         cp -n /usr/share/kohiko/default.conf ~/.config/kohiko/kohiko.conf

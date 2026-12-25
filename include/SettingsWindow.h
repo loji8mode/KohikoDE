@@ -2,6 +2,8 @@
 
 #include "Applications.h"
 #include "AutostartPlan.h"
+#include "BootSplashSystem.h"
+#include "BootSplashTheme.h"
 #include "TextEdit.h"
 #include "ConfigSchema.h"
 #include "ConfigWriter.h"
@@ -21,6 +23,7 @@ namespace Kohiko
 {
 class OperationWorker;
 class UiIconCache;
+struct BootSplashPreviewAssets;
 struct WallpaperThumbnail;
 class Config;
 
@@ -253,6 +256,16 @@ private:
     void EditMouseBinding(Field& field);
     bool m_advancedKeybindings = false;
     void DrawAutostart(int x, int& y, int width);
+    void DrawBootSplash(int x, int& y, int width);
+    void RefreshBootSplashState();
+    void EnsureBootSplashPreviewLoaded(const BootSplashTheme* theme);
+    BootSplashStatus m_bootSplashStatus;
+    std::vector<BootSplashTheme> m_bootSplashThemes;
+    std::shared_ptr<BootSplashPreviewAssets> m_bootSplashPreview;
+    std::string m_bootSplashPreviewId;
+    bool m_bootSplashStateLoaded = false;
+    bool m_bootSplashApplying = false;
+    bool m_bootSplashRebootRequired = false;
     void LoadStartupApps();
     struct StartupRow
     {

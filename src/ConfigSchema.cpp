@@ -61,12 +61,10 @@ const std::vector<ConfigOption>& ConfigSchema::All()
             {}
         },
         // ==================================================================
-        // Autostart - the ONE place that controls launching programs.
-        // (Per-workspace launch lines workspace<N>= are built by
-        // SettingsWindow::BuildWorkspaceFields() into this same tab.)
+        // Startup (formerly Autostart) - startup applications and optional boot splash.
         // ==================================================================
         {
-            "Autostart", "Programs", "auto_start_programs", ConfigValueType::String, "flameshot",
+            "Startup", "Programs", "auto_start_programs", ConfigValueType::String, "flameshot",
             "Space-separated programs launched once per login session, right "
             "after Kohiko starts - no keybind needed. Each runs exactly like "
             "an exec.<n>= command (through /bin/sh -c, on this session's "
@@ -78,6 +76,18 @@ const std::vector<ConfigOption>& ConfigSchema::All()
             "workspace line wins, then this list, then the autostart entry - "
             "and Kohiko logs which duplicate it skipped. Restarting Kohiko "
             "inside the same login session does not launch these again.",
+            {}
+        },
+        {
+            "Startup", "Boot Splash", "bootsplash.enabled", ConfigValueType::Boolean, "false",
+            "Optional Plymouth boot splash preference. Applying or disabling "
+            "system boot integration requires explicit authorization in Startup → Boot Splash.",
+            {}
+        },
+        {
+            "Startup", "Boot Splash", "bootsplash.theme", ConfigValueType::String, "kohiko",
+            "Selected declarative boot splash theme id (defaults to the built-in kohiko theme). "
+            "Used by Plymouth when Boot Splash is enabled and applied.",
             {}
         },
 

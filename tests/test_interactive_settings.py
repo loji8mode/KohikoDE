@@ -17,7 +17,7 @@ from Xlib.ext import xtest
 WM, CTL, SETTINGS = (str(Path(arg).resolve()) for arg in sys.argv[1:4])
 SHOTS = Path(os.environ['KOHIKO_SETTINGS_SHOTS']) if 'KOHIKO_SETTINGS_SHOTS' in os.environ else None
 PREVIEW_ONLY = os.environ.get('KOHIKO_SETTINGS_BASELINE') == '1'
-PAGES = {'Bar': 4, 'Input': 5, 'Autostart': 8, 'Wallpaper': 16}
+PAGES = {'Bar': 4, 'Input': 5, 'Startup': 8, 'Wallpaper': 16}
 PROFILE = '''auto_start_programs=legacy-tool
 workspace2=kept-app
 workspaces.count=4
@@ -494,7 +494,7 @@ def run(root):
             ui.display.sync()
         print('PASS: mouse selection, inline native shortcuts, global search, modal parent repaint, keyboard capture, conflict detection, cancellation and unchanged WM shortcuts', flush=True)
 
-        ui.page(settings, 'Autostart')
+        ui.page(settings, 'Startup')
         ui.shot(settings, 'autostart')
         ui.click(settings, 332, 102)
         apps = ui.await_window('Add startup application')

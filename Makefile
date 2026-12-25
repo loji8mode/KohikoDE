@@ -60,7 +60,7 @@ DESKTOP_APP_ONLY_SRC := src/PipeWireClient.cpp src/NetworkManagerClient.cpp src/
 # ChooseWindowModel.cpp has no X11 in it but is part of that tool only.
 CHOOSER_SRC := src/ChooseWindowDialog.cpp src/ChooseWindowModel.cpp
 
-GUI_ONLY_SRC := src/OpenWithDialog.cpp src/ColorPicker.cpp src/FolderPicker.cpp src/SettingsWindow.cpp src/SettingsDialogs.cpp src/SettingsFormat.cpp src/SettingsInteractive.cpp src/SettingsKeyboard.cpp src/SettingsBindings.cpp src/SettingsAutostart.cpp src/SettingsWallpaper.cpp src/WallpaperPicker.cpp src/WallpaperPreview.cpp src/ShortcutEditor.cpp src/WindowRuleDraft.cpp $(CHOOSER_SRC) $(DESKTOP_SHARED_SRC) $(DESKTOP_APP_ONLY_SRC)
+GUI_ONLY_SRC := src/OpenWithDialog.cpp src/ColorPicker.cpp src/FolderPicker.cpp src/SettingsWindow.cpp src/SettingsDialogs.cpp src/SettingsFormat.cpp src/SettingsInteractive.cpp src/SettingsKeyboard.cpp src/SettingsBindings.cpp src/SettingsAutostart.cpp src/SettingsBootSplash.cpp src/BootSplashPreview.cpp src/BootSplashSystem.cpp src/BootSplashTheme.cpp src/SettingsWallpaper.cpp src/WallpaperPicker.cpp src/WallpaperPreview.cpp src/ShortcutEditor.cpp src/WindowRuleDraft.cpp $(CHOOSER_SRC) $(DESKTOP_SHARED_SRC) $(DESKTOP_APP_ONLY_SRC)
 
 SRC := $(filter-out $(GUI_ONLY_SRC),$(wildcard src/*.cpp))
 OBJ := $(patsubst src/%.cpp,build/%.o,$(SRC))
@@ -71,7 +71,7 @@ OBJ := $(patsubst src/%.cpp,build/%.o,$(SRC))
 # helpers) - deliberately NOT the whole $(SRC) list above, which is
 # full of WM-only code (BSP layout, EWMH, XRandr monitor handling,
 # ...) kohiko-settings has no use for.
-SETTINGS_SRC := src/WallpaperRuleConfig.cpp src/AutostartPlan.cpp src/KeyboardLayoutConfig.cpp src/KeyCombo.cpp src/Command.cpp src/NotificationPreferences.cpp src/TextEdit.cpp src/SearchPaths.cpp src/SettingsWindow.cpp src/SettingsDialogs.cpp src/SettingsFormat.cpp src/SettingsInteractive.cpp src/SettingsKeyboard.cpp src/SettingsBindings.cpp src/SettingsAutostart.cpp src/SettingsWallpaper.cpp src/WallpaperPicker.cpp src/WallpaperPreview.cpp src/ShortcutEditor.cpp src/WindowRuleDraft.cpp src/ConfigWriter.cpp src/ConfigSchema.cpp src/Config.cpp src/Utils.cpp src/Font.cpp src/WindowRule.cpp src/Logger.cpp
+SETTINGS_SRC := src/WallpaperRuleConfig.cpp src/AutostartPlan.cpp src/KeyboardLayoutConfig.cpp src/KeyCombo.cpp src/Command.cpp src/NotificationPreferences.cpp src/TextEdit.cpp src/SearchPaths.cpp src/SettingsWindow.cpp src/SettingsDialogs.cpp src/SettingsFormat.cpp src/SettingsInteractive.cpp src/SettingsKeyboard.cpp src/SettingsBindings.cpp src/SettingsAutostart.cpp src/SettingsBootSplash.cpp src/BootSplashPreview.cpp src/BootSplashSystem.cpp src/BootSplashTheme.cpp src/SettingsWallpaper.cpp src/WallpaperPicker.cpp src/WallpaperPreview.cpp src/ShortcutEditor.cpp src/WindowRuleDraft.cpp src/ConfigWriter.cpp src/ConfigSchema.cpp src/Config.cpp src/Utils.cpp src/Font.cpp src/WindowRule.cpp src/Logger.cpp
 SETTINGS_OBJ := $(patsubst src/%.cpp,build/%.o,$(SETTINGS_SRC))
 
 ifeq ($(shell pkg-config --exists xrandr && echo yes),yes)
@@ -139,7 +139,7 @@ DESKTOP_COMMON_OBJ := build/TextEdit.o build/Font.o build/Config.o build/IconRes
 
 INDEX_OBJ := build/AppIndex.o build/DesktopEntry.o build/IniFile.o build/IconResolver.o build/Xdg.o build/Utils.o
 APP_OBJ := $(INDEX_OBJ) build/Applications.o
-all: kohiko kohiko-open kohikoctl kohiko-settings kohiko-choose-window kohiko-clipboard
+all: kohiko kohiko-open kohikoctl kohiko-settings kohiko-choose-window kohiko-clipboard kohiko-bootsplash-helper
 
 ifeq ($(KOHIKO_HAVE_PIPEWIRE)-$(KOHIKO_HAVE_DBUS_PKG)-$(KOHIKO_HAVE_LIBRSVG),yes-yes-yes)
 all: kohiko-audio kohiko-network kohiko-bluetooth kohiko-audio-tray kohiko-network-tray kohiko-bluetooth-tray
@@ -150,8 +150,11 @@ endif
 kohiko: $(OBJ)
 	$(CXX) $(CXXFLAGS) $(OBJ) -o $@ $(LIBS) $(shell pkg-config --libs sqlite3) $(RSVG_LIBS) $(shell pkg-config --libs cairo-xlib)
 
-build/kohiko-lock-fixture: $(filter-out build/Authenticator.o,$(OBJ)) build/FixtureAuthenticator.o
+build/kohiko-lock-fixture: $(filter-out build/Authenticator.o build/LockScreen.o,$(OBJ)) build/FixtureAuthenticator.o build/LockScreen-fixture.o
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LIBS) $(shell pkg-config --libs sqlite3) $(RSVG_LIBS) $(shell pkg-config --libs cairo-xlib)
+
+build/LockScreen-fixture.o: src/LockScreen.cpp include/LockScreen.h | build
+	$(CXX) $(CXXFLAGS) $(DEPFLAGS) $(INCLUDES) -DKOHIKO_TEST_LOCK_FIXTURE_BUILD -c $< -o $@
 
 build/FixtureAuthenticator.o: tests/fakes/FixtureAuthenticator.cpp include/Authenticator.h | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -c $< -o $@
@@ -282,10 +285,16 @@ build/test_fileindex: tests/test_fileindex.cpp build/FileIndex.o build/SearchPat
 build/test_textedit: tests/test_textedit.cpp build/TextEdit.o build/Utils.o build/Font.o | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(UI_LIBS)
 
+kohiko-bootsplash-helper: tools/kohiko-bootsplash-helper.cpp build/BootSplashSystem.o build/BootSplashTheme.o build/Utils.o build/Xdg.o
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@
+
+build/test_bootsplash: tests/test_bootsplash.cpp build/BootSplashSystem.o build/BootSplashTheme.o build/Utils.o build/Xdg.o | build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@
+
 build/test_emoji_data: tests/test_emoji_data.cpp build/EmojiData.o build/EmojiPicker.o build/TextEdit.o build/Font.o build/Config.o build/XConnection.o build/Xdg.o build/Utils.o build/Logger.o | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ $(UI_LIBS)
 
-test: all build/test_emoji_data build/kohiko-lock-fixture build/test_settings_models build/test_panel_system build/test_uidrawing build/test_textedit build/test_fileindex build/test_appindex build/test_placementhabits build/test_clipboard_live build/x11_test_client build/test_bsptree build/test_launcherscoring build/test_windowrule build/test_windowruledraft build/test_windowrulestore build/test_autostartplan build/test_choosewindowmodel build/test_dbusvalue build/test_sessionstore build/test_configmigration build/test_recoverymode build/test_lockrecovery build/test_appdirwatcher build/test_autologinconfigurator build/test_consoleautologinconfigurator build/test_wallpapermanager build/test_desktopentry build/test_iconresolver build/test_eventloop build/test_windowplacementnotice build/test_rect_clamping build/test_notificationlayout build/test_devicenotificationdiff build/test_barlayout build/test_operationworker build/x11_input build/x11_probe build/lock_probe_app build/launch_or_raise_probe $(TEST_NETWORKMANAGERCLIENT) $(TEST_SCROLLHITTEST) $(TEST_NETWORKWINDOW) $(TEST_NETWORKMANAGER_LIVE_HARNESS) $(TEST_BLUETOOTHWINDOW) $(TEST_AUDIO_LIVE_DEPS) $(TEST_TRAY_REDRAW)
+test: all build/test_bootsplash build/test_emoji_data build/kohiko-lock-fixture build/test_settings_models build/test_panel_system build/test_uidrawing build/test_textedit build/test_fileindex build/test_appindex build/test_placementhabits build/test_clipboard_live build/x11_test_client build/test_bsptree build/test_launcherscoring build/test_windowrule build/test_windowruledraft build/test_windowrulestore build/test_autostartplan build/test_choosewindowmodel build/test_dbusvalue build/test_sessionstore build/test_configmigration build/test_recoverymode build/test_lockrecovery build/test_appdirwatcher build/test_autologinconfigurator build/test_consoleautologinconfigurator build/test_wallpapermanager build/test_desktopentry build/test_iconresolver build/test_eventloop build/test_windowplacementnotice build/test_rect_clamping build/test_notificationlayout build/test_devicenotificationdiff build/test_barlayout build/test_operationworker build/x11_input build/x11_probe build/lock_probe_app build/launch_or_raise_probe $(TEST_NETWORKMANAGERCLIENT) $(TEST_SCROLLHITTEST) $(TEST_NETWORKWINDOW) $(TEST_NETWORKMANAGER_LIVE_HARNESS) $(TEST_BLUETOOTHWINDOW) $(TEST_AUDIO_LIVE_DEPS) $(TEST_TRAY_REDRAW)
 	./build/test_bsptree
 	./build/test_launcherscoring
 	./build/test_windowrule
@@ -304,6 +313,8 @@ test: all build/test_emoji_data build/kohiko-lock-fixture build/test_settings_mo
 	env -u DISPLAY xvfb-run -a -s "-screen 0 1280x800x24" ./build/test_wallpapermanager
 	./build/test_textedit
 	./build/test_emoji_data
+	./build/test_bootsplash
+	sh tests/test_bootsplash_preview_live.sh
 	sh tests/test_emoji_picker_live.sh
 	sh tests/test_notepad_live.sh
 	./build/test_fileindex
@@ -722,10 +733,23 @@ build/test_notificationcenter: tests/test_notificationcenter.cpp $(DESKTOP_COMMO
 # other XDG-compliant one) through completely ordinary desktop-file
 # indexing - nothing is hardcoded into Launcher.cpp/AppIndex.cpp
 # to make that happen.
-install: kohiko kohiko-open kohikoctl kohiko-settings kohiko-choose-window kohiko-clipboard
+install: kohiko kohiko-open kohikoctl kohiko-settings kohiko-choose-window kohiko-clipboard kohiko-bootsplash-helper
 	install -Dm755 kohiko $(DESTDIR)$(PREFIX)/bin/kohiko
 	install -Dm755 kohiko-open $(DESTDIR)$(PREFIX)/bin/kohiko-open
 	install -Dm755 scripts/xdg-open $(DESTDIR)$(LIBEXECDIR)/xdg-open
+	install -Dm755 kohiko-bootsplash-helper $(DESTDIR)$(LIBEXECDIR)/kohiko-bootsplash-helper
+	install -Dm644 polkit/org.kohikode.bootsplash.policy $(DESTDIR)/usr/share/polkit-1/actions/org.kohikode.bootsplash.policy
+	sed -i 's|@LIBEXECDIR@|$(LIBEXECDIR)|g' $(DESTDIR)/usr/share/polkit-1/actions/org.kohikode.bootsplash.policy
+	install -Dm644 docs/BOOT_SPLASH.md $(DESTDIR)$(PREFIX)/share/kohiko/BOOT_SPLASH.md
+	install -Dm644 assets/boot-splash/themes/kohiko/theme.json $(DESTDIR)$(PREFIX)/share/kohiko/boot-splash/themes/kohiko/theme.json
+	install -Dm644 assets/boot-splash/themes/kohiko/background.png $(DESTDIR)$(PREFIX)/share/kohiko/boot-splash/themes/kohiko/background.png
+	install -Dm644 assets/boot-splash/themes/kohiko/wordmark.png $(DESTDIR)$(PREFIX)/share/kohiko/boot-splash/themes/kohiko/wordmark.png
+	install -Dm644 assets/boot-splash/themes/kohiko/preview.png $(DESTDIR)$(PREFIX)/share/kohiko/boot-splash/themes/kohiko/preview.png
+	install -Dm644 assets/boot-splash/themes/kohiko/glows/glow-blue.png $(DESTDIR)$(PREFIX)/share/kohiko/boot-splash/themes/kohiko/glows/glow-blue.png
+	install -Dm644 assets/boot-splash/themes/kohiko/glows/glow-purple.png $(DESTDIR)$(PREFIX)/share/kohiko/boot-splash/themes/kohiko/glows/glow-purple.png
+	install -Dm644 assets/boot-splash/themes/kohiko/animation/tile-0.png $(DESTDIR)$(PREFIX)/share/kohiko/boot-splash/themes/kohiko/animation/tile-0.png
+	install -Dm644 assets/boot-splash/themes/kohiko/animation/tile-1.png $(DESTDIR)$(PREFIX)/share/kohiko/boot-splash/themes/kohiko/animation/tile-1.png
+	install -Dm644 assets/boot-splash/themes/kohiko/animation/tile-2.png $(DESTDIR)$(PREFIX)/share/kohiko/boot-splash/themes/kohiko/animation/tile-2.png
 	install -Dm644 desktop/kohiko-portals.conf $(DESTDIR)$(PREFIX)/share/xdg-desktop-portal/kohiko-portals.conf
 	install -Dm755 kohikoctl $(DESTDIR)$(PREFIX)/bin/kohikoctl
 	install -Dm755 kohiko-clipboard $(DESTDIR)$(PREFIX)/bin/kohiko-clipboard
@@ -822,6 +846,10 @@ uninstall: uninstall-desktop-apps
 	rm -f $(DESTDIR)$(PREFIX)/bin/kohiko
 	rm -f $(DESTDIR)$(PREFIX)/bin/kohiko-open
 	rm -f $(DESTDIR)$(LIBEXECDIR)/xdg-open
+	rm -f $(DESTDIR)$(LIBEXECDIR)/kohiko-bootsplash-helper
+	rm -f $(DESTDIR)/usr/share/polkit-1/actions/org.kohikode.bootsplash.policy
+	rm -f $(DESTDIR)$(PREFIX)/share/kohiko/BOOT_SPLASH.md
+	rm -rf $(DESTDIR)$(PREFIX)/share/kohiko/boot-splash
 	rm -f $(DESTDIR)$(PREFIX)/share/xdg-desktop-portal/kohiko-portals.conf
 	rm -f $(DESTDIR)$(PREFIX)/bin/kohikoctl
 	rm -f $(DESTDIR)$(PREFIX)/bin/kohiko-clipboard

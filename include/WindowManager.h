@@ -80,7 +80,7 @@ public:
         std::string configPath
     );
 
-    void Initialize();
+    bool Initialize(bool forceStartupLock = false);
 
     void Shutdown();
 
@@ -107,6 +107,8 @@ public:
     Launcher& LauncherView() { return m_launcher; }
     EmojiPicker& EmojiPickerView() { return m_emojiPicker; }
     bool IsLocked() const { return m_lockScreen.IsLocked(); }
+    ::Window LockScreenWindowId() const { return m_lockScreen.WindowId(); }
+    void EnsureLockScreenTop() { m_lockScreen.EnsureTop(); }
 
     // Called by EventLoop once AppWatcher().Fd() is readable - drains
     // the pending events and, if anything actually changed, re-scans
@@ -358,7 +360,7 @@ private:
     // fully disabled (lockscreen.after=never), or the timeout itself
     // is 0 (disabled, the default).
     void CheckIdleTimeoutLock();
-    void LockSession();
+    LockScreen::LockResult LockSession();
     void PublishCurrentDesktop();
     void AssignWindowWorkspace(ManagedWindow*, int);
 

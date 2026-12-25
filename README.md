@@ -2,7 +2,9 @@
 
 **Current version: 1.1.0** · [Official Website & Live Demo](https://loji8mode.github.io/kohikode-website/) · [Latest Release (`v1.0.0`)](https://github.com/loji8mode/KohikoDE/releases/tag/v1.0.0) · [Documentation](https://loji8mode.github.io/kohikode-website/#/docs)
 
-KohikoDE is a lightweight X11 desktop environment for Arch Linux built around a single C++20 BSP window manager with two placement modes (**Rules** and **Adaptive**). It includes a panel, XEmbed system tray, application launcher, file search, native Emoji Picker, persistent notepad, lock screen, clipboard keeper, compact desktop notifications, and native Settings, Audio, Network and Bluetooth applications.
+KohikoDE is a lightweight X11 desktop environment for Arch Linux built around a single C++20 BSP window manager with two placement modes (**Rules** and **Adaptive**). It includes a panel, XEmbed system tray, application launcher, file search, native Emoji Picker, persistent notepad, secure lock screen (no premature desktop exposure on locked startup), optional branded Plymouth boot splash with declarative custom themes, clipboard keeper, compact desktop notifications, and native Settings, Audio, Network and Bluetooth applications.
+
+See [docs/BOOT_SPLASH.md](docs/BOOT_SPLASH.md) for optional boot splash setup, custom theme format, security limits, and recovery procedures.
 
 ## Choose a mode
 
