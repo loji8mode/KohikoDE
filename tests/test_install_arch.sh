@@ -13,7 +13,7 @@ mkdir -p "$bin" "$repo/scripts" "$repo/config"
 cp "$root/scripts/"{install,uninstall}-arch.sh "$repo/scripts/"
 touch "$repo/Makefile"
 echo defaults > "$repo/config/default.conf"
-for util in dirname grep mkdir cp cat nproc mktemp rm sed; do
+for util in dirname grep mkdir cp cat nproc mktemp rm sed touch; do
     ln -s "$(command -v "$util")" "$bin/$util"
 done
 
@@ -26,6 +26,13 @@ case $tool in
     id) echo 1000 ;;
     pacman)
         case $* in
+            '-T polkit-gnome')
+                if [[ $CASE == auto_install || $CASE == auto_install_decline || $CASE == auto_install_fail ]]; then
+                    if [[ ! -f $SANDBOX/installed_deps ]]; then
+                        echo polkit-gnome
+                        exit 127
+                    fi
+                fi ;;
             '-T bluez bluez-tools')
                 if [[ $CASE == optional_error ]]; then exit 1; fi
                 if [[ $CASE == optional ]]; then echo bluez-tools; exit 127; fi ;;
@@ -35,6 +42,11 @@ case $tool in
                 done
                 case $CASE in
                     missing) printf 'pam\nxf86-input-libinput\n'; exit 127 ;;
+                    auto_install|auto_install_decline|auto_install_fail)
+                        if [[ ! -f $SANDBOX/installed_deps ]]; then
+                            printf 'plymouth\npolkit\n'
+                            exit 127
+                        fi ;;
                     broken) exit 1 ;;
                     empty) exit 127 ;;
                 esac ;;
@@ -48,6 +60,14 @@ case $tool in
             '-Q xf86-input-libinput') echo "xf86-input-libinput $DRIVER" ;;
             '-Dk') [[ $CASE != conflict ]] ;;
             '-Qk xorg-server xorg-server-common xf86-input-libinput libinput') [[ $CASE != damaged ]] ;;
+            '-Syu --needed '*)
+                if [[ $CASE == auto_install || $CASE == auto_install_fail ]]; then
+                    if [[ $CASE == auto_install_fail ]]; then exit 1; fi
+                    echo "SYNCED $*" >> "$LOG"
+                    touch "$SANDBOX/installed_deps"
+                    exit 0
+                fi
+                echo "FORBIDDEN pacman $*" >> "$LOG"; exit 91 ;;
             '-S '*)
                 # Model a newer sync candidate even with --needed.
                 echo "TRANSACTION xorg-server $SERVER -> 26.1.0-1" >> "$LOG"; exit 90 ;;
@@ -57,6 +77,10 @@ case $tool in
     make) [[ $CASE != build ]] ;;
     sudo)
         if [[ $CASE == uninstall && $* == 'make uninstall' ]]; then exit 0; fi
+        if [[ $* == 'pacman -Syu --needed '* ]]; then
+            shift
+            exec "${0%/*}/pacman" "$@"
+        fi
         if [[ $* == *'kohiko-bootsplash-helper apply '* ]]; then
             [[ $CASE == bs_fail ]] && exit 1
             exit 0
@@ -91,10 +115,14 @@ run_case() {
     home=$sandbox/$scenario
     mkdir -p "$home"
     : > "$log"
-    env -i HOME="$home" USER=test PATH="$bin" LOG="$log" CASE="$scenario" \
+    env -i HOME="$home" USER=test PATH="$bin" LOG="$log" SANDBOX="$sandbox" CASE="$scenario" \
         SERVER="${server:-21.1.26-1}" COMMON="${common:-${server:-21.1.26-1}}" DRIVER="${driver:-1.5.0-1}" \
-        /bin/bash "$repo/scripts/install-arch.sh" "$@" > "$out" 2>&1 || rc=$?
-    if grep -Eq 'TRANSACTION|FORBIDDEN|^pacman -[SUR]' "$log"; then fail "package operation"; fi
+        /bin/bash "$repo/scripts/install-arch.sh" "$@" < /dev/null > "$out" 2>&1 || rc=$?
+    if [[ $scenario == auto_install || $scenario == auto_install_fail ]]; then
+        if grep -Eq 'TRANSACTION|FORBIDDEN|^pacman -(S($|[^y])|Sy($|[^u])|U|R)' "$log"; then fail "partial package operation"; fi
+    else
+        if grep -Eq 'TRANSACTION|FORBIDDEN|^pacman -[SUR]' "$log"; then fail "package operation"; fi
+    fi
     grep -Fq -- "$message" "$out" || fail "missing diagnostic: $message"
     if [[ $expected == error ]]; then
         (( rc != 0 )) || fail "should have stopped"
@@ -105,7 +133,7 @@ run_case() {
         grep -Eq '^make -j[0-9]+ all$' "$log" || fail "no build"
         grep -qx 'sudo make install' "$log" || fail "no install"
     else
-        if grep -Eq '^(sudo|systemctl) ' "$log"; then fail "unexpected setup"; fi
+        if [[ $scenario != auto_install_fail ]] && grep -Eq '^(sudo|systemctl) ' "$log"; then fail "unexpected setup"; fi
         if [[ $scenario != build ]] && grep -q '^make ' "$log"; then fail "unexpected build"; fi
         [[ -z $(ls -A "$home") ]] || fail "wrote to user home"
     fi
@@ -128,7 +156,15 @@ run_case unknown error Usage --upgrade
 run_case empty_argument error Usage ""
 run_case surplus error Usage --check --upgrade
 run_case optional_error error 'query failed'
-run_case missing error 'pam xf86-input-libinput'
+run_case missing error 'pam xf86-input-libinput' --check
+rm -f "$sandbox/installed_deps"
+run_case auto_install_decline error 'missing required packages'
+rm -f "$sandbox/installed_deps"
+run_case auto_install_fail error 'pacman failed to install' --yes
+rm -f "$sandbox/installed_deps"
+run_case auto_install install 'Done.' --yes
+grep -Eq '^SYNCED -Syu --needed plymouth polkit( polkit-gnome)?$' "$log" || fail "did not run coherent pacman -Syu --needed"
+rm -f "$sandbox/installed_deps"
 run_case broken error 'query failed'
 run_case empty error 'query failed'
 run_case unreadable error 'cannot query'

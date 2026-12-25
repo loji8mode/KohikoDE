@@ -774,6 +774,16 @@ double GetNum(const JsonObj& o, const char* k, double def)
     return def;
 }
 
+std::string PowerExpr(double power)
+{
+    if (power <= 1.25) return "w";
+    if (power <= 1.75) return "w * Math.Sqrt(w)";
+    if (power <= 2.25) return "w * w";
+    if (power <= 2.75) return "w * w * Math.Sqrt(w)";
+    if (power <= 3.5)  return "w * w * w";
+    return "w * w * w * w";
+}
+
 } // namespace
 
 bool BootSplashThemeEngine::IsValidThemeId(const std::string& id)
@@ -1511,11 +1521,12 @@ bool BootSplashThemeEngine::GeneratePlymouthTheme(
     {
         sc << "  if (tick % " << static_cast<int>(animTickStep) << " == 0) {\n"
            << "    pt = (tick / " << FmtDouble(animPeriodTicks) << ") * tau;\n";
+        const std::string pExpr = PowerExpr(theme.power);
         for (std::size_t i = 0; i < theme.tiles.size(); ++i)
         {
             sc << "    w = 0.5 + 0.5 * Math.Cos(pt - " << FmtDouble(double(i) * theme.phaseStep) << ");\n"
                << "    op = " << FmtDouble(theme.minOpacity) << " + " << FmtDouble(theme.maxOpacity - theme.minOpacity)
-               << " * Math.Pow(w, " << FmtDouble(theme.power) << ");\n"
+               << " * (" << pExpr << ");\n"
                << "    t_spr_" << i << ".SetOpacity(op);\n";
         }
         sc << "  }\n";
@@ -1530,6 +1541,18 @@ bool BootSplashThemeEngine::GeneratePlymouthTheme(
     }
     sc << "}\n"
        << "Plymouth.SetRefreshFunction(refresh_callback);\n\n";
+    if (theme.animMode == "bsp_tiles" && !theme.tiles.empty())
+    {
+        // Initialize frame-0 tile opacities immediately before tick 2.
+        const std::string pExpr = PowerExpr(theme.power);
+        for (std::size_t i = 0; i < theme.tiles.size(); ++i)
+        {
+            sc << "w = 0.5 + 0.5 * Math.Cos(-" << FmtDouble(double(i) * theme.phaseStep) << ");\n"
+               << "t_spr_" << i << ".SetOpacity(" << FmtDouble(theme.minOpacity) << " + "
+               << FmtDouble(theme.maxOpacity - theme.minOpacity) << " * (" << pExpr << "));\n";
+        }
+        sc << "\n";
+    }
 
     // Authentic LUKS/password prompt and critical message support (zero fake boot text)
     sc << "msg_spr = Sprite();\n"
@@ -1545,7 +1568,7 @@ bool BootSplashThemeEngine::GeneratePlymouthTheme(
        << "  prompt_spr.SetPosition(cx - p_img.GetWidth() * 0.5, cy + 72 * unit, 40);\n"
        << "  prompt_spr.SetOpacity(1);\n"
        << "  dots = \"\";\n"
-       << "  for (i = 0; i < bullets; i++) dots += \"*\";\n"
+       << "  for (i = 0; i < bullets; i++) dots = dots + \"*\";\n"
        << "  b_img = Image.Text(dots, 0.57, 0.70, 0.96);\n"
        << "  bullets_spr.SetImage(b_img);\n"
        << "  bullets_spr.SetPosition(cx - b_img.GetWidth() * 0.5, cy + 96 * unit, 40);\n"
@@ -1581,6 +1604,16 @@ bool BootSplashThemeEngine::GeneratePlymouthTheme(
     }
     ::chmod(scriptPath.c_str(), 0644);
     return true;
+}
+
+std::string PowerExpr(double power)
+{
+    if (power <= 1.25) return "w";
+    if (power <= 1.75) return "w * Math.Sqrt(w)";
+    if (power <= 2.25) return "w * w";
+    if (power <= 2.75) return "w * w * Math.Sqrt(w)";
+    if (power <= 3.5)  return "w * w * w";
+    return "w * w * w * w";
 }
 
 } // namespace Kohiko

@@ -29,10 +29,17 @@ KohikoDE includes a branded Plymouth boot splash (`kohiko`) and a declarative, s
    - Records `user_disabled=true` so future upgrades never silently re-enable it.
    - Preserves unrelated kernel parameters, your selected theme, and installed packages.
 
+### Installation methods
+
+- **Arch Linux package (`pacman` / `makepkg -si` / AUR helper):** `plymouth`, `polkit`, and `polkit-gnome` are declared in `PKGBUILD` `depends` and resolved automatically.
+- **Standalone script (`./scripts/install-arch.sh`):** Checks dependencies, asks authorization (or pass `--yes`) before running `sudo pacman -Syu --needed <missing...>` (never performs partial upgrades and never reinstalls already-installed packages), builds, installs, and activates the default `kohiko` boot splash on fresh supported installs. Use `--check` for read-only verification.
+- **`make install`:** Developer-oriented install target only (never invokes `pacman`).
+
 ### Fresh installs vs upgrades
 
 - On **fresh supported installations**, `scripts/install-arch.sh` displays the boot configuration plan and enables the built-in `kohiko` theme under installation authorization.
 - On **upgrades**, existing enabled themes and explicit disabled preferences (`user_disabled=true` or `bootsplash.enabled=false`) are always preserved.
+- On **partially configured installations** (e.g. an interrupted update), Settings reports the exact missing components and offers a one-click **Repair boot splash** action.
 - On **unsupported configurations** or if helper activation fails, KohikoDE finishes installing normally with visible boot logs intact.
 
 ### Revealing boot logs & early prompts

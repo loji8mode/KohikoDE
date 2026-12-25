@@ -7,25 +7,25 @@
 namespace Kohiko
 {
 
-struct BootSplashStatus
+struct BootEntryInfo
 {
-    bool plymouthAvailable = false;
-    bool plymouthScriptPlugin = false;
-    std::string bootloader;      // "systemd-boot", "grub", "unsupported"
-    std::string initramfs;       // "mkinitcpio", "dracut", "unsupported"
-    bool mkinitcpioUsesSystemd = false;
-    bool mkinitcpioHasKms = false;
-    bool hasDisplayManager = false;
-    bool hasConsoleAutologin = false;
-    bool enabled = false;
-    bool stateFileExists = false;
-    bool userDisabled = false;
-    std::string activeThemeId;
-    std::string activeThemeName;
-    bool rebootRequired = false;
-    bool supported = false;
-    std::string reason;
-    std::filesystem::path helperPath;
+    std::filesystem::path entryPath;
+    std::string title;
+    std::string linuxPath;
+    std::vector<std::string> initrdPaths;
+    std::filesystem::path initramfsPath; // resolved non-microcode initrd path
+    bool hasSplash = false;
+    bool hasQuiet = false;
+    bool isDefault = false;
+};
+
+struct MkinitcpioPresetInfo
+{
+    std::string presetName;              // e.g. filename stem under /etc/mkinitcpio.d/
+    std::filesystem::path presetPath;
+    std::vector<std::string> presets;    // e.g. ["default"]
+    std::filesystem::path defaultImage;  // resolved <preset>_image path
+    std::filesystem::path fallbackImage; // optional fallback image path
 };
 
 struct BootSplashOptions
@@ -37,10 +37,61 @@ struct BootSplashOptions
     bool dryRun = false;
 };
 
+struct BootSplashStatus
+{
+    bool plymouthAvailable = false;
+    bool plymouthScriptPlugin = false;
+    std::string bootloader;      // "systemd-boot", "grub", "unsupported"
+    std::string initramfs;       // "mkinitcpio", "dracut", "unsupported"
+    bool mkinitcpioUsesSystemd = false;
+    bool mkinitcpioHasKms = false;
+    bool hasDisplayManager = false;
+    bool hasConsoleAutologin = false;
+
+    // Granular truthful state (never inferred from plymouthd.conf alone).
+    bool themeSelected = false;
+    bool hookConfigured = false;
+    bool bootParamsConfigured = false;
+    bool initramfsVerified = false;
+    bool currentBootHasSplash = false;
+    bool pendingReboot = false;
+    bool transactionInProgress = false;
+    bool partiallyConfigured = false;
+
+    bool enabled = false;        // true ONLY when fully configured and verified
+    bool stateFileExists = false;
+    bool userDisabled = false;
+    std::string activeThemeId;
+    std::string activeThemeName;
+    bool rebootRequired = false;
+    bool supported = false;
+    std::vector<std::string> incompleteComponents;
+    std::string reason;
+    std::filesystem::path helperPath;
+
+    // Discovered multi-kernel details (for status/plan reporting).
+    std::vector<BootEntryInfo> linuxEntries;
+    std::vector<MkinitcpioPresetInfo> mkinitcpioPresets;
+};
+
 struct BootSplashSystem
 {
+    // Fast status probe (never spawns lsinitcpio). Checks initramfs against
+    // recorded size/mtime stamps in boot-splash-state.conf.
     static BootSplashStatus Probe(const std::filesystem::path& root = "/");
+
+    // Explicit probe that optionally invokes lsinitcpio on every targeted
+    // initramfs image to verify real Plymouth + theme contents.
+    static BootSplashStatus Probe(
+        const std::filesystem::path& root,
+        bool verifyInitramfs,
+        const BootSplashOptions& opts);
+
     static std::filesystem::path FindHelperPath();
+
+    // Dynamic discovery helpers (never hardcode kernel names).
+    static std::vector<BootEntryInfo> DiscoverLinuxBootEntries(const std::filesystem::path& root);
+    static std::vector<MkinitcpioPresetInfo> DiscoverMkinitcpioPresets(const std::filesystem::path& root);
 
     // Pure unit-testable configuration patchers (preserve unrelated settings).
     static bool PatchMkinitcpioHooks(

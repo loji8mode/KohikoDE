@@ -25,6 +25,7 @@ int main(int argc, char** argv)
 
     std::string cmd = argv[1];
     Kohiko::BootSplashOptions opts;
+    bool verify = false;
     for (int i = 2; i < argc; ++i)
     {
         std::string arg = argv[i];
@@ -38,6 +39,8 @@ int main(int argc, char** argv)
             opts.themeId = argv[++i];
         else if (arg == "--dry-run")
             opts.dryRun = true;
+        else if (arg == "--verify")
+            verify = true;
         else
         {
             std::cerr << "Unknown or incomplete argument: " << arg << "\n";
@@ -53,17 +56,32 @@ int main(int argc, char** argv)
 
     if (cmd == "status")
     {
-        auto st = Kohiko::BootSplashSystem::Probe(opts.root);
+        auto st = Kohiko::BootSplashSystem::Probe(opts.root, verify, opts);
+        std::string inc;
+        for (std::size_t i = 0; i < st.incompleteComponents.size(); ++i)
+        {
+            if (i) inc += ',';
+            inc += st.incompleteComponents[i];
+        }
         std::cout << "plymouth=" << (st.plymouthAvailable ? "yes" : "no") << "\n"
                   << "script_plugin=" << (st.plymouthScriptPlugin ? "yes" : "no") << "\n"
                   << "bootloader=" << st.bootloader << "\n"
                   << "initramfs=" << st.initramfs << "\n"
                   << "supported=" << (st.supported ? "yes" : "no") << "\n"
                   << "configured=" << (st.stateFileExists ? "yes" : "no") << "\n"
+                  << "transaction_in_progress=" << (st.transactionInProgress ? "yes" : "no") << "\n"
+                  << "theme_selected=" << (st.themeSelected ? "yes" : "no") << "\n"
+                  << "hook_configured=" << (st.hookConfigured ? "yes" : "no") << "\n"
+                  << "boot_params_configured=" << (st.bootParamsConfigured ? "yes" : "no") << "\n"
+                  << "initramfs_verified=" << (st.initramfsVerified ? "yes" : "no") << "\n"
+                  << "current_boot_splash=" << (st.currentBootHasSplash ? "yes" : "no") << "\n"
+                  << "pending_reboot=" << (st.pendingReboot ? "yes" : "no") << "\n"
+                  << "partially_configured=" << (st.partiallyConfigured ? "yes" : "no") << "\n"
                   << "enabled=" << (st.enabled ? "yes" : "no") << "\n"
                   << "user_disabled=" << (st.userDisabled ? "yes" : "no") << "\n"
                   << "active_theme_id=" << st.activeThemeId << "\n"
                   << "active_theme_name=" << st.activeThemeName << "\n"
+                  << "incomplete=" << inc << "\n"
                   << "reason=" << st.reason << "\n";
         return 0;
     }
@@ -77,9 +95,18 @@ int main(int argc, char** argv)
             return 0;
         }
         std::cout << "Boot splash activation plan:\n"
-                  << "  - Bootloader: " << st.bootloader << " (add quiet splash if missing; preserve unrelated options)\n"
-                  << "  - Initramfs: " << st.initramfs << " (enable plymouth hook/module and rebuild)\n"
-                  << "  - Theme: " << (opts.themeId.empty() ? std::string("kohiko") : opts.themeId) << "\n"
+                  << "  - Bootloader: " << st.bootloader << " (add quiet splash if missing; preserve unrelated options)\n";
+        for (const auto& e : st.linuxEntries)
+        {
+            std::cout << "    * Entry: " << e.entryPath.filename().string()
+                      << (e.isDefault ? " (default/active)" : "")
+                      << " -> " << e.initramfsPath.filename().string()
+                      << (e.hasSplash ? " [splash present]" : " [will add splash]") << "\n";
+        }
+        std::cout << "  - Initramfs: " << st.initramfs << " (enable plymouth hook/module and rebuild active kernel first)\n";
+        if (st.initramfs == "mkinitcpio" && !st.mkinitcpioHasKms)
+            std::cout << "    * Note: 'kms' hook is not in HOOKS (recommended for early DRM graphics)\n";
+        std::cout << "  - Theme: " << (opts.themeId.empty() ? std::string("kohiko") : opts.themeId) << "\n"
                   << "  - Plymouth config: /etc/plymouth/plymouthd.conf (Theme=kohiko-active)\n"
                   << "  - Backup & rollback: /var/lib/kohiko/boot-splash-backup/\n";
         if (!st.hasDisplayManager && st.hasConsoleAutologin)

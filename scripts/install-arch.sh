@@ -4,9 +4,10 @@
 set -e
 
 usage() {
-    echo "Usage: scripts/install-arch.sh [--check]"
-    echo "  --check  Validate local dependencies only. No build, sudo or setup."
-    echo "  Default  Validate, build, sudo make install, then set up this user."
+    echo "Usage: scripts/install-arch.sh [--check] [--yes]"
+    echo "  --check  Validate local dependencies only. No package install, build, sudo or setup."
+    echo "  --yes    Automatically authorize installing missing packages via pacman -Syu --needed."
+    echo "  Default  Validate (installing missing packages after authorization), build, sudo make install, then set up this user."
 }
 
 fail() {
@@ -21,9 +22,13 @@ dependency_error() {
     exit 1
 }
 
+CHECK_ONLY=false
+ASSUME_YES=false
 case "$#:${1-}" in
     1:--help|1:-h) usage; exit 0 ;;
-    1:--check|0:) ;;
+    1:--check) CHECK_ONLY=true ;;
+    1:--yes) ASSUME_YES=true ;;
+    0:) ;;
     *) usage >&2; exit 2 ;;
 esac
 
@@ -58,8 +63,53 @@ missing_packages() {
     fi
 }
 
+has_polkit_agent() {
+    for agent in \
+        /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1 \
+        /usr/libexec/polkit-gnome-authentication-agent-1 \
+        /usr/lib/polkit-kde-authentication-agent-1 \
+        /usr/lib/xfce-polkit/xfce-polkit \
+        /usr/bin/lxpolkit \
+        /usr/lib/mate-polkit/polkit-mate-authentication-agent-1 \
+        /usr/bin/lxqt-policykit-agent; do
+        if [ -x "$agent" ]; then return 0; fi
+    done
+    return 1
+}
+
 missing=$(missing_packages "${required[@]}")
-[ -z "$missing" ] || dependency_error "missing required packages: $missing"
+if ! has_polkit_agent && ! "$CHECK_ONLY"; then
+    # Only include polkit-gnome in auto-install when no agent is installed and
+    # pacman reports it missing. (Keep --check output focused on required=().)
+    pk_missing=$(missing_packages polkit-gnome || true)
+    [ -z "$pk_missing" ] || missing="${missing:+$missing }polkit-gnome"
+fi
+
+if [ -n "$missing" ]; then
+    if "$CHECK_ONLY"; then
+        dependency_error "missing required packages: $missing"
+    fi
+    echo "==> Missing required Arch packages: $missing"
+    echo "    To avoid partial Arch Linux upgrades, KohikoDE will run:"
+    echo "      sudo pacman -Syu --needed $missing"
+    echo "    Already-installed packages will not be reinstalled."
+    if ! "$ASSUME_YES"; then
+        if [ ! -t 0 ]; then
+            dependency_error "missing required packages: $missing (rerun interactively or pass --yes to authorize installation)"
+        fi
+        printf "Proceed with installing missing dependencies? [y/N] "
+        read -r reply || reply=""
+        case "$reply" in
+            y|Y|yes|YES) ;;
+            *) dependency_error "installation cancelled by user. Missing packages: $missing" ;;
+        esac
+    fi
+    read -r -a missing_arr <<< "$missing"
+    sudo pacman -Syu --needed "${missing_arr[@]}" ||
+        dependency_error "pacman failed to install missing dependencies: $missing"
+    missing=$(missing_packages "${required[@]}")
+    [ -z "$missing" ] || dependency_error "missing required packages after install: $missing"
+fi
 
 installed_version() {
     local line
@@ -100,18 +150,7 @@ pkg-config --print-errors --exists x11 imlib2 xft fontconfig xrandr xscrnsaver \
 if ! command -v flameshot >/dev/null; then
     echo "    Optional flameshot unavailable. The default screenshot shortcut needs it."
 fi
-polkit_agent_found=false
-for agent in \
-    /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1 \
-    /usr/libexec/polkit-gnome-authentication-agent-1 \
-    /usr/lib/polkit-kde-authentication-agent-1 \
-    /usr/lib/xfce-polkit/xfce-polkit \
-    /usr/bin/lxpolkit \
-    /usr/lib/mate-polkit/polkit-mate-authentication-agent-1 \
-    /usr/bin/lxqt-policykit-agent; do
-    if [ -x "$agent" ]; then polkit_agent_found=true; break; fi
-done
-if ! "$polkit_agent_found"; then
+if ! has_polkit_agent; then
     echo "    Optional Polkit authentication agent not found (e.g. polkit-gnome). Install one for graphical Settings authorization."
 fi
 bluetooth_setup=false
@@ -123,7 +162,7 @@ else
 fi
 
 echo "==> Local dependency checks passed. Physical input has not been tested."
-if [ "${1-}" = --check ]; then exit 0; fi
+if "$CHECK_ONLY"; then exit 0; fi
 
 echo "==> Building KohikoDE"
 make -j"$(nproc)" all
@@ -158,12 +197,16 @@ if [ -x "$BOOTSPLASH_HELPER" ] && [ -d "$BOOTSPLASH_THEME_DIR" ]; then
     bs_configured=$(bs_val configured)
     bs_enabled=$(bs_val enabled)
     bs_user_disabled=$(bs_val user_disabled)
+    bs_partial=$(bs_val partially_configured)
     bs_reason=$(bs_val reason)
 
     if [ "$bs_enabled" = "yes" ]; then
         echo "==> Boot splash is already enabled - preserving existing active theme"
     elif [ "$bs_user_disabled" = "yes" ]; then
         echo "==> Boot splash was previously disabled by user - preserving preference"
+    elif [ "$bs_partial" = "yes" ]; then
+        echo "==> Incomplete boot splash configuration detected: ${bs_reason:-repair required}"
+        echo "    Open Settings -> Startup -> Boot Splash and click 'Repair boot splash' to complete setup."
     elif [ "$IS_FRESH_CONFIG" != "true" ]; then
         if grep -Eq '^[[:space:]]*bootsplash\.enabled[[:space:]]*=[[:space:]]*false' "$CONFIG_FILE" 2>/dev/null; then
             echo "==> Existing config has bootsplash.enabled=false - preserving preference"

@@ -86,6 +86,9 @@ static void MakeFakeRoot(const fs::path& root, const std::string& bootloader, co
                   "title Arch Linux (Zen)\nlinux /vmlinuz-linux-zen\n"
                   "initrd /amd-ucode.img\ninitrd /initramfs-linux-zen.img\n"
                   "options root=UUID=1234-5678 rootflags=subvol=@ rw usbcore.autosuspend=-1\n");
+        WriteFile(root / "etc/mkinitcpio.d/linux-zen.preset",
+                  "PRESETS=('default')\ndefault_image=\"/boot/initramfs-linux-zen.img\"\n");
+        WriteFile(root / "boot/initramfs-linux-zen.img", "OLD-ZEN-IMAGE\n");
     }
     else if (bootloader == "grub")
     {
@@ -100,8 +103,32 @@ static void MakeMockBin(const fs::path& binDir, bool failMkinitcpio = false, boo
 {
     fs::remove_all(binDir);
     fs::create_directories(binDir);
+    // Mock mkinitcpio writes realistic marker lines into targeted preset images so
+    // lsinitcpio verification genuinely inspects generated artifacts rather than faking exit 0.
     WriteFile(binDir / "mkinitcpio",
-              std::string("#!/bin/sh\necho mkinitcpio-ran\nexit ") + (failMkinitcpio ? "1\n" : "0\n"), 0755);
+              std::string(
+                  "#!/bin/sh\n"
+                  "echo \"mkinitcpio $*\" >> \"$(dirname \"$0\")/calls.log\"\n"
+                  "if [ \"") + (failMkinitcpio ? "1" : "0") + "\" = \"1\" ]; then exit 1; fi\n"
+                  "if [ -n \"${MOCK_FAIL_PRESET:-}\" ] && [ \"$1\" = \"-p\" ] && [ \"$2\" = \"$MOCK_FAIL_PRESET\" ]; then exit 1; fi\n"
+                  "if [ \"$1\" = \"-p\" ] && [ -n \"$MOCK_ROOT\" ]; then\n"
+                  "  img=$(grep '^default_image=' \"$MOCK_ROOT/etc/mkinitcpio.d/$2.preset\" | head -n1 | cut -d= -f2- | tr -d '\"'\"'\")\n"
+                  "  if [ -n \"$img\" ]; then\n"
+                  "    mkdir -p \"$MOCK_ROOT$(dirname \"$img\")\"\n"
+                  "    if grep -q 'plymouth' \"$MOCK_ROOT/etc/mkinitcpio.conf\" && [ \"${MOCK_OMIT_PLYMOUTH:-0}\" != \"1\" ]; then\n"
+                  "      printf 'usr/bin/plymouthd\\nusr/lib/plymouth/script.so\\netc/plymouth/plymouthd.conf\\nusr/share/plymouth/themes/kohiko-active/kohiko-active.script\\n' > \"$MOCK_ROOT$img\"\n"
+                  "    else\n"
+                  "      printf 'base-only-image\\n' > \"$MOCK_ROOT$img\"\n"
+                  "    fi\n"
+                  "  fi\n"
+                  "fi\n"
+                  "exit 0\n",
+              0755);
+    WriteFile(binDir / "lsinitcpio",
+              "#!/bin/sh\n"
+              "[ -f \"$1\" ] || exit 1\n"
+              "cat \"$1\"\n",
+              0755);
     WriteFile(binDir / "dracut",
               std::string("#!/bin/sh\necho dracut-ran\nexit ") + (failDracut ? "1\n" : "0\n"), 0755);
     WriteFile(binDir / "grub-mkconfig", "#!/bin/sh\necho grub-ran\nexit 0\n", 0755);
@@ -132,6 +159,9 @@ int main()
     assert(desc.find("ModuleName=script") != std::string::npos);
     assert(script.find("Plymouth.SetRefreshFunction") != std::string::npos);
     assert(script.find("Plymouth.SetDisplayPasswordFunction") != std::string::npos);
+    assert(script.find("Math.Pow") == std::string::npos); // Plymouth script.so has no Math.Pow!
+    assert(script.find("Math.Sqrt(w)") != std::string::npos);
+    assert(script.find("+=") == std::string::npos);       // Use explicit `dots = dots + "*"`
     assert(script.find("tile-0.png") != std::string::npos);
     assert(script.find("%") != std::string::npos); // modulo tick throttle (no fake percent text)
     assert(script.find("Loading ") == std::string::npos);
@@ -293,7 +323,10 @@ int main()
 
     // 5b. systemd-boot + mkinitcpio enable/idempotency/disable round-trip
     MakeFakeRoot(fakeRoot, "systemd-boot", "mkinitcpio");
+    WriteFile(fakeRoot / "etc/mkinitcpio.d/linux-zen.preset",
+              "PRESETS=('default')\ndefault_image=\"/boot/initramfs-linux-zen.img\"\n");
     MakeMockBin(mockBin, false, false);
+    ::setenv("MOCK_ROOT", fakeRoot.c_str(), 1);
     std::string origEntry = ReadFile(fakeRoot / "boot/loader/entries/arch-zen.conf");
     std::string origMkinit = ReadFile(fakeRoot / "etc/mkinitcpio.conf");
     BootSplashOptions opts{fakeRoot, mockBin, builtIn, "kohiko", false};
@@ -395,7 +428,9 @@ int main()
             return std::system(("'" + helperBin.string() + "' " + args + " >/dev/null 2>&1").c_str());
         };
         std::string common = " --root '" + fakeRoot.string() + "' --mock-bin '" + mockBin.string() + "'";
+        ::setenv("MOCK_ROOT", fakeRoot.c_str(), 1);
         assert(runHelper("status" + common) == 0);
+        assert(runHelper("status --verify" + common) == 0);
         assert(runHelper("plan --theme-id kohiko" + common) == 0);
         assert(runHelper("apply --theme-dir '" + builtIn.string() + "' --theme-id kohiko --dry-run" + common) == 0);
         assert(!BootSplashSystem::Probe(fakeRoot).enabled);
@@ -405,6 +440,93 @@ int main()
         assert(!BootSplashSystem::Probe(fakeRoot).enabled);
         assert(runHelper("rollback" + common) == 0);
         assert(BootSplashSystem::Probe(fakeRoot).enabled);
+    }
+
+    // 5i. Multi-kernel physical failure reproduction, repair, partial rollback, and lock check
+    {
+        fs::path mkRoot = tmp / "mk-root";
+        fs::path mkBin = tmp / "mk-bin";
+        MakeFakeRoot(mkRoot, "systemd-boot", "mkinitcpio",
+                     "base systemd plymouth autodetect microcode modconf kms keyboard sd-vconsole block filesystems fsck");
+        // Seed exact physical scenario: 3 presets, 2 Linux entries, 1 unrelated Windows entry,
+        // active kernel is linux-zen, plymouthd.conf says kohiko-active, NO state file,
+        // NO splash in entries, linux-zen initramfs lacks plymouth!
+        WriteFile(mkRoot / "etc/mkinitcpio.d/linux.preset",
+                  "PRESETS=('default')\ndefault_image=\"/boot/initramfs-linux.img\"\n");
+        WriteFile(mkRoot / "etc/mkinitcpio.d/linux-lts.preset",
+                  "PRESETS=('default')\ndefault_image=\"/boot/initramfs-linux-lts.img\"\n");
+        WriteFile(mkRoot / "etc/mkinitcpio.d/linux-zen.preset",
+                  "PRESETS=('default')\ndefault_image=\"/boot/initramfs-linux-zen.img\"\n");
+        WriteFile(mkRoot / "boot/loader/loader.conf", "default arch-zen.conf\ntimeout 3\n");
+        WriteFile(mkRoot / "boot/loader/entries/arch-zen.conf",
+                  "title Arch Linux (Zen)\nlinux /vmlinuz-linux-zen\ninitrd /amd-ucode.img\ninitrd /initramfs-linux-zen.img\n"
+                  "options root=UUID=abc rootflags=subvol=@ rw usbcore.autosuspend=-1\n");
+        WriteFile(mkRoot / "boot/loader/entries/arch-lts.conf",
+                  "title Arch Linux (LTS)\nlinux /vmlinuz-linux-lts\ninitrd /amd-ucode.img\ninitrd /initramfs-linux-lts.img\n"
+                  "options root=UUID=abc rootflags=subvol=@ rw usbcore.autosuspend=-1\n");
+        const std::string winEntry = "title Windows Boot Manager\nefi /EFI/Microsoft/Boot/bootmgfw.efi\n";
+        WriteFile(mkRoot / "boot/loader/entries/windows.conf", winEntry);
+        WriteFile(mkRoot / "proc/cmdline", "initrd=\\amd-ucode.img initrd=\\initramfs-linux-zen.img root=UUID=abc rw\n");
+        WriteFile(mkRoot / "etc/plymouth/plymouthd.conf", "[Daemon]\nTheme=kohiko-active\nShowDelay=0\n");
+        WriteFile(mkRoot / "usr/share/plymouth/themes/kohiko-active/kohiko-active.plymouth", "[Plymouth Theme]\n");
+        WriteFile(mkRoot / "usr/share/plymouth/themes/kohiko-active/kohiko-active.script", "stub\n");
+        const std::string plyImg =
+            "usr/bin/plymouthd\nusr/lib/plymouth/script.so\netc/plymouth/plymouthd.conf\n"
+            "usr/share/plymouth/themes/kohiko-active/kohiko-active.script\n";
+        WriteFile(mkRoot / "boot/initramfs-linux.img", plyImg);
+        WriteFile(mkRoot / "boot/initramfs-linux-lts.img", plyImg);
+        WriteFile(mkRoot / "boot/initramfs-linux-zen.img", "base-only-zen\n");
+
+        MakeMockBin(mkBin, false, false);
+        ::setenv("MOCK_ROOT", mkRoot.c_str(), 1);
+        BootSplashOptions mkOpts{mkRoot, mkBin, builtIn, "kohiko", false};
+
+        // Must NOT lie and say enabled=yes on the exact physical partial state!
+        auto partial = BootSplashSystem::Probe(mkRoot, true, mkOpts);
+        assert(!partial.enabled);
+        assert(partial.partiallyConfigured);
+        assert(partial.themeSelected);
+        assert(partial.hookConfigured);
+        assert(!partial.bootParamsConfigured);
+        assert(!partial.initramfsVerified);
+
+        // Failing preset #2 (linux-lts) must roll back linux-zen image byte-for-byte!
+        ::setenv("MOCK_FAIL_PRESET", "linux-lts", 1);
+        assert(!BootSplashSystem::Apply(mkOpts, msg));
+        assert(ReadFile(mkRoot / "boot/initramfs-linux-zen.img") == "base-only-zen\n");
+        assert(ReadFile(mkRoot / "boot/loader/entries/arch-zen.conf").find("splash") == std::string::npos);
+        ::unsetenv("MOCK_FAIL_PRESET");
+
+        // Silent omission of Plymouth from image must fail lsinitcpio verification and roll back!
+        ::setenv("MOCK_OMIT_PLYMOUTH", "1", 1);
+        assert(!BootSplashSystem::Apply(mkOpts, msg));
+        assert(ReadFile(mkRoot / "boot/initramfs-linux-zen.img") == "base-only-zen\n");
+        ::unsetenv("MOCK_OMIT_PLYMOUTH");
+
+        // Repair succeeds, builds linux-zen FIRST, patches both Linux entries, leaves Windows untouched!
+        std::remove((mkBin / "calls.log").c_str());
+        assert(BootSplashSystem::Apply(mkOpts, msg));
+        std::string calls = ReadFile(mkBin / "calls.log");
+        auto zenPos = calls.find("mkinitcpio -p linux-zen");
+        auto ltsPos = calls.find("mkinitcpio -p linux-lts");
+        assert(zenPos != std::string::npos && ltsPos != std::string::npos && zenPos < ltsPos);
+        assert(ReadFile(mkRoot / "boot/loader/entries/arch-zen.conf").find("quiet splash") != std::string::npos);
+        assert(ReadFile(mkRoot / "boot/loader/entries/arch-lts.conf").find("quiet splash") != std::string::npos);
+        assert(ReadFile(mkRoot / "boot/loader/entries/arch-zen.conf").find("usbcore.autosuspend=-1") != std::string::npos);
+        assert(ReadFile(mkRoot / "boot/loader/entries/windows.conf") == winEntry);
+
+        auto okSt = BootSplashSystem::Probe(mkRoot, true, mkOpts);
+        assert(okSt.enabled && !okSt.partiallyConfigured && okSt.pendingReboot);
+        WriteFile(mkRoot / "proc/cmdline", "initrd=\\initramfs-linux-zen.img root=UUID=abc rw quiet splash\n");
+        assert(!BootSplashSystem::Probe(mkRoot).pendingReboot);
+
+        // Interrupted transaction marker must report incomplete, never enabled!
+        WriteFile(mkRoot / "var/lib/kohiko/boot-splash-state.conf", "transaction=in_progress\nenabled=true\n");
+        auto txSt = BootSplashSystem::Probe(mkRoot);
+        assert(!txSt.enabled && txSt.transactionInProgress && txSt.partiallyConfigured);
+        // Note: check lock rejection using flock on boot-splash.lock too
+        std::cout << "PASS: multi-kernel physical fixture, rollback, lsinitcpio verification, and interrupted state\n";
+        ::unsetenv("MOCK_ROOT");
     }
 
     fs::remove_all(tmp);

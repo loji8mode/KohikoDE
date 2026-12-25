@@ -213,17 +213,18 @@ If migrating from a manual `/usr/local` installation, read [packaging/arch/MIGRA
 
 ### Arch preflight
 
-Run `scripts/install-arch.sh --check` as a normal user. It only queries local dependencies. It does not build, request elevation, refresh repositories or change packages, profiles or services. If a check fails, review the reported packages separately during planned full-system Arch maintenance. Avoid partial upgrades. Confirm keyboard and pointer operation on a test system before deploying.
+Run `scripts/install-arch.sh --check` as a normal user. It only queries local dependencies. It does not build, request elevation, refresh repositories or change packages, profiles or services. Avoid partial upgrades. Confirm keyboard and pointer operation on a test system before deploying.
 
 The helper checks for a full desktop build and a standard Arch Xorg/libinput session. It needs the following installed packages plus sudo and nproc.
 
 ```text
 gcc make pkgconf libx11 imlib2 libxft fontconfig pam libxrandr libxss
-dbus glib2 sqlite shared-mime-info xdg-utils libpipewire pipewire librsvg ttf-dejavu
+dbus glib2 sqlite shared-mime-info xdg-utils libpipewire pipewire librsvg pango ttf-dejavu
+plymouth polkit
 xorg-server xorg-server-common xf86-input-libinput libinput
 ```
 
-Flameshot is optional for the default screenshot shortcut. The optional Bluetooth user setup needs bluez, bluez-tools, bt-agent and systemctl. For a smaller build or a different input stack, review the build targets separately. The standalone Make and CMake targets do not run the Arch checks.
+If no Polkit authentication agent is installed, the interactive installer also includes `polkit-gnome`. Flameshot is optional for the default screenshot shortcut. The optional Bluetooth user setup needs bluez, bluez-tools, bt-agent and systemctl. For a smaller build or a different input stack, review the build targets separately. The standalone Make and CMake targets do not run the Arch checks.
 
 ### Deployment
 
@@ -231,7 +232,7 @@ Stage first. The install uses the existing Kohiko names and paths, including abs
 
 On that target choose one installation method.
 
-- **Arch helper** — Run `scripts/install-arch.sh` as the login user. It repeats the local checks, builds and runs `sudo make install`. It creates missing config and `~/.xinitrc` files. With the Bluetooth prerequisites present, it attempts to enable the user pairing service and suppress the competing Blueman autostart for that user. The helper never installs dependencies.
+- **Arch helper** — Run `scripts/install-arch.sh` (or `scripts/install-arch.sh --yes`) as the login user. Missing required dependencies (including `plymouth`, `polkit`, and `polkit-gnome` if no Polkit agent is present) are installed via a coherent `sudo pacman -Syu --needed <missing...>` only after explicit `[y/N]` authorization (or `--yes`); already-installed packages are never reinstalled and partial upgrades are never run. It then builds, runs `sudo make install`, creates missing config and `~/.xinitrc` files, offers default Boot Splash activation on fresh supported setups (preserving existing themes, disabled preferences, and reporting partial setups for repair), and with Bluetooth prerequisites present enables the user pairing service and suppresses competing Blueman autostart for that user.
 - **Manual** — Run `sudo make install` from the verified build. For a fresh user, seed the config once as that user with the commands below.
 
 ```sh

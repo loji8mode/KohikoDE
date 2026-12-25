@@ -121,12 +121,14 @@ void SettingsWindow::DrawBootSplash(int x, int& y, int width)
     if (selectedTheme) selectedId = selectedTheme->id;
     EnsureBootSplashPreviewLoaded(selectedTheme);
 
+    const bool needsRepair = m_bootSplashStatus.supported && m_bootSplashStatus.partiallyConfigured;
     const bool pendingChange = m_bootSplashStatus.supported && (
+        needsRepair ||
         (desiredEnabled != m_bootSplashStatus.enabled) ||
         (desiredEnabled && selectedId != m_bootSplashStatus.activeThemeId));
 
     // Status summary card: clearly distinguish dependencies, active system state,
-    // desired pending changes, reboot requirement, and last error/rollback.
+    // incomplete/partial state, pending changes, reboot requirement, and last error.
     const Rect statusCard{x, y, width, 66};
     UiRound(m_display, m_frame, m_gc, statusCard, m_panelPixel, 7);
     const std::string plymouthState = m_bootSplashStatus.plymouthAvailable
@@ -144,27 +146,53 @@ void SettingsWindow::DrawBootSplash(int x, int& y, int width)
             : m_bootSplashStatus.reason;
         line2Color = m_accentPixel;
     }
+    else if (m_bootSplashApplying)
+    {
+        line2 = "Updating initramfs and boot entries — do not reboot until complete...";
+        line2Color = m_accentPixel;
+    }
     else if (!m_bootSplashLastError.empty())
     {
         line2 = "Last update failed: " + m_bootSplashLastError;
         line2Color = m_errorPixel;
     }
+    else if (m_bootSplashStatus.partiallyConfigured)
+    {
+        line2 = "Incomplete setup (" +
+            (m_bootSplashStatus.reason.empty() ? std::string("repair required") : m_bootSplashStatus.reason) +
+            ")";
+        line2Color = m_errorPixel;
+    }
     else
     {
-        line2 = m_bootSplashStatus.enabled
-            ? ("Active: " + (m_bootSplashStatus.activeThemeName.empty()
-                               ? m_bootSplashStatus.activeThemeId
-                               : m_bootSplashStatus.activeThemeName))
-            : "Inactive (visible boot logs)";
-        if (m_bootSplashRebootRequired)
+        const std::string themeLabel = m_bootSplashStatus.activeThemeName.empty()
+            ? m_bootSplashStatus.activeThemeId
+            : m_bootSplashStatus.activeThemeName;
+        if (m_bootSplashStatus.enabled)
         {
-            line2 += "  ·  Reboot required";
-            line2Color = m_accentPixel;
+            if (m_bootSplashRebootRequired || m_bootSplashStatus.pendingReboot)
+            {
+                line2 = "Configured: " + themeLabel + "  ·  Reboot required";
+                line2Color = m_accentPixel;
+            }
+            else
+            {
+                line2 = "Active: " + themeLabel;
+            }
         }
-        else if (pendingChange)
+        else
         {
-            line2 += "  ·  Pending changes";
-            line2Color = m_accentPixel;
+            line2 = "Inactive (visible boot logs)";
+            if (m_bootSplashRebootRequired || m_bootSplashStatus.pendingReboot)
+            {
+                line2 += "  ·  Reboot required";
+                line2Color = m_accentPixel;
+            }
+            else if (pendingChange)
+            {
+                line2 += "  ·  Pending changes";
+                line2Color = m_accentPixel;
+            }
         }
     }
     while (!line2.empty() && m_font.TextWidth(line2) > width - 24)
@@ -304,12 +332,15 @@ void SettingsWindow::DrawBootSplash(int x, int& y, int width)
                           !m_bootSplashStatus.helperPath.empty() &&
                           !m_bootSplashApplying &&
                           pendingChange;
-    const std::string applyLabel = m_bootSplashApplying ? "Applying changes..." : "Apply changes";
-    InteractiveIconButton({x, y, width, 32}, "shield-check", applyLabel, [this, desiredEnabled, selectedTheme]
+    const bool effectiveEnable = desiredEnabled || (needsRepair && !m_bootSplashStatus.userDisabled);
+    const std::string applyLabel = m_bootSplashApplying
+        ? "Applying changes..."
+        : (needsRepair && effectiveEnable ? "Repair boot splash" : "Apply changes");
+    InteractiveIconButton({x, y, width, 32}, "shield-check", applyLabel, [this, effectiveEnable, selectedTheme]
     {
         if (!selectedTheme || m_bootSplashStatus.helperPath.empty() || m_settingsWorker->Fd() < 0) return;
         std::vector<std::string> cmd = {"pkexec", m_bootSplashStatus.helperPath.string()};
-        if (desiredEnabled)
+        if (effectiveEnable)
         {
             cmd.push_back("apply");
             cmd.push_back("--theme-dir");
@@ -336,16 +367,16 @@ void SettingsWindow::DrawBootSplash(int x, int& y, int width)
             {
                 m_bootSplashApplying = false;
                 RefreshBootSplashState();
-                if (res.ok)
+                if (res.ok && (m_bootSplashStatus.enabled || m_bootSplashStatus.userDisabled))
                 {
-                    m_bootSplashRebootRequired = true;
+                    m_bootSplashRebootRequired = m_bootSplashStatus.pendingReboot;
                     m_bootSplashLastError.clear();
                     ShowStatus(res.message.empty() ? "Boot splash updated. Reboot to see changes." : res.message);
                 }
                 else
                 {
                     m_bootSplashLastError = res.message.empty()
-                        ? "Update cancelled or failed."
+                        ? "Update cancelled, incomplete, or failed."
                         : res.message;
                     ShowStatus(m_bootSplashLastError);
                 }
@@ -356,9 +387,13 @@ void SettingsWindow::DrawBootSplash(int x, int& y, int width)
     std::string hint;
     if (!m_bootSplashStatus.supported)
         hint = "Theme previews and imports work without Plymouth. Install Plymouth on a supported boot setup to apply.";
+    else if (m_bootSplashApplying)
+        hint = "Rebuilding and verifying initramfs images for all detected kernels. Keep this window open.";
+    else if (needsRepair && effectiveEnable)
+        hint = "Requires administrator authorization to rebuild and verify all boot entries and initramfs images.";
     else if (!pendingChange)
         hint = "No pending boot splash changes.";
-    else if (desiredEnabled)
+    else if (effectiveEnable)
         hint = "Requires administrator authorization to update initramfs and bootloader settings.";
     else
         hint = "Requires administrator authorization. Disabling restores visible boot logs without removing Plymouth.";
