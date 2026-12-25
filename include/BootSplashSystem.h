@@ -47,6 +47,8 @@ struct BootSplashStatus
     bool mkinitcpioHasKms = false;
     bool hasDisplayManager = false;
     bool hasConsoleAutologin = false;
+    bool handoffConfigured = false;
+    std::string autologinUser;
 
     // Granular truthful state (never inferred from plymouthd.conf alone).
     bool themeSelected = false;
@@ -121,6 +123,8 @@ struct BootSplashSystem
     static bool Apply(const BootSplashOptions& opts, std::string& outMessage);
     static bool Disable(const BootSplashOptions& opts, std::string& outMessage);
     static bool Rollback(const BootSplashOptions& opts, std::string& outMessage);
+    static bool FinishHandoff(const BootSplashOptions& opts, bool timedOut, std::string& outMessage);
+    static bool RestoreVt(const std::string& ttyName, std::string& outMessage);
 };
 
 } // namespace Kohiko

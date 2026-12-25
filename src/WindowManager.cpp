@@ -23,11 +23,30 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <fcntl.h>
 #include <filesystem>
 #include <sstream>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace Kohiko
 {
+
+namespace
+{
+void SignalBootSplashReady()
+{
+    const char* envDir = std::getenv("KOHIKO_BOOTSPLASH_HANDOFF_DIR");
+    const std::string dir = (envDir && *envDir) ? std::string(envDir) : std::string("/run/kohiko-bootsplash");
+    struct stat st{};
+    if (::lstat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::geteuid())
+        return;
+    const std::string readyPath = dir + "/ready";
+    int fd = ::open(readyPath.c_str(), O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd >= 0)
+        ::close(fd);
+}
+}
 
 WindowManager::WindowManager(
     XConnection& connection,
@@ -131,6 +150,11 @@ bool WindowManager::Initialize(bool forceStartupLock)
         }
         if (lockResult == LockScreen::LockResult::Passwordless)
             m_notifications.SetLocked(false);
+        else if (lockResult == LockScreen::LockResult::Locked)
+        {
+            XSync(m_connection.GetDisplay(), False);
+            SignalBootSplashReady();
+        }
     }
 
     // Bars are configured (so the tray can attach to primaryBar->WindowId())
@@ -229,6 +253,11 @@ bool WindowManager::Initialize(bool forceStartupLock)
 
     if (m_lockScreen.IsLocked())
         m_lockScreen.EnsureTop();
+    else
+    {
+        XSync(m_connection.GetDisplay(), False);
+        SignalBootSplashReady();
+    }
 
     return true;
 }

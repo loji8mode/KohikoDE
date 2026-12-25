@@ -979,6 +979,11 @@ add_test(
     COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_kohiko_session.sh
 )
 
+add_test(
+    NAME KohikoStartx
+    COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_kohiko_startx.sh
+)
+
 # Plain X11 client (no Kohiko headers/objects) driving
 # test_xembed_dock_grace.sh - see that script and
 # tests/live/x11_test_client.cpp's own header comment. Unconditional,
@@ -1111,7 +1116,7 @@ install(FILES assets/icons/kohiko-settings.svg DESTINATION /usr/share/pixmaps)
 # `kohiko` directly. install(PROGRAMS ...), not FILES, to preserve
 # the executable bit on a plain shell script the same way a compiled
 # TARGETS install already would.
-install(PROGRAMS scripts/kohiko-session DESTINATION bin)
+install(PROGRAMS scripts/kohiko-session scripts/kohiko-startx DESTINATION bin)
 
 # Deliberately an absolute, non-${CMAKE_INSTALL_PREFIX}-relative path -
 # same reasoning, and the same kind of deliberate exception, as the

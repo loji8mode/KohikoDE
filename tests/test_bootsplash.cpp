@@ -309,6 +309,38 @@ int main()
         // Disable removes plymouth cleanly
         assert(BootSplashSystem::PatchMkinitcpioHooks(out, false, true, out, changed, added, err));
         assert(changed && out == "HOOKS=(base udev autodetect block)\n");
+
+        // Kernel quiet params: add all 7 without clobbering user values; disable restores user baseline
+        std::string kOut;
+        std::vector<std::string> addedToks;
+        assert(BootSplashSystem::PatchKernelOptions(
+            "root=UUID=123 rw usbcore.autosuspend=-1 loglevel=2 systemd.show_status=no",
+            true, {}, kOut, addedToks));
+        const std::string padded = " " + kOut + " ";
+        assert(padded.find(" usbcore.autosuspend=-1 ") != std::string::npos);
+        assert(padded.find(" loglevel=2 ") != std::string::npos);
+        assert(padded.find(" loglevel=3 ") == std::string::npos);
+        assert(padded.find(" systemd.show_status=no ") != std::string::npos);
+        assert(padded.find(" systemd.show_status=auto ") == std::string::npos);
+        assert(padded.find(" quiet ") != std::string::npos);
+        assert(padded.find(" splash ") != std::string::npos);
+        assert(padded.find(" rd.udev.log_level=3 ") != std::string::npos);
+        assert(padded.find(" vt.global_cursor_default=0 ") != std::string::npos);
+        assert(padded.find(" rd.systemd.show_status=auto ") != std::string::npos);
+        std::vector<std::string> dummyToks;
+        std::string kRestored;
+        assert(BootSplashSystem::PatchKernelOptions(kOut, false, addedToks, kRestored, dummyToks));
+        assert(kRestored == "root=UUID=123 rw usbcore.autosuspend=-1 loglevel=2 systemd.show_status=no");
+    }
+
+    // 4b. RestoreVt rejects unsafe/invalid tty names cleanly
+    {
+        std::string vmsg;
+        assert(!BootSplashSystem::RestoreVt("", vmsg));
+        assert(!BootSplashSystem::RestoreVt("tty0", vmsg));
+        assert(!BootSplashSystem::RestoreVt("../etc/passwd", vmsg));
+        assert(!BootSplashSystem::RestoreVt("tty1;id", vmsg));
+        assert(!BootSplashSystem::RestoreVt("pts/0", vmsg));
     }
 
     // 5. Fake-rootfs end-to-end integration tests
@@ -335,6 +367,12 @@ int main()
     std::string entryAfter = ReadFile(fakeRoot / "boot/loader/entries/arch-zen.conf");
     assert(entryAfter.find("usbcore.autosuspend=-1") != std::string::npos);
     assert(entryAfter.find("quiet splash") != std::string::npos);
+    assert(entryAfter.find("loglevel=3") != std::string::npos);
+    assert(entryAfter.find("vt.global_cursor_default=0") != std::string::npos);
+    assert(ReadFile(fakeRoot / "etc/plymouth/plymouthd.conf").find("UseSimpledrmNoLuks=1") != std::string::npos);
+    // Plain login (no console autologin): neither handoff drop-in should be created!
+    assert(!fs::exists(fakeRoot / "etc/systemd/system/plymouth-quit.service.d/60-kohiko-bootsplash.conf"));
+    assert(!fs::exists(fakeRoot / "etc/systemd/system/getty@tty1.service.d/61-kohiko-plymouth-handoff.conf"));
     assert(BootSplashSystem::Probe(fakeRoot).enabled);
     assert(BootSplashSystem::Probe(fakeRoot).stateFileExists);
     assert(!BootSplashSystem::Probe(fakeRoot).userDisabled);
@@ -527,6 +565,94 @@ int main()
         // Note: check lock rejection using flock on boot-splash.lock too
         std::cout << "PASS: multi-kernel physical fixture, rollback, lsinitcpio verification, and interrupted state\n";
         ::unsetenv("MOCK_ROOT");
+    }
+
+    // 5j. Two-phase console-autologin handoff units, FinishHandoff, partial detection, disable, rollback, and DM exclusion
+    {
+        fs::path hoRoot = tmp / "handoff-root";
+        fs::path hoBin = tmp / "handoff-bin";
+        MakeFakeRoot(hoRoot, "systemd-boot", "mkinitcpio");
+        MakeMockBin(hoBin, false, false);
+        WriteFile(hoBin / "plymouth", "#!/bin/sh\necho \"plymouth $*\" >> \"$MOCK_PLY_LOG\"\nexit 0\n");
+        ::chmod((hoBin / "plymouth").c_str(), 0755);
+        ::setenv("MOCK_PLY_LOG", (hoBin / "ply.log").c_str(), 1);
+        WriteFile(hoRoot / "etc/systemd/system/getty@tty1.service.d/60-kohiko-autologin.conf",
+                  "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin alice --noclear %I $TERM\n");
+        ::setenv("MOCK_ROOT", hoRoot.c_str(), 1);
+        BootSplashOptions hoOpts{hoRoot, hoBin, builtIn, "kohiko", false};
+        assert(BootSplashSystem::Apply(hoOpts, msg));
+        fs::path quitDrop = hoRoot / "etc/systemd/system/plymouth-quit.service.d/60-kohiko-bootsplash.conf";
+        fs::path quitWaitDrop = hoRoot / "etc/systemd/system/plymouth-quit-wait.service.d/60-kohiko-bootsplash.conf";
+        fs::path gettyDrop = hoRoot / "etc/systemd/system/getty@tty1.service.d/61-kohiko-plymouth-handoff.conf";
+        fs::path finishPath = hoRoot / "etc/systemd/system/kohiko-plymouth-finish.path";
+        fs::path finishSvc = hoRoot / "etc/systemd/system/kohiko-plymouth-finish.service";
+        fs::path fbTimer = hoRoot / "etc/systemd/system/kohiko-plymouth-fallback.timer";
+        fs::path fbSvc = hoRoot / "etc/systemd/system/kohiko-plymouth-fallback.service";
+        const std::vector<fs::path> allUnits = {quitDrop, quitWaitDrop, gettyDrop, finishPath, finishSvc, fbTimer, fbSvc};
+        for (const auto& u : allUnits) assert(fs::exists(u));
+
+        std::string quitTxt = ReadFile(quitDrop);
+        std::string gettyTxt = ReadFile(gettyDrop);
+        assert(quitTxt.find("plymouth deactivate") != std::string::npos);
+        assert(quitTxt.find("kohiko-plymouth-finish.path") != std::string::npos);
+        assert(gettyTxt.find("Type=simple") != std::string::npos);
+        assert(gettyTxt.find("TTYReset=no") != std::string::npos);
+        assert(gettyTxt.find("TTYVTDisallocate=no") != std::string::npos);
+        assert(gettyTxt.find("ExecStartPre=") != std::string::npos);
+        assert(gettyTxt.find("--autologin alice --noclear --noissue") != std::string::npos);
+        assert(gettyTxt.find("finish-handoff --timeout") != std::string::npos);
+        assert(ReadFile(fbTimer).find("OnActiveSec=20s") != std::string::npos);
+        assert(BootSplashSystem::Probe(hoRoot).enabled);
+        assert(BootSplashSystem::Probe(hoRoot).handoffConfigured);
+
+        // FinishHandoff: ready -> quit --retain-splash; failed/timedOut -> quit (text mode)
+        fs::path hoDir = hoRoot / "run/kohiko-bootsplash";
+        fs::create_directories(hoDir);
+        std::remove((hoBin / "ply.log").c_str());
+        WriteFile(hoDir / "ready", "");
+        assert(BootSplashSystem::FinishHandoff(hoOpts, false, msg));
+        assert(ReadFile(hoBin / "ply.log").find("plymouth quit --retain-splash") != std::string::npos);
+        assert(!fs::exists(hoDir / "ready"));
+
+        std::remove((hoBin / "ply.log").c_str());
+        WriteFile(hoDir / "ready", "");
+        WriteFile(hoDir / "failed", "");
+        assert(BootSplashSystem::FinishHandoff(hoOpts, false, msg));
+        assert(ReadFile(hoBin / "ply.log") == "plymouth quit\n");
+        assert(!fs::exists(hoDir / "ready") && !fs::exists(hoDir / "failed"));
+
+        std::remove((hoBin / "ply.log").c_str());
+        WriteFile(hoDir / "ready", "");
+        assert(BootSplashSystem::FinishHandoff(hoOpts, true, msg));
+        assert(ReadFile(hoBin / "ply.log") == "plymouth quit\n");
+        assert(!fs::exists(hoDir / "ready"));
+
+        // Removing any managed handoff unit must report partially_configured with console_handoff!
+        fs::remove(finishPath);
+        auto missHo = BootSplashSystem::Probe(hoRoot);
+        assert(!missHo.enabled && missHo.partiallyConfigured && !missHo.handoffConfigured);
+        bool hasConsoleHandoff = false;
+        for (const auto& c : missHo.incompleteComponents)
+            if (c == "console_handoff") hasConsoleHandoff = true;
+        assert(hasConsoleHandoff);
+
+        // Repair restores all 7 units; Disable removes all 7; Rollback restores all 7.
+        assert(BootSplashSystem::Apply(hoOpts, msg));
+        for (const auto& u : allUnits) assert(fs::exists(u));
+        assert(BootSplashSystem::Disable(hoOpts, msg));
+        for (const auto& u : allUnits) assert(!fs::exists(u));
+        assert(BootSplashSystem::Rollback(hoOpts, msg));
+        for (const auto& u : allUnits) assert(fs::exists(u));
+
+        // Display manager present -> all 7 handoff units must be absent!
+        fs::create_directories(hoRoot / "etc/systemd/system");
+        ::symlink("/usr/lib/systemd/system/sddm.service",
+                  (hoRoot / "etc/systemd/system/display-manager.service").c_str());
+        assert(BootSplashSystem::Apply(hoOpts, msg));
+        for (const auto& u : allUnits) assert(!fs::exists(u));
+        ::unsetenv("MOCK_PLY_LOG");
+        ::unsetenv("MOCK_ROOT");
+        std::cout << "PASS: two-phase console-autologin handoff units, FinishHandoff, partial detection, disable, rollback, and DM exclusion\n";
     }
 
     fs::remove_all(tmp);

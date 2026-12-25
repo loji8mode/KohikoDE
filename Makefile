@@ -355,6 +355,7 @@ endif
 	sh tests/test_launcher_live.sh
 	sh tests/test_taskbar_click_live.sh
 	sh tests/test_kohiko_session.sh
+	sh tests/test_kohiko_startx.sh
 	sh tests/test_networkmanager_live.sh
 	sh tests/test_xembed_dock_grace.sh
 	sh tests/test_tray_restart_live.sh
@@ -790,6 +791,7 @@ install: kohiko kohiko-open kohikoctl kohiko-settings kohiko-choose-window kohik
 	# though it's a shell script, not a compiled one - same -Dm755
 	# either way.
 	install -Dm755 scripts/kohiko-session $(DESTDIR)$(PREFIX)/bin/kohiko-session
+	install -Dm755 scripts/kohiko-startx $(DESTDIR)$(PREFIX)/bin/kohiko-startx
 	# Deliberately *not* under /usr/local like everything else above -
 	# display managers (LightDM/SDDM/GDM) scan the fixed, well-known
 	# /usr/share/xsessions regardless of where Kohiko itself is
@@ -875,6 +877,7 @@ uninstall: uninstall-desktop-apps
 	rm -f $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/kohiko-settings.svg
 	rm -f $(DESTDIR)/usr/share/pixmaps/kohiko-settings.svg
 	rm -f $(DESTDIR)$(PREFIX)/bin/kohiko-session
+	rm -f $(DESTDIR)$(PREFIX)/bin/kohiko-startx
 	rm -f $(DESTDIR)/usr/share/xsessions/kohiko.desktop
 
 .PHONY: uninstall-desktop-apps

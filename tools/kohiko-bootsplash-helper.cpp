@@ -19,17 +19,23 @@ int main(int argc, char** argv)
 
     if (argc < 2)
     {
-        std::cerr << "Usage: kohiko-bootsplash-helper <status|plan|apply|disable|rollback> [options]\n";
+        std::cerr << "Usage: kohiko-bootsplash-helper <status|plan|apply|disable|rollback|finish-handoff|restore-vt> [options]\n";
         return 2;
     }
 
     std::string cmd = argv[1];
     Kohiko::BootSplashOptions opts;
     bool verify = false;
+    bool timedOut = false;
+    std::string restoreTty = "tty1";
     for (int i = 2; i < argc; ++i)
     {
         std::string arg = argv[i];
-        if (arg == "--root" && i + 1 < argc)
+        if (cmd == "restore-vt" && i == 2 && !arg.starts_with("--"))
+            restoreTty = arg;
+        else if (arg == "--timeout")
+            timedOut = true;
+        else if (arg == "--root" && i + 1 < argc)
             opts.root = argv[++i];
         else if (arg == "--mock-bin" && i + 1 < argc)
             opts.mockBinDir = argv[++i];
@@ -78,6 +84,7 @@ int main(int argc, char** argv)
                   << "pending_reboot=" << (st.pendingReboot ? "yes" : "no") << "\n"
                   << "partially_configured=" << (st.partiallyConfigured ? "yes" : "no") << "\n"
                   << "enabled=" << (st.enabled ? "yes" : "no") << "\n"
+                  << "handoff_configured=" << (st.handoffConfigured ? "yes" : "no") << "\n"
                   << "user_disabled=" << (st.userDisabled ? "yes" : "no") << "\n"
                   << "active_theme_id=" << st.activeThemeId << "\n"
                   << "active_theme_name=" << st.activeThemeName << "\n"
@@ -107,10 +114,15 @@ int main(int argc, char** argv)
         if (st.initramfs == "mkinitcpio" && !st.mkinitcpioHasKms)
             std::cout << "    * Note: 'kms' hook is not in HOOKS (recommended for early DRM graphics)\n";
         std::cout << "  - Theme: " << (opts.themeId.empty() ? std::string("kohiko") : opts.themeId) << "\n"
-                  << "  - Plymouth config: /etc/plymouth/plymouthd.conf (Theme=kohiko-active)\n"
+                  << "  - Kernel quiet params: quiet splash loglevel=3 rd.udev.log_level=3 vt.global_cursor_default=0 systemd.show_status=auto rd.systemd.show_status=auto (preserving existing values)\n"
+                  << "  - Plymouth config: /etc/plymouth/plymouthd.conf (Theme=kohiko-active, ShowDelay=0, UseSimpledrmNoLuks=1)\n"
                   << "  - Backup & rollback: /var/lib/kohiko/boot-splash-backup/\n";
         if (!st.hasDisplayManager && st.hasConsoleAutologin)
-            std::cout << "  - Console handoff: /etc/systemd/system/getty@tty1.service.d/61-kohiko-plymouth-handoff.conf\n";
+            std::cout << "  - Console handoff (two-phase): plymouth-quit.service.d/60-kohiko-bootsplash.conf (plymouth deactivate)\n"
+                      << "                                 plymouth-quit-wait.service.d/60-kohiko-bootsplash.conf\n"
+                      << "                                 getty@tty1.service.d/61-kohiko-plymouth-handoff.conf (Type=simple, TTYReset=no, --noissue)\n"
+                      << "                                 kohiko-plymouth-finish.{path,service} + kohiko-plymouth-fallback.{timer,service} (20s)\n"
+                      << "                                 Use `exec kohiko-startx` in your login profile for flicker-free Xorg handoff.\n";
         return 0;
     }
 
@@ -132,6 +144,14 @@ int main(int argc, char** argv)
     else if (cmd == "rollback")
     {
         ok = Kohiko::BootSplashSystem::Rollback(opts, message);
+    }
+    else if (cmd == "finish-handoff")
+    {
+        ok = Kohiko::BootSplashSystem::FinishHandoff(opts, timedOut, message);
+    }
+    else if (cmd == "restore-vt")
+    {
+        ok = Kohiko::BootSplashSystem::RestoreVt(restoreTty, message);
     }
     else
     {

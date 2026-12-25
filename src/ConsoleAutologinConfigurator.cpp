@@ -193,7 +193,11 @@ std::string ConsoleAutologinConfigurator::ProfileBlock(
         "# Kohiko ends this shell too (exec replaces it), so the next boot-time\n"
         "# getty on " + tty + " simply repeats this same automatic cycle.\n"
         "if [ -z \"${DISPLAY:-}\" ] && [ \"$(tty)\" = \"/dev/" + tty + "\" ]; then\n"
-        "    exec startx\n"
+        "    if command -v kohiko-startx >/dev/null 2>&1; then\n"
+        "        exec kohiko-startx\n"
+        "    else\n"
+        "        exec startx\n"
+        "    fi\n"
         "fi\n" +
         kEndMarker + "\n";
 }
@@ -207,7 +211,9 @@ bool ConsoleAutologinConfigurator::ProfileHasBlock(
 bool ConsoleAutologinConfigurator::ProfileAlreadyAutostartsX(
     const std::string& profilePath)
 {
-    return ReadWholeFile(profilePath).find("exec startx") != std::string::npos;
+    std::string content = ReadWholeFile(profilePath);
+    return content.find("exec startx") != std::string::npos ||
+           content.find("exec kohiko-startx") != std::string::npos;
 }
 
 std::string ConsoleAutologinConfigurator::GettyDropInPath(

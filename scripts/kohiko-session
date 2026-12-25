@@ -204,48 +204,6 @@ do
     exit_status=$?
 
     child_pid=""
-polkit_pid=""
-
-# Launch a lightweight Polkit authentication agent only if we are in a real
-# graphical session and no existing agent is already running.
-start_polkit_agent()
-{
-    [ -n "${DISPLAY:-}" ] || return 0
-    [ "${KOHIKO_DISABLE_POLKIT_AGENT:-0}" != "1" ] || return 0
-    if command -v pgrep >/dev/null 2>&1; then
-        for running in polkit-gnome-authentication-agent-1 polkit-kde-authentication-agent-1 \
-                       lxpolkit xfce-polkit polkit-mate-authentication-agent-1 lxqt-policykit-agent; do
-            if pgrep -u "$(id -u)" -x "$running" >/dev/null 2>&1; then
-                return 0
-            fi
-        done
-    fi
-    for agent in \
-        "${KOHIKO_POLKIT_AGENT:-}" \
-        /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1 \
-        /usr/libexec/polkit-gnome-authentication-agent-1 \
-        /usr/lib/polkit-kde-authentication-agent-1 \
-        /usr/lib/xfce-polkit/xfce-polkit \
-        /usr/bin/lxpolkit \
-        /usr/lib/mate-polkit/polkit-mate-authentication-agent-1 \
-        /usr/bin/lxqt-policykit-agent; do
-        [ -n "$agent" ] && [ -x "$agent" ] || continue
-        "$agent" >/dev/null 2>&1 &
-        polkit_pid=$!
-        log "started Polkit authentication agent: $agent (pid $polkit_pid)"
-        return 0
-    done
-    return 0
-}
-
-stop_polkit_agent()
-{
-    if [ -n "$polkit_pid" ] && kill -0 "$polkit_pid" 2>/dev/null; then
-        kill -TERM "$polkit_pid" 2>/dev/null || true
-        wait "$polkit_pid" 2>/dev/null || true
-    fi
-    polkit_pid=""
-}
 
     end_time=$(date +%s)
     ran_for=$((end_time - start_time))

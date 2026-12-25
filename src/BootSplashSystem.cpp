@@ -14,10 +14,12 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <linux/kd.h>
 #include <map>
 #include <set>
 #include <sstream>
 #include <sys/file.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/wait.h>
@@ -243,6 +245,51 @@ bool HasToken(const std::string& line, const std::string& token)
 {
     auto toks = Utils::SplitWhitespace(line);
     return std::find(toks.begin(), toks.end(), token) != toks.end();
+}
+
+bool HasTokenOrKey(const std::vector<std::string>& toks, const std::string& token)
+{
+    if (std::find(toks.begin(), toks.end(), token) != toks.end())
+        return true;
+    const auto eq = token.find('=');
+    if (eq == std::string::npos)
+        return false;
+    const std::string keyPrefix = token.substr(0, eq + 1);
+    for (const auto& t : toks)
+        if (t.starts_with(keyPrefix))
+            return true;
+    return false;
+}
+
+bool IsSafeUsername(const std::string& s)
+{
+    if (s.empty() || s.size() > 64) return false;
+    for (unsigned char c : s)
+    {
+        if (!(std::isalnum(c) || c == '.' || c == '_' || c == '-'))
+            return false;
+    }
+    return true;
+}
+
+bool IsSafeTtyName(const std::string& tty)
+{
+    if (tty.size() < 4 || !tty.starts_with("tty"))
+        return false;
+    if (tty[3] < '1' || tty[3] > '9')
+        return false;
+    for (std::size_t i = 4; i < tty.size(); ++i)
+        if (tty[i] < '0' || tty[i] > '9')
+            return false;
+    return true;
+}
+
+std::string ResolveInstalledHelperPath(const fs::path& root)
+{
+    std::error_code ec;
+    if (fs::is_regular_file(ResolveRootPath(root, "/usr/lib/kohiko/kohiko-bootsplash-helper"), ec))
+        return "/usr/lib/kohiko/kohiko-bootsplash-helper";
+    return "/usr/local/libexec/kohiko/kohiko-bootsplash-helper";
 }
 
 std::string FindTool(const BootSplashOptions& opts, const std::string& name)
@@ -888,10 +935,59 @@ BootSplashStatus BootSplashSystem::Probe(
     {
         for (const auto& e : fs::directory_iterator(gettyDir, ec))
         {
-            if (e.path().extension() == ".conf" &&
-                ReadText(e.path()).find("--autologin") != std::string::npos)
+            if (e.path().extension() != ".conf")
+                continue;
+            if (e.path().filename() == "61-kohiko-plymouth-handoff.conf")
+                continue;
+            std::string txt = ReadText(e.path());
+            std::istringstream iss(txt);
+            std::string line;
+            while (std::getline(iss, line))
+            {
+                std::string tr = Utils::Trim(line);
+                if (tr.empty() || tr[0] == '#') continue;
+                auto pos = tr.find("--autologin");
+                if (pos == std::string::npos) continue;
                 st.hasConsoleAutologin = true;
+                auto toks = Utils::SplitWhitespace(tr.substr(pos));
+                if (toks.size() >= 2 && toks[0] == "--autologin" && IsSafeUsername(toks[1]))
+                    st.autologinUser = toks[1];
+                else if (toks[0].starts_with("--autologin="))
+                {
+                    std::string u = toks[0].substr(12);
+                    if (IsSafeUsername(u)) st.autologinUser = u;
+                }
+            }
         }
+    }
+    if (!st.hasDisplayManager && st.hasConsoleAutologin)
+    {
+        std::string quitTxt = ReadText(ResolveRootPath(root, "/etc/systemd/system/plymouth-quit.service.d/60-kohiko-bootsplash.conf"));
+        std::string gettyTxt = ReadText(ResolveRootPath(root, "/etc/systemd/system/getty@tty1.service.d/61-kohiko-plymouth-handoff.conf"));
+        if (!st.autologinUser.empty())
+        {
+            std::string quitWaitTxt = ReadText(ResolveRootPath(root, "/etc/systemd/system/plymouth-quit-wait.service.d/60-kohiko-bootsplash.conf"));
+            st.handoffConfigured =
+                quitTxt.find("plymouth deactivate") != std::string::npos &&
+                !quitWaitTxt.empty() &&
+                gettyTxt.find("Type=simple") != std::string::npos &&
+                gettyTxt.find("TTYReset=no") != std::string::npos &&
+                fs::is_regular_file(ResolveRootPath(root, "/etc/systemd/system/kohiko-plymouth-finish.path"), ec) &&
+                fs::is_regular_file(ResolveRootPath(root, "/etc/systemd/system/kohiko-plymouth-finish.service"), ec) &&
+                fs::is_regular_file(ResolveRootPath(root, "/etc/systemd/system/kohiko-plymouth-fallback.timer"), ec) &&
+                fs::is_regular_file(ResolveRootPath(root, "/etc/systemd/system/kohiko-plymouth-fallback.service"), ec);
+        }
+        else
+        {
+            st.handoffConfigured =
+                quitTxt.find("--retain-splash") != std::string::npos &&
+                gettyTxt.find("Type=simple") != std::string::npos &&
+                gettyTxt.find("TTYReset=no") != std::string::npos;
+        }
+    }
+    else
+    {
+        st.handoffConfigured = true;
     }
 
     // Boot parameters check
@@ -981,9 +1077,11 @@ BootSplashStatus BootSplashSystem::Probe(
         st.supported = true;
 
     // Strictly truthful enabled flag: NEVER inferred from plymouthd.conf alone!
+    const bool needsHandoff = !st.hasDisplayManager && st.hasConsoleAutologin;
     if (st.supported && st.stateFileExists && !st.transactionInProgress &&
         !st.userDisabled && st.themeSelected && st.hookConfigured &&
-        st.bootParamsConfigured && st.initramfsVerified)
+        st.bootParamsConfigured && st.initramfsVerified &&
+        (!needsHandoff || st.handoffConfigured))
     {
         st.enabled = true;
     }
@@ -1007,6 +1105,7 @@ BootSplashStatus BootSplashSystem::Probe(
             if (!st.hookConfigured) st.incompleteComponents.push_back("plymouth_hook");
             if (!st.bootParamsConfigured) st.incompleteComponents.push_back("boot_params");
             if (!st.initramfsVerified) st.incompleteComponents.push_back("initramfs_unverified");
+            if (needsHandoff && !st.handoffConfigured) st.incompleteComponents.push_back("console_handoff");
             if (st.reason.empty())
                 st.reason = "Incomplete boot splash setup (" + JoinChar(st.incompleteComponents, ',') + ").";
         }
@@ -1111,9 +1210,17 @@ bool BootSplashSystem::PatchKernelOptions(
     bool changed = false;
     if (enable)
     {
-        for (const char* need : {"quiet", "splash"})
+        for (const char* need : {
+                 "quiet",
+                 "splash",
+                 "loglevel=3",
+                 "rd.udev.log_level=3",
+                 "vt.global_cursor_default=0",
+                 "systemd.show_status=auto",
+                 "rd.systemd.show_status=auto",
+             })
         {
-            if (!hasTok(need))
+            if (!HasTokenOrKey(tokens, need))
             {
                 tokens.emplace_back(need);
                 recordAdded(need);
@@ -1234,7 +1341,13 @@ bool BootSplashSystem::Apply(const BootSplashOptions& opts, std::string& outMess
     const fs::path mkinitConf = ResolveRootPath(root, "/etc/mkinitcpio.conf");
     const fs::path dracutDropIn = ResolveRootPath(root, "/etc/dracut.conf.d/60-kohiko-bootsplash.conf");
     const fs::path grubDefault = ResolveRootPath(root, "/etc/default/grub");
+    const fs::path plymouthQuitDropIn = ResolveRootPath(root, "/etc/systemd/system/plymouth-quit.service.d/60-kohiko-bootsplash.conf");
+    const fs::path plymouthQuitWaitDropIn = ResolveRootPath(root, "/etc/systemd/system/plymouth-quit-wait.service.d/60-kohiko-bootsplash.conf");
     const fs::path gettyHandoff = ResolveRootPath(root, "/etc/systemd/system/getty@tty1.service.d/61-kohiko-plymouth-handoff.conf");
+    const fs::path finishPathUnit = ResolveRootPath(root, "/etc/systemd/system/kohiko-plymouth-finish.path");
+    const fs::path finishServiceUnit = ResolveRootPath(root, "/etc/systemd/system/kohiko-plymouth-finish.service");
+    const fs::path fallbackTimerUnit = ResolveRootPath(root, "/etc/systemd/system/kohiko-plymouth-fallback.timer");
+    const fs::path fallbackServiceUnit = ResolveRootPath(root, "/etc/systemd/system/kohiko-plymouth-fallback.service");
 
     const auto presetsToBuild = (st.initramfs == "mkinitcpio")
         ? OrderedPresetsForEntries(st.linuxEntries, st.mkinitcpioPresets, st.bootloader == "grub")
@@ -1321,7 +1434,13 @@ bool BootSplashSystem::Apply(const BootSplashOptions& opts, std::string& outMess
         fs::remove_all(stagingThemeDir, ec);
         return false;
     }
-    if (!st.hasDisplayManager && st.hasConsoleAutologin && !backup.CaptureFile(gettyHandoff, outMessage))
+    if (!backup.CaptureFile(plymouthQuitDropIn, outMessage) ||
+        !backup.CaptureFile(plymouthQuitWaitDropIn, outMessage) ||
+        !backup.CaptureFile(gettyHandoff, outMessage) ||
+        !backup.CaptureFile(finishPathUnit, outMessage) ||
+        !backup.CaptureFile(finishServiceUnit, outMessage) ||
+        !backup.CaptureFile(fallbackTimerUnit, outMessage) ||
+        !backup.CaptureFile(fallbackServiceUnit, outMessage))
     {
         fs::remove_all(stagingThemeDir, ec);
         return false;
@@ -1416,12 +1535,14 @@ bool BootSplashSystem::Apply(const BootSplashOptions& opts, std::string& outMess
         return false;
     };
 
-    // Update plymouthd.conf
+    // Update plymouthd.conf (UseSimpledrmNoLuks=1 starts Plymouth immediately on simpledrm
+    // when no LUKS unlock prompt is present; Plymouth itself ignores it on LUKS systems).
     const std::string plyCfg =
         "# Managed by KohikoDE Boot Splash (do not execute user scripts)\n"
         "[Daemon]\n"
         "Theme=kohiko-active\n"
-        "ShowDelay=0\n";
+        "ShowDelay=0\n"
+        "UseSimpledrmNoLuks=1\n";
     if (!WriteTextAtomic(plymouthConf, plyCfg, 0644, outMessage))
         return failAndRollback(outMessage);
 
@@ -1556,15 +1677,135 @@ bool BootSplashSystem::Apply(const BootSplashOptions& opts, std::string& outMess
             return failAndRollback("grub-mkconfig failed: " + Utils::Trim(cmdOut));
     }
 
-    // Console autologin handoff drop-in (only when no DM is enabled)
+    // Console autologin two-phase continuous handoff units (only when no DM is enabled)
+    bool systemdUnitsChanged = false;
     if (!st.hasDisplayManager && st.hasConsoleAutologin)
     {
-        std::string drop =
-            "# Managed by KohikoDE Boot Splash - clean Plymouth handoff to getty@tty1\n"
-            "[Unit]\n"
-            "After=plymouth-quit-wait.service\n";
-        if (!WriteTextAtomic(gettyHandoff, drop, 0644, outMessage))
-            return failAndRollback(outMessage);
+        const std::string helperBin = ResolveInstalledHelperPath(root);
+        if (!st.autologinUser.empty())
+        {
+            const std::string quitDrop =
+                "# Managed by KohikoDE Boot Splash - release DRM master while retaining live splash framebuffer\n"
+                "[Unit]\n"
+                "Wants=kohiko-plymouth-finish.path kohiko-plymouth-fallback.timer\n"
+                "\n"
+                "[Service]\n"
+                "ExecStart=\n"
+                "ExecStart=-/usr/bin/plymouth deactivate\n";
+            const std::string quitWaitDrop =
+                "# Managed by KohikoDE Boot Splash - unblock getty@tty1 while splash awaits Xorg handoff\n"
+                "[Unit]\n"
+                "After=plymouth-quit.service\n"
+                "\n"
+                "[Service]\n"
+                "ExecStart=\n"
+                "ExecStart=-/bin/true\n";
+            std::ostringstream gettyDrop;
+            gettyDrop
+                << "# Managed by KohikoDE Boot Splash - continuous graphical handoff on tty1\n"
+                << "[Unit]\n"
+                << "After=plymouth-quit.service\n"
+                << "\n"
+                << "[Service]\n"
+                << "Type=simple\n"
+                << "TTYReset=no\n"
+                << "TTYVTDisallocate=no\n"
+                << "ExecStartPre=-/usr/bin/install -d -m 0700 -o " << st.autologinUser << " /run/kohiko-bootsplash\n"
+                << "ExecStartPre=-/usr/bin/rm -f /run/kohiko-bootsplash/ready /run/kohiko-bootsplash/failed\n"
+                << "ExecStart=\n"
+                << "ExecStart=-/usr/bin/agetty --autologin " << st.autologinUser << " --noclear --noissue %I $TERM\n"
+                << "ExecStopPost=-" << helperBin << " finish-handoff --timeout\n";
+            const std::string finishPath =
+                "# Managed by KohikoDE Boot Splash - event-driven inotify handoff trigger\n"
+                "[Unit]\n"
+                "Description=Finish Plymouth handoff when KohikoDE graphical startup is ready\n"
+                "ConditionPathExists=/run/plymouth/pid\n"
+                "\n"
+                "[Path]\n"
+                "PathExists=/run/kohiko-bootsplash/ready\n"
+                "PathExists=/run/kohiko-bootsplash/failed\n"
+                "Unit=kohiko-plymouth-finish.service\n";
+            const std::string finishSvc =
+                "# Managed by KohikoDE Boot Splash - terminate Plymouth after graphical startup or failure\n"
+                "[Unit]\n"
+                "Description=Terminate Plymouth cleanly after KohikoDE graphical handoff\n"
+                "ConditionPathExists=/run/plymouth/pid\n"
+                "\n"
+                "[Service]\n"
+                "Type=oneshot\n"
+                "ExecStart=-" + helperBin + " finish-handoff\n";
+            const std::string fallbackTimer =
+                "# Managed by KohikoDE Boot Splash - bounded fallback if graphical startup hangs\n"
+                "[Unit]\n"
+                "Description=Fallback timeout for KohikoDE Plymouth handoff\n"
+                "ConditionPathExists=/run/plymouth/pid\n"
+                "\n"
+                "[Timer]\n"
+                "OnActiveSec=20s\n"
+                "AccuracySec=1s\n"
+                "Unit=kohiko-plymouth-fallback.service\n";
+            const std::string fallbackSvc =
+                "# Managed by KohikoDE Boot Splash - restore console if graphical startup hangs\n"
+                "[Unit]\n"
+                "Description=Restore console if KohikoDE graphical handoff timed out\n"
+                "ConditionPathExists=/run/plymouth/pid\n"
+                "\n"
+                "[Service]\n"
+                "Type=oneshot\n"
+                "ExecStart=-" + helperBin + " finish-handoff --timeout\n";
+
+            if (!WriteTextAtomic(plymouthQuitDropIn, quitDrop, 0644, outMessage) ||
+                !WriteTextAtomic(plymouthQuitWaitDropIn, quitWaitDrop, 0644, outMessage) ||
+                !WriteTextAtomic(gettyHandoff, gettyDrop.str(), 0644, outMessage) ||
+                !WriteTextAtomic(finishPathUnit, finishPath, 0644, outMessage) ||
+                !WriteTextAtomic(finishServiceUnit, finishSvc, 0644, outMessage) ||
+                !WriteTextAtomic(fallbackTimerUnit, fallbackTimer, 0644, outMessage) ||
+                !WriteTextAtomic(fallbackServiceUnit, fallbackSvc, 0644, outMessage))
+                return failAndRollback(outMessage);
+        }
+        else
+        {
+            const std::string quitDrop =
+                "# Managed by KohikoDE Boot Splash - retain last splash frame for graphical handoff\n"
+                "[Service]\n"
+                "ExecStart=\n"
+                "ExecStart=-/usr/bin/plymouth quit --retain-splash\n";
+            std::ostringstream gettyDrop;
+            gettyDrop
+                << "# Managed by KohikoDE Boot Splash - continuous graphical handoff on tty1\n"
+                << "[Unit]\n"
+                << "After=plymouth-quit-wait.service\n"
+                << "\n"
+                << "[Service]\n"
+                << "Type=simple\n"
+                << "TTYReset=no\n"
+                << "TTYVTDisallocate=no\n"
+                << "ExecStopPost=-" << helperBin << " restore-vt tty1\n";
+            if (!WriteTextAtomic(plymouthQuitDropIn, quitDrop, 0644, outMessage) ||
+                !WriteTextAtomic(gettyHandoff, gettyDrop.str(), 0644, outMessage))
+                return failAndRollback(outMessage);
+            for (const auto& p : {plymouthQuitWaitDropIn, finishPathUnit, finishServiceUnit, fallbackTimerUnit, fallbackServiceUnit})
+                fs::remove(p, ec);
+        }
+        systemdUnitsChanged = true;
+    }
+    else
+    {
+        for (const auto& p : {plymouthQuitDropIn, plymouthQuitWaitDropIn, gettyHandoff,
+                              finishPathUnit, finishServiceUnit, fallbackTimerUnit, fallbackServiceUnit})
+        {
+            if (fs::exists(p, ec))
+            {
+                fs::remove(p, ec);
+                systemdUnitsChanged = true;
+            }
+        }
+    }
+    if (systemdUnitsChanged && root == "/" && opts.mockBinDir.empty())
+    {
+        std::string systemctl = FindTool(opts, "systemctl");
+        if (!systemctl.empty())
+            ExecTool({systemctl, "daemon-reload"}, cmdOut, rc);
     }
 
     // Record final verified initramfs size/mtime stamps and mark transaction=complete.
@@ -1606,7 +1847,13 @@ bool BootSplashSystem::Disable(const BootSplashOptions& opts, std::string& outMe
     const fs::path mkinitConf = ResolveRootPath(root, "/etc/mkinitcpio.conf");
     const fs::path dracutDropIn = ResolveRootPath(root, "/etc/dracut.conf.d/60-kohiko-bootsplash.conf");
     const fs::path grubDefault = ResolveRootPath(root, "/etc/default/grub");
+    const fs::path plymouthQuitDropIn = ResolveRootPath(root, "/etc/systemd/system/plymouth-quit.service.d/60-kohiko-bootsplash.conf");
+    const fs::path plymouthQuitWaitDropIn = ResolveRootPath(root, "/etc/systemd/system/plymouth-quit-wait.service.d/60-kohiko-bootsplash.conf");
     const fs::path gettyHandoff = ResolveRootPath(root, "/etc/systemd/system/getty@tty1.service.d/61-kohiko-plymouth-handoff.conf");
+    const fs::path finishPathUnit = ResolveRootPath(root, "/etc/systemd/system/kohiko-plymouth-finish.path");
+    const fs::path finishServiceUnit = ResolveRootPath(root, "/etc/systemd/system/kohiko-plymouth-finish.service");
+    const fs::path fallbackTimerUnit = ResolveRootPath(root, "/etc/systemd/system/kohiko-plymouth-fallback.timer");
+    const fs::path fallbackServiceUnit = ResolveRootPath(root, "/etc/systemd/system/kohiko-plymouth-fallback.service");
     const fs::path backupRoot = ResolveRootPath(root, "/var/lib/kohiko/boot-splash-backup");
     const fs::path backupDir = backupRoot / Timestamp();
 
@@ -1625,7 +1872,13 @@ bool BootSplashSystem::Disable(const BootSplashOptions& opts, std::string& outMe
     backup.dir = backupDir;
     if (!backup.CaptureFile(plymouthConf, outMessage) ||
         !backup.CaptureFile(statePath, outMessage) ||
-        !backup.CaptureFile(gettyHandoff, outMessage))
+        !backup.CaptureFile(plymouthQuitDropIn, outMessage) ||
+        !backup.CaptureFile(plymouthQuitWaitDropIn, outMessage) ||
+        !backup.CaptureFile(gettyHandoff, outMessage) ||
+        !backup.CaptureFile(finishPathUnit, outMessage) ||
+        !backup.CaptureFile(finishServiceUnit, outMessage) ||
+        !backup.CaptureFile(fallbackTimerUnit, outMessage) ||
+        !backup.CaptureFile(fallbackServiceUnit, outMessage))
         return false;
     if (st.initramfs == "mkinitcpio" && !backup.CaptureFile(mkinitConf, outMessage)) return false;
     if (st.initramfs == "dracut" && !backup.CaptureFile(dracutDropIn, outMessage)) return false;
@@ -1653,7 +1906,26 @@ bool BootSplashSystem::Disable(const BootSplashOptions& opts, std::string& outMe
         return false;
     };
 
-    fs::remove(gettyHandoff, ec);
+    bool removedSystemd = false;
+    for (const auto& p : {plymouthQuitDropIn, plymouthQuitWaitDropIn, gettyHandoff,
+                          finishPathUnit, finishServiceUnit, fallbackTimerUnit, fallbackServiceUnit})
+    {
+        if (fs::exists(p, ec))
+        {
+            fs::remove(p, ec);
+            removedSystemd = true;
+        }
+    }
+    if (removedSystemd && root == "/" && opts.mockBinDir.empty())
+    {
+        std::string systemctl = FindTool(opts, "systemctl");
+        if (!systemctl.empty())
+        {
+            std::string dummyOut;
+            int dummyRc = 0;
+            ExecTool({systemctl, "daemon-reload"}, dummyOut, dummyRc);
+        }
+    }
 
     std::string cmdOut;
     int rc = 0;
@@ -1809,6 +2081,100 @@ bool BootSplashSystem::Rollback(const BootSplashOptions& opts, std::string& outM
             }
         }
     }
+    return true;
+}
+
+bool BootSplashSystem::FinishHandoff(const BootSplashOptions& opts, bool timedOut, std::string& outMessage)
+{
+    const fs::path root = opts.root.empty() ? fs::path("/") : opts.root;
+    if (::geteuid() == 0 && root != "/")
+    {
+        outMessage = "refusing custom --root while running privileged";
+        return false;
+    }
+
+    std::error_code ec;
+    const fs::path handoffDir = ResolveRootPath(root, "/run/kohiko-bootsplash");
+    const fs::path readyFile = handoffDir / "ready";
+    const fs::path failedFile = handoffDir / "failed";
+    const bool ready = !timedOut && fs::is_regular_file(readyFile, ec) && !fs::exists(failedFile, ec);
+    const std::string plymouth = FindTool(opts, "plymouth");
+    std::string cmdOut;
+    int rc = 0;
+
+    if (ready)
+    {
+        if (!plymouth.empty())
+            ExecTool({plymouth, "quit", "--retain-splash"}, cmdOut, rc);
+        fs::remove(readyFile, ec);
+        outMessage = "completed retained splash handoff";
+        return true;
+    }
+
+    if (!plymouth.empty())
+        ExecTool({plymouth, "quit"}, cmdOut, rc);
+    fs::remove(readyFile, ec);
+    fs::remove(failedFile, ec);
+    if (root == "/" && opts.mockBinDir.empty())
+    {
+        std::string vtMsg;
+        RestoreVt("tty1", vtMsg);
+    }
+    outMessage = "terminated splash and restored console";
+    return true;
+}
+
+bool BootSplashSystem::RestoreVt(const std::string& ttyName, std::string& outMessage)
+{
+    if (!IsSafeTtyName(ttyName))
+    {
+        outMessage = "invalid tty name (expected tty1..ttyN): " + ttyName;
+        return false;
+    }
+
+    const std::string devPath = "/dev/" + ttyName;
+    int fd = ::open(devPath.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0)
+    {
+        outMessage = "cannot open " + devPath + ": " + std::strerror(errno);
+        return false;
+    }
+
+    int mode = 0;
+    bool changedMode = false;
+    if (::ioctl(fd, KDGETMODE, &mode) != 0)
+    {
+        int err = errno;
+        ::close(fd);
+        outMessage = "KDGETMODE failed on " + devPath + ": " + std::strerror(err);
+        return false;
+    }
+    if (mode != KD_TEXT)
+    {
+        if (::ioctl(fd, KDSETMODE, KD_TEXT) != 0)
+        {
+            int err = errno;
+            ::close(fd);
+            outMessage = "KDSETMODE(KD_TEXT) failed on " + devPath + ": " + std::strerror(err);
+            return false;
+        }
+        changedMode = true;
+    }
+
+    long kbMode = 0;
+    if (::ioctl(fd, KDGKBMODE, &kbMode) == 0 &&
+        (kbMode == K_RAW || kbMode == K_MEDIUMRAW || kbMode == K_OFF))
+    {
+        if (::ioctl(fd, KDSKBMODE, K_UNICODE) != 0)
+            ::ioctl(fd, KDSKBMODE, K_XLATE);
+    }
+
+    // Restore cursor visibility after graphics mode exit.
+    static constexpr char kShowCursor[] = "\033[?25h";
+    ssize_t ignored = ::write(fd, kShowCursor, sizeof(kShowCursor) - 1);
+    (void)ignored;
+    ::close(fd);
+    outMessage = changedMode ? ("restored " + devPath + " to KD_TEXT") : (devPath + " already in KD_TEXT");
     return true;
 }
 

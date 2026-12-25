@@ -1,0 +1,83 @@
+#!/bin/sh
+# kohiko-startx - clean, flicker-free Xorg launcher for console autologin.
+# Passes `-background none -quiet` so Xorg copies Plymouth's retained splash
+# framebuffer instead of blanking to black, keeps Xorg startup text out of
+# VT1 (logged to startx.log), and guarantees VT text-mode recovery on exit
+# or graphical startup failure.
+
+set -u
+
+STARTX_BIN="${KOHIKO_STARTX_BIN:-startx}"
+
+script_dir=$(CDPATH='' cd -P -- "$(dirname -- "$0")" && pwd)
+helper="${KOHIKO_BOOTSPLASH_HELPER:-}"
+if [ -z "$helper" ]; then
+    if [ -x "$script_dir/../lib/kohiko/kohiko-bootsplash-helper" ]; then
+        helper="$script_dir/../lib/kohiko/kohiko-bootsplash-helper"
+    elif [ -x "$script_dir/../libexec/kohiko/kohiko-bootsplash-helper" ]; then
+        helper="$script_dir/../libexec/kohiko/kohiko-bootsplash-helper"
+    fi
+fi
+
+tty_name="tty1"
+if cur_tty=$(tty 2>/dev/null); then
+    case "$cur_tty" in
+        /dev/tty[1-9]*) tty_name=${cur_tty#/dev/} ;;
+    esac
+fi
+
+log_file="${KOHIKO_STARTX_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/kohiko/startx.log}"
+log_dir=$(dirname -- "$log_file")
+mkdir -p "$log_dir" 2>/dev/null || log_file="/tmp/kohiko-startx-$(id -u).log"
+
+restore_vt()
+{
+    if [ -n "$helper" ] && [ -x "$helper" ]; then
+        "$helper" restore-vt "$tty_name" >/dev/null 2>&1 || true
+    else
+        printf '\033[?25h' 2>/dev/null || true
+    fi
+}
+
+if [ "$#" -gt 0 ]; then
+    "$STARTX_BIN" "$@" >"$log_file" 2>&1
+else
+    xserverrc=""
+    if [ -n "${XSERVERRC:-}" ] && [ -f "$XSERVERRC" ]; then
+        xserverrc="$XSERVERRC"
+    elif [ -f "$HOME/.xserverrc" ]; then
+        xserverrc="$HOME/.xserverrc"
+    fi
+
+    if [ -n "$xserverrc" ]; then
+        "$STARTX_BIN" -- "$xserverrc" -background none -quiet >"$log_file" 2>&1
+    else
+        "$STARTX_BIN" -- -nolisten tcp -background none -quiet >"$log_file" 2>&1
+    fi
+fi
+rc=$?
+
+handoff_dir="${KOHIKO_BOOTSPLASH_HANDOFF_DIR:-/run/kohiko-bootsplash}"
+plymouth_pid_file="${KOHIKO_PLYMOUTH_PID_FILE:-/run/plymouth/pid}"
+
+if [ "$rc" -ne 0 ]; then
+    if [ -d "$handoff_dir" ] && [ ! -L "$handoff_dir" ] && [ -w "$handoff_dir" ]; then
+        : > "$handoff_dir/failed" 2>/dev/null || true
+    fi
+    waited=0
+    while [ -e "$plymouth_pid_file" ] && [ "$waited" -lt 20 ]; do
+        sleep 0.05
+        waited=$((waited + 1))
+    done
+    restore_vt
+    printf '\nkohiko-startx: graphical session failed to start (exit %s).\n' "$rc" >&2
+    printf 'kohiko-startx: log saved to %s\n' "$log_file" >&2
+    if [ -r "$log_file" ]; then
+        printf '%s\n' '--- last 25 lines of startx.log ---' >&2
+        tail -n 25 "$log_file" >&2
+    fi
+else
+    restore_vt
+fi
+
+exit "$rc"

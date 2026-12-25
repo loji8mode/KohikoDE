@@ -10,7 +10,7 @@ _warn_legacy_manual_install() {
         /usr/local/bin/kohiko-audio /usr/local/bin/kohiko-network \
         /usr/local/bin/kohiko-bluetooth /usr/local/bin/kohiko-audio-tray \
         /usr/local/bin/kohiko-network-tray /usr/local/bin/kohiko-bluetooth-tray \
-        /usr/local/bin/kohiko-session /usr/local/libexec/kohiko/xdg-open
+        /usr/local/bin/kohiko-session /usr/local/bin/kohiko-startx /usr/local/libexec/kohiko/xdg-open
     Your ~/.config/kohiko and ~/.local/share/kohiko data are untouched.
 EOF
     fi
