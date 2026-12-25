@@ -21,6 +21,11 @@ KohikoDE Unified 1.1.0 adds a native system-wide Emoji Picker, upgrades the buil
 - **Settings rendering fix & Input page simplification:**
   - Fix parent window black-region/full-black rendering corruption during secondary and nested modal dialogs via `UiWindow::ScopedModalParent` RAII `Expose`/`ConfigureNotify` forwarding (with explicit clip resets before `XCopyArea`) and `XSetWindowBackground` theme initialization in `SettingsWindow::ConfigureTheme()`.
   - Remove the extra `Manage shortcuts` layer from the Input settings page and display all native shortcuts (including unassigned actions and `Open emoji picker`) directly in 6 logical groups, keeping `Restore defaults`, `Advanced bindings`, existing `EditShortcut` dialog editing, conflict checks, scrolling, and global Settings search.
+- **Wallpaper disappearance fix:**
+  - `ImageRenderer::Render()` now decodes via `imlib_load_image_without_cache()` before creating an X11 pixmap and returns `0` on load, dimension, or X11 errors instead of returning a solid-black fallback pixmap that overwrote the active background and poisoned `WallpaperManager`'s cache.
+  - Track `XConnection::ErrorCount()` / `LastXErrorCode()`, validate `m_currentRootPixmap` via `XGetGeometry` on refresh transitions, never mark `m_cacheValid` true after a failed render, and preserve the last valid root pixmap when rendering fails.
+  - Publish `_XROOTPMAP_ID` (never `ESETROOT_PMAP_ID`) on the root window, recover from external root background replacement/deletion via burst-limited `PropertyNotify` handling, and refresh the root background on monitor topology and lock-screen unlock transitions without polling or periodic recomposition.
+  - Expand `tests/test_wallpapermanager.cpp` with real PNG rendering, corrupt-file preservation/cache recovery, external `_XROOTPMAP_ID` replacement, and invalidated-pixmap recovery tests.
 - **Default bindings & packaging:**
   - Update shipped `config/default.conf` to bind `SUPER+H emoji_toggle` and move directional focus defaults to `SUPER+LEFT/RIGHT/UP/DOWN` (existing user configs are preserved untouched).
   - Add `pangocairo`, `-ldl`, and `emoji.tsv` install rules to `Makefile` and `CMakeLists.txt`; update `packaging/arch/PKGBUILD` (`pango`, `Unicode-3.0`, optdepends `noto-fonts-emoji` & `libxtst`) and `.github/workflows/ci.yml` (`noto-fonts-emoji`).

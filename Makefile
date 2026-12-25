@@ -517,7 +517,7 @@ build/test_consoleautologinconfigurator: tests/test_consoleautologinconfigurator
 # references ImageRenderer::Render() regardless of whether this test
 # calls the code path that uses it. Same MonitorManager.cpp/XRandr
 # situation as test_sessionstore just above - see its comment.
-build/test_wallpapermanager: tests/test_wallpapermanager.cpp src/WallpaperManager.cpp src/WallpaperRuleConfig.cpp src/ImageRenderer.cpp src/Config.cpp src/ConfigParser.cpp src/IniFile.cpp src/Monitor.cpp src/MonitorManager.cpp src/MonitorRule.cpp src/Workspace.cpp src/WorkspaceManager.cpp src/BSPTree.cpp src/BSPLeaf.cpp src/BSPSplit.cpp src/ManagedWindow.cpp src/LayoutEngine.cpp src/XConnection.cpp src/XAtoms.cpp src/Utils.cpp | build
+build/test_wallpapermanager: tests/test_wallpapermanager.cpp src/WallpaperManager.cpp src/WallpaperRuleConfig.cpp src/ImageRenderer.cpp src/Config.cpp src/ConfigParser.cpp src/IniFile.cpp src/Monitor.cpp src/MonitorManager.cpp src/MonitorRule.cpp src/Workspace.cpp src/WorkspaceManager.cpp src/BSPTree.cpp src/BSPLeaf.cpp src/BSPSplit.cpp src/ManagedWindow.cpp src/LayoutEngine.cpp src/XConnection.cpp src/XAtoms.cpp src/Utils.cpp src/Logger.cpp | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $^ -o $@ -lX11 -lImlib2 $(shell pkg-config --exists xrandr && pkg-config --libs xrandr)
 
 # Pure logic + plain file I/O, no X11 needed - covers ShouldAutostart()

@@ -5,6 +5,7 @@
 
 #include <X11/Xlib.h>
 
+#include <chrono>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -139,8 +140,17 @@ public:
     void ApplyToRoot(
         XConnection& connection,
         const MonitorManager& monitors,
-        bool forceRerender = false
+        bool forceRerender = false,
+        bool refreshRoot = false
     );
+
+    bool HandleRootPropertyNotify(
+        XConnection& connection,
+        const MonitorManager& monitors,
+        const XPropertyEvent& event
+    );
+
+    Pixmap CurrentRootPixmap() const { return m_currentRootPixmap; }
 
     bool Available() const;
 
@@ -188,6 +198,18 @@ public:
 
 private:
 
+    bool ReapplyCurrent(
+        XConnection& connection,
+        int totalWidth,
+        int totalHeight
+    );
+
+    void PublishRootPixmapAtom(
+        Display* display,
+        ::Window root,
+        Pixmap pixmap
+    );
+
     struct Rule
     {
         std::string path;
@@ -202,6 +224,11 @@ private:
     std::unordered_map<int, Rule> m_workspaceRules;         // keyed by workspace id
 
     Pixmap m_currentRootPixmap = 0;
+    bool m_cacheValid = false;
+    Atom m_xrootpmapAtom = None;
+    Atom m_esetrootAtom = None;
+    std::chrono::steady_clock::time_point m_recoveryWindowStart{};
+    int m_recoveryCount = 0;
 
     // What ApplyToRoot() last actually rendered into
     // m_currentRootPixmap for one monitor - see that function's own

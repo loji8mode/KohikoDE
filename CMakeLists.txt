@@ -699,6 +699,7 @@ add_executable(test_wallpapermanager
     src/XConnection.cpp
     src/XAtoms.cpp
     src/Utils.cpp
+    src/Logger.cpp
 )
 target_include_directories(test_wallpapermanager PRIVATE ${CMAKE_SOURCE_DIR}/include ${X11_INCLUDE_DIR})
 target_link_libraries(test_wallpapermanager PRIVATE ${X11_LIBRARIES} PkgConfig::Imlib2)

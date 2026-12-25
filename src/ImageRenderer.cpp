@@ -49,7 +49,7 @@ RenderRect ComputeRenderRect(
                 // Image is relatively wider than the target - crop
                 // its left/right edges, keeping the full height.
                 srcHeight = imageHeight;
-                srcWidth = static_cast<int>(imageHeight * targetAspect);
+                srcWidth = std::clamp(static_cast<int>(imageHeight * targetAspect), 1, imageWidth);
                 srcX = (imageWidth - srcWidth) / 2;
                 srcY = 0;
             }
@@ -58,7 +58,7 @@ RenderRect ComputeRenderRect(
                 // Image is relatively taller/narrower - crop its
                 // top/bottom edges, keeping the full width.
                 srcWidth = imageWidth;
-                srcHeight = static_cast<int>(imageWidth / targetAspect);
+                srcHeight = std::clamp(static_cast<int>(imageWidth / targetAspect), 1, imageHeight);
                 srcX = 0;
                 srcY = (imageHeight - srcHeight) / 2;
             }
@@ -149,54 +149,69 @@ Pixmap ImageRenderer::Render(
 
     int screen = connection.Screen();
 
-    Pixmap result = XCreatePixmap(
-        display, drawable,
-        static_cast<unsigned int>(width), static_cast<unsigned int>(height),
-        DefaultDepth(display, screen));
-
-    // Fill the whole target first - cheap, and means Fit's letterbox
-    // bars and Center's padding (when the image is smaller than the
-    // target) are always correctly colored without needing mode-
-    // specific fill logic. Fill/Stretch always cover every pixel of
-    // the target themselves afterward, so this is simply never
-    // visible for those two modes - not worth special-casing around.
-    GC gc = XCreateGC(display, result, 0, nullptr);
-    XSetForeground(display, gc, backgroundColor);
-    XFillRectangle(display, result, gc, 0, 0,
-        static_cast<unsigned int>(width), static_cast<unsigned int>(height));
-    XFreeGC(display, gc);
-
+    // Decode before creating any X11 pixmap so a missing/corrupt/unreadable
+    // file returns 0 cleanly instead of masking the failure behind a solid
+    // backgroundColor pixmap (which prevented WallpaperManager from
+    // preserving the previous valid root pixmap and poisoned its cache).
     imlib_context_set_display(display);
     imlib_context_set_visual(DefaultVisual(display, screen));
     imlib_context_set_colormap(DefaultColormap(display, screen));
-    imlib_context_set_drawable(result);
 
-    Imlib_Image image = imlib_load_image(path.c_str());
+    Imlib_Image image = imlib_load_image_without_cache(path.c_str());
 
     if (!image)
-    {
-        // Whatever the caller asked for couldn't be loaded - the
-        // solid backgroundColor fill above is left as-is; the caller
-        // decides whether that's an acceptable fallback or whether to
-        // try something else (see WallpaperManager/LockScreen).
-        return result;
-    }
+        return 0;
 
     imlib_context_set_image(image);
 
     int imageWidth = imlib_image_get_width();
     int imageHeight = imlib_image_get_height();
 
-    if (imageWidth > 0 && imageHeight > 0)
+    if (imageWidth <= 0 || imageHeight <= 0)
     {
-        RenderRect rect = ComputeRenderRect(imageWidth, imageHeight, width, height, mode);
-
-        imlib_render_image_part_on_drawable_at_size(
-            rect.srcX, rect.srcY, rect.srcWidth, rect.srcHeight,
-            rect.destX, rect.destY, rect.destWidth, rect.destHeight);
+        imlib_free_image_and_decache();
+        return 0;
     }
 
-    imlib_free_image();
+    XSync(display, False);
+    const auto errorsBefore = connection.ErrorCount();
+
+    Pixmap result = XCreatePixmap(
+        display, drawable,
+        static_cast<unsigned int>(width), static_cast<unsigned int>(height),
+        DefaultDepth(display, screen));
+
+    if (!result)
+    {
+        imlib_free_image_and_decache();
+        return 0;
+    }
+
+    // Fill the whole target first - Fit's letterbox bars and Center's
+    // padding (when the image is smaller than the target) are colored
+    // cleanly without mode-specific fill logic.
+    GC gc = XCreateGC(display, result, 0, nullptr);
+    XSetForeground(display, gc, backgroundColor);
+    XFillRectangle(display, result, gc, 0, 0,
+        static_cast<unsigned int>(width), static_cast<unsigned int>(height));
+    XFreeGC(display, gc);
+
+    imlib_context_set_drawable(result);
+
+    RenderRect rect = ComputeRenderRect(imageWidth, imageHeight, width, height, mode);
+
+    imlib_render_image_part_on_drawable_at_size(
+        rect.srcX, rect.srcY, rect.srcWidth, rect.srcHeight,
+        rect.destX, rect.destY, rect.destWidth, rect.destHeight);
+
+    imlib_free_image_and_decache();
+
+    XSync(display, False);
+    if (connection.ErrorCount() != errorsBefore)
+    {
+        XFreePixmap(display, result);
+        return 0;
+    }
 
     return result;
 }

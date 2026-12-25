@@ -4,6 +4,7 @@
 
 #include <X11/Xlib.h>
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -309,6 +310,8 @@ public:
     std::vector<::Window> QueryChildren(::Window window);
 
     std::string LastError() const;
+    std::uint64_t ErrorCount() const { return m_errorCount; }
+    unsigned char LastXErrorCode() const { return m_lastXErrorCode; }
 
 private:
 
@@ -320,6 +323,8 @@ private:
 private:
 
     bool m_detectableAutoRepeat = false;
+    std::uint64_t m_errorCount = 0;
+    unsigned char m_lastXErrorCode = 0;
     Display* m_display = nullptr;
 
     ::Window m_root = 0;

@@ -1139,6 +1139,9 @@ int XConnection::ErrorHandler(Display*, XErrorEvent* event)
     if (!s_instance)
         return 0;
 
+    ++s_instance->m_errorCount;
+    s_instance->m_lastXErrorCode = event->error_code;
+
     if (event->error_code == BadAccess)
         s_instance->m_wmExists = true;
 

@@ -3,6 +3,7 @@
 
 #include "Config.h"
 #include "ImageRenderer.h"
+#include "Logger.h"
 #include "Monitor.h"
 #include "MonitorManager.h"
 #include "Types.h"
@@ -10,6 +11,7 @@
 #include "Workspace.h"
 #include "XConnection.h"
 
+#include <X11/Xatom.h>
 #include <sys/inotify.h>
 #include <unistd.h>
 
@@ -138,10 +140,123 @@ unsigned long WallpaperManager::BackgroundColor() const
     return m_backgroundColor;
 }
 
+void WallpaperManager::PublishRootPixmapAtom(
+    Display* display,
+    ::Window root,
+    Pixmap pixmap)
+{
+    if (!display || root == None)
+        return;
+    if (m_xrootpmapAtom == None)
+        m_xrootpmapAtom = XInternAtom(display, "_XROOTPMAP_ID", False);
+    // Publish only _XROOTPMAP_ID (read-only convention). Never write
+    // ESETROOT_PMAP_ID for the WM's own connection because external tools
+    // may call XKillClient() on it.
+    if (pixmap != 0)
+    {
+        XChangeProperty(display, root, m_xrootpmapAtom, XA_PIXMAP, 32, PropModeReplace,
+                        reinterpret_cast<const unsigned char*>(&pixmap), 1);
+    }
+    else
+    {
+        XDeleteProperty(display, root, m_xrootpmapAtom);
+    }
+}
+
+bool WallpaperManager::ReapplyCurrent(
+    XConnection& connection,
+    int totalWidth,
+    int totalHeight)
+{
+    if (m_currentRootPixmap == 0)
+        return false;
+
+    Display* display = connection.GetDisplay();
+    if (!display)
+        return false;
+
+    XSync(display, False);
+    const auto errorsBefore = connection.ErrorCount();
+    ::Window rootRet = None;
+    int x = 0, y = 0;
+    unsigned int w = 0, h = 0, bw = 0, depth = 0;
+    Status ok = XGetGeometry(display, m_currentRootPixmap, &rootRet, &x, &y, &w, &h, &bw, &depth);
+    XSync(display, False);
+
+    if (!ok || connection.ErrorCount() != errorsBefore ||
+        static_cast<int>(w) != totalWidth || static_cast<int>(h) != totalHeight)
+    {
+        m_currentRootPixmap = 0;
+        m_cacheValid = false;
+        return false;
+    }
+
+    ::Window root = connection.Root();
+    XSetWindowBackgroundPixmap(display, root, m_currentRootPixmap);
+    PublishRootPixmapAtom(display, root, m_currentRootPixmap);
+    XClearWindow(display, root);
+    XFlush(display);
+    return true;
+}
+
+bool WallpaperManager::HandleRootPropertyNotify(
+    XConnection& connection,
+    const MonitorManager& monitors,
+    const XPropertyEvent& event)
+{
+    Display* display = connection.GetDisplay();
+    ::Window root = connection.Root();
+    if (!display || event.window != root)
+        return false;
+
+    if (m_xrootpmapAtom == None)
+        m_xrootpmapAtom = XInternAtom(display, "_XROOTPMAP_ID", False);
+    if (m_esetrootAtom == None)
+        m_esetrootAtom = XInternAtom(display, "ESETROOT_PMAP_ID", False);
+
+    if (event.atom != m_xrootpmapAtom && event.atom != m_esetrootAtom)
+        return false;
+
+    // Ignore our own _XROOTPMAP_ID write.
+    if (event.atom == m_xrootpmapAtom && event.state == PropertyNewValue && m_currentRootPixmap != 0)
+    {
+        Atom actualType = None;
+        int actualFormat = 0;
+        unsigned long count = 0, bytesLeft = 0;
+        unsigned char* data = nullptr;
+        bool matchesOurs = false;
+        if (XGetWindowProperty(display, root, m_xrootpmapAtom, 0, 1, False, XA_PIXMAP,
+                               &actualType, &actualFormat, &count, &bytesLeft, &data) == Success &&
+            actualType == XA_PIXMAP && actualFormat == 32 && count == 1 && data)
+        {
+            matchesOurs = (*reinterpret_cast<Pixmap*>(data) == m_currentRootPixmap);
+        }
+        if (data)
+            XFree(data);
+        if (matchesOurs)
+            return true;
+    }
+
+    // Burst-limit automatic root recovery to avoid fighting another client in a loop.
+    const auto now = std::chrono::steady_clock::now();
+    if (m_recoveryCount == 0 || now - m_recoveryWindowStart > std::chrono::seconds(2))
+    {
+        m_recoveryWindowStart = now;
+        m_recoveryCount = 0;
+    }
+    if (m_recoveryCount >= 3)
+        return true;
+    ++m_recoveryCount;
+
+    ApplyToRoot(connection, monitors, /*forceRerender=*/false, /*refreshRoot=*/true);
+    return true;
+}
+
 void WallpaperManager::ApplyToRoot(
     XConnection& connection,
     const MonitorManager& monitors,
-    bool forceRerender)
+    bool forceRerender,
+    bool refreshRoot)
 {
     Display* display = connection.GetDisplay();
 
@@ -164,11 +279,6 @@ void WallpaperManager::ApplyToRoot(
     if (totalWidth <= 0 || totalHeight <= 0)
         return;
 
-    // What ResolveFor() currently says for every monitor - pure Config
-    // lookups, no rendering/X11 work yet. Used both to decide whether
-    // the render below can be skipped, and (via resolvedPaths) to keep
-    // the inotify watch set current either way - see this function's
-    // own header comment and RefreshWatches()'s.
     const auto& allMonitors = monitors.All();
 
     std::vector<CompositedMonitor> desired;
@@ -189,21 +299,37 @@ void WallpaperManager::ApplyToRoot(
 
     bool sameAsLastComposite =
         !forceRerender &&
+        m_cacheValid &&
         m_currentRootPixmap != 0 &&
         totalWidth == m_lastCompositedWidth &&
         totalHeight == m_lastCompositedHeight &&
         m_backgroundColor == m_lastCompositedBackgroundColor &&
         desired == m_lastComposited;
 
-    if (!sameAsLastComposite)
+    bool handledByRefresh = false;
+    if (sameAsLastComposite && refreshRoot)
+        handledByRefresh = ReapplyCurrent(connection, totalWidth, totalHeight);
+
+    if ((!sameAsLastComposite || (refreshRoot && !handledByRefresh)))
     {
         int screen = connection.Screen();
         ::Window root = connection.Root();
+        XSync(display, False);
+        const auto errorsBefore = connection.ErrorCount();
 
         Pixmap composite = XCreatePixmap(
             display, root,
             static_cast<unsigned int>(totalWidth), static_cast<unsigned int>(totalHeight),
             DefaultDepth(display, screen));
+
+        if (!composite)
+        {
+            Logger::Warning("wallpaper: XCreatePixmap failed; keeping previous background");
+            m_cacheValid = false;
+            if (!m_lockPath.empty()) resolvedPaths.push_back(m_lockPath);
+            RefreshWatches(resolvedPaths);
+            return;
+        }
 
         GC gc = XCreateGC(display, composite, 0, nullptr);
 
@@ -214,6 +340,9 @@ void WallpaperManager::ApplyToRoot(
         XSetForeground(display, gc, m_backgroundColor);
         XFillRectangle(display, composite, gc, 0, 0,
             static_cast<unsigned int>(totalWidth), static_cast<unsigned int>(totalHeight));
+
+        bool anyRenderFailed = false;
+        bool anyConfiguredImageSucceeded = false;
 
         for (std::size_t i = 0; i < allMonitors.size(); ++i)
         {
@@ -235,19 +364,52 @@ void WallpaperManager::ApplyToRoot(
                     geometry.x, geometry.y);
 
                 XFreePixmap(display, rendered);
+                anyConfiguredImageSucceeded = true;
             }
-            else if (m_currentRootPixmap && geometry.x >= 0 && geometry.y >= 0 &&
-                     geometry.Right() <= m_lastCompositedWidth && geometry.Bottom() <= m_lastCompositedHeight)
+            else
             {
-                XCopyArea(display, m_currentRootPixmap, composite, gc, geometry.x, geometry.y,
-                    static_cast<unsigned int>(geometry.width), static_cast<unsigned int>(geometry.height),
-                    geometry.x, geometry.y);
+                anyRenderFailed = true;
+                Logger::Warning("wallpaper: failed to render " + path + "; preserving previous pixels if available");
+                if (m_currentRootPixmap && geometry.x >= 0 && geometry.y >= 0 &&
+                    geometry.Right() <= m_lastCompositedWidth && geometry.Bottom() <= m_lastCompositedHeight)
+                {
+                    XCopyArea(display, m_currentRootPixmap, composite, gc, geometry.x, geometry.y,
+                        static_cast<unsigned int>(geometry.width), static_cast<unsigned int>(geometry.height),
+                        geometry.x, geometry.y);
+                }
             }
         }
 
         XFreeGC(display, gc);
+        XSync(display, False);
+
+        if (connection.ErrorCount() != errorsBefore)
+        {
+            Logger::Warning("wallpaper: X11 error during composition; keeping previous background");
+            XFreePixmap(display, composite);
+            m_cacheValid = false;
+            if (!m_lockPath.empty()) resolvedPaths.push_back(m_lockPath);
+            RefreshWatches(resolvedPaths);
+            return;
+        }
+
+        if (anyRenderFailed && !anyConfiguredImageSucceeded &&
+            m_currentRootPixmap != 0 &&
+            totalWidth == m_lastCompositedWidth &&
+            totalHeight == m_lastCompositedHeight)
+        {
+            if (!refreshRoot || ReapplyCurrent(connection, totalWidth, totalHeight))
+            {
+                XFreePixmap(display, composite);
+                m_cacheValid = false;
+                if (!m_lockPath.empty()) resolvedPaths.push_back(m_lockPath);
+                RefreshWatches(resolvedPaths);
+                return;
+            }
+        }
 
         XSetWindowBackgroundPixmap(display, root, composite);
+        PublishRootPixmapAtom(display, root, composite);
         XClearWindow(display, root);
         XFlush(display);
 
@@ -260,12 +422,9 @@ void WallpaperManager::ApplyToRoot(
         m_lastCompositedWidth = totalWidth;
         m_lastCompositedHeight = totalHeight;
         m_lastCompositedBackgroundColor = m_backgroundColor;
+        m_cacheValid = !anyRenderFailed;
     }
 
-    // RefreshWatches() itself decides what actually needs touching from
-    // this - see its own comment for why calling it unconditionally on
-    // every ApplyToRoot() (including a call the skip-check above just
-    // turned into a no-op, or one Poll() itself triggered) is safe.
     if (!m_lockPath.empty()) resolvedPaths.push_back(m_lockPath);
     RefreshWatches(resolvedPaths);
 }

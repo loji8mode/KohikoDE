@@ -178,6 +178,7 @@ void WindowManager::Initialize()
                 for (const auto& monitor : m_monitors.All())
                     outputs.push_back(monitor->Geometry());
                 m_notifications.SetLocked(false, FocusedMonitor().Geometry(), outputs);
+                m_wallpaperManager.ApplyToRoot(m_connection, m_monitors, /*forceRerender=*/false, /*refreshRoot=*/true);
                 if (FocusFollowsMouse())
                     UpdateFocusedMonitorFromPointer(m_connection.QueryPointer());
                 FocusNextAvailableOn(FocusedMonitor(), true);
@@ -1016,6 +1017,10 @@ void WindowManager::HandleFocusIn(const XFocusChangeEvent& event)
 
 void WindowManager::HandlePropertyNotify(const XPropertyEvent& event)
 {
+    if (event.window == m_connection.Root() &&
+        m_wallpaperManager.HandleRootPropertyNotify(m_connection, m_monitors, event))
+        return;
+
     // The identity a window rule selects on is read when the window is
     // first managed. A client that sets or changes it afterwards (rare,
     // but legal) would otherwise leave Kohiko holding the old value
@@ -4837,7 +4842,7 @@ void WindowManager::HandleMonitorTopologyChanged()
     // own comment. Before Reposition()/Arrange() below, for the same
     // "no visible flash of stale content" reasoning as
     // SwitchWorkspaceOnMonitor().
-    m_wallpaperManager.ApplyToRoot(m_connection, m_monitors);
+    m_wallpaperManager.ApplyToRoot(m_connection, m_monitors, /*forceRerender=*/false, /*refreshRoot=*/true);
 
     if (m_lockScreen.IsLocked())
         m_lockScreen.Reposition(m_monitors, m_wallpaperManager);

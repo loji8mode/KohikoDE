@@ -27,11 +27,14 @@
 #include "WorkspaceManager.h"
 #include "XConnection.h"
 
+#include <X11/Xatom.h>
 #include <X11/Xlib.h>
+#include <X11/Xutil.h>
 
 #include <sys/select.h>
 
 #include <cassert>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -427,13 +430,70 @@ int main()
             {
                 Display* display = connection.GetDisplay();
 
+                auto writeSolidPng = [](const std::filesystem::path& path, uint8_t r, uint8_t g, uint8_t b)
+                {
+                    // Minimal valid uncompressed 1x1 RGB PNG (CRC32 + Adler32).
+                    auto crc32 = [](const std::vector<uint8_t>& buf, size_t start, size_t len) -> uint32_t
+                    {
+                        uint32_t c = 0xffffffffu;
+                        for (size_t i = 0; i < len; ++i)
+                        {
+                            c ^= buf[start + i];
+                            for (int k = 0; k < 8; ++k)
+                                c = (c & 1) ? (0xedb88320u ^ (c >> 1)) : (c >> 1);
+                        }
+                        return c ^ 0xffffffffu;
+                    };
+                    auto adler32 = [](const std::vector<uint8_t>& d) -> uint32_t
+                    {
+                        uint32_t a = 1, bsum = 0;
+                        for (uint8_t x : d) { a = (a + x) % 65521u; bsum = (bsum + a) % 65521u; }
+                        return (bsum << 16) | a;
+                    };
+                    auto put32 = [](std::vector<uint8_t>& out, uint32_t v)
+                    {
+                        out.push_back((v >> 24) & 0xff);
+                        out.push_back((v >> 16) & 0xff);
+                        out.push_back((v >> 8) & 0xff);
+                        out.push_back(v & 0xff);
+                    };
+                    auto chunk = [&](std::vector<uint8_t>& out, const char* type, const std::vector<uint8_t>& data)
+                    {
+                        put32(out, static_cast<uint32_t>(data.size()));
+                        size_t start = out.size();
+                        out.insert(out.end(), type, type + 4);
+                        out.insert(out.end(), data.begin(), data.end());
+                        put32(out, crc32(out, start, 4 + data.size()));
+                    };
+                    std::vector<uint8_t> png = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
+                    std::vector<uint8_t> ihdr = {0,0,0,1, 0,0,0,1, 8, 2, 0, 0, 0};
+                    chunk(png, "IHDR", ihdr);
+                    std::vector<uint8_t> raw = {0, r, g, b}; // filter 0 + RGB
+                    std::vector<uint8_t> zlib = {0x78, 0x01, 0x01, 0x04, 0x00, 0xfb, 0xff};
+                    zlib.insert(zlib.end(), raw.begin(), raw.end());
+                    put32(zlib, adler32(raw));
+                    chunk(png, "IDAT", zlib);
+                    chunk(png, "IEND", {});
+                    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+                    out.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+                };
+
+                auto rootPixel = [&]() -> unsigned long
+                {
+                    XImage* img = XGetImage(display, connection.Root(), 8, 8, 1, 1, AllPlanes, ZPixmap);
+                    if (!img) return 0;
+                    unsigned long px = XGetPixel(img, 0, 0) & 0xffffffUL;
+                    XDestroyImage(img);
+                    return px;
+                };
+
                 std::filesystem::path fileC = tempDir / "wallpapers-c" / "second-wallpaper.png";
                 std::filesystem::create_directories(fileC.parent_path());
-                { std::ofstream(fileC) << "not a real png - content doesn't matter for this section either"; }
+                writeSolidPng(fileC, 0x22, 0xaa, 0x44);
 
                 std::filesystem::path fileD = tempDir / "wallpapers-d" / "first-wallpaper.png";
                 std::filesystem::create_directories(fileD.parent_path());
-                { std::ofstream(fileD) << "not a real png - content doesn't matter for this section either"; }
+                writeSolidPng(fileD, 0x22, 0x55, 0xcc);
 
                 std::filesystem::path configPathA = tempDir / "kohiko-a.conf";
                 { std::ofstream out(configPathA); out << "wallpaper.default=" << fileD.string() << "\n"; }
@@ -456,10 +516,10 @@ int main()
                 WallpaperManager wallpapers2;
                 wallpapers2.Configure(configA);
 
-                auto requestsFor = [&](bool forceRerender) -> unsigned long
+                auto requestsFor = [&](bool forceRerender, bool refreshRoot = false) -> unsigned long
                 {
                     unsigned long before = XNextRequest(display);
-                    wallpapers2.ApplyToRoot(connection, monitors, forceRerender);
+                    wallpapers2.ApplyToRoot(connection, monitors, forceRerender, refreshRoot);
                     XSync(display, False);
                     return XNextRequest(display) - before;
                 };
@@ -468,17 +528,13 @@ int main()
                 std::printf("    (first-ever ApplyToRoot(): %lu X11 requests - always a full render)\n",
                             firstRenderRequests);
                 Check(firstRenderRequests > 0, "the first-ever ApplyToRoot() call actually issues X11 requests");
+                Check(rootPixel() == 0x2255ccUL, "first valid PNG rendered to root window");
 
                 unsigned long repeatRequests = requestsFor(false);
                 std::printf("    (immediate repeat, nothing changed: %lu X11 requests)\n", repeatRequests);
                 Check(repeatRequests < firstRenderRequests,
                     "calling ApplyToRoot() again with nothing changed issues far fewer requests than the first render");
 
-                // A genuine change: point wallpaper.default at a
-                // different file (a different monitor= / workspace=
-                // resolution in practice - this is the cheapest way to
-                // make ResolveFor()'s answer actually differ without
-                // needing a second real monitor under Xvfb).
                 wallpapers2.Configure(configC);
                 unsigned long realChangeRequests = requestsFor(false);
                 std::printf("    (real change - wallpaper.default now points elsewhere: %lu X11 requests)\n",
@@ -487,35 +543,94 @@ int main()
                     "a genuine wallpaper change is back to full-render magnitude, not the cheap skip path");
                 Check(realChangeRequests > repeatRequests,
                     "...clearly more than the cheap no-op repeat cost, confirming the skip didn't quietly \"win\" here");
+                Check(rootPixel() == 0x22aa44UL, "second valid PNG rendered to root window");
 
-                // Back to a quiescent state (same config as the last
-                // render, nothing changed) - confirms the skip
-                // re-engages, not just once ever.
                 unsigned long quietAgainRequests = requestsFor(false);
                 std::printf("    (nothing changed again: %lu X11 requests)\n", quietAgainRequests);
                 Check(quietAgainRequests < firstRenderRequests / 2,
                     "the skip path re-engages on the very next call after a real change, not just once");
 
-                // The critical live-reload-preservation case:
-                // forceRerender=true (exactly what
-                // WindowManager::HandleWallpaperFileChanged() now
-                // passes) must NOT take the cheap path even though
-                // nothing about wallpaper.default/ResolveFor()'s
-                // answer changed - this is standing in for "the file
-                // at that same path was just edited in place".
                 unsigned long forcedRequests = requestsFor(true);
                 std::printf("    (forceRerender=true, config unchanged: %lu X11 requests)\n", forcedRequests);
                 Check(forcedRequests >= firstRenderRequests / 2,
                     "forceRerender=true always does a full render, even with an otherwise-unchanged resolved state - "
                     "this is what keeps live-reload (Poll() detecting an in-place file edit) working");
 
-                // And forceRerender=true is a one-shot, per-call
-                // override, not something that leaks into later calls.
                 unsigned long afterForcedRequests = requestsFor(false);
                 std::printf("    (immediately after that, forceRerender=false again, nothing changed: %lu X11 requests)\n",
                             afterForcedRequests);
                 Check(afterForcedRequests < firstRenderRequests / 2,
                     "...and the very next ordinary call goes right back to the cheap skip path");
+
+                std::printf("\n-- Wallpaper disappearance regressions (1.1.0) --\n");
+                // 1. Corrupt/unreadable file must preserve the last good root pixmap AND leave cache invalid.
+                { std::ofstream(fileC, std::ios::trunc) << "corrupt png payload"; }
+                wallpapers2.ApplyToRoot(connection, monitors, true);
+                XSync(display, False);
+                Check(rootPixel() == 0x22aa44UL,
+                    "corrupt wallpaper file preserves last good root wallpaper instead of turning black");
+
+                // Replacing with a valid blue PNG must recover even with forceRerender=false because cache was NOT poisoned.
+                writeSolidPng(fileC, 0x33, 0x66, 0xdd);
+                wallpapers2.ApplyToRoot(connection, monitors, false);
+                XSync(display, False);
+                Check(rootPixel() == 0x3366ddUL,
+                    "cache was not marked valid after failed render; next non-forced ApplyToRoot recovers cleanly");
+
+                // 2. External root clear + _XROOTPMAP_ID replacement triggers cheap event-driven recovery.
+                Atom xrootAtom = XInternAtom(display, "_XROOTPMAP_ID", False);
+                Pixmap fakeExternal = 0xdeadbeefUL;
+                XSetWindowBackground(display, connection.Root(), BlackPixel(display, connection.Screen()));
+                XChangeProperty(display, connection.Root(), xrootAtom, XA_PIXMAP, 32, PropModeReplace,
+                                reinterpret_cast<const unsigned char*>(&fakeExternal), 1);
+                XClearWindow(display, connection.Root());
+                XSync(display, False);
+                Check(rootPixel() == 0x000000UL, "sanity: external root clear turned desktop black");
+
+                XPropertyEvent propEv{};
+                propEv.type = PropertyNotify;
+                propEv.display = display;
+                propEv.window = connection.Root();
+                propEv.atom = xrootAtom;
+                propEv.state = PropertyNewValue;
+                Check(wallpapers2.HandleRootPropertyNotify(connection, monitors, propEv),
+                    "HandleRootPropertyNotify intercepts external _XROOTPMAP_ID replacement");
+                XSync(display, False);
+                Check(rootPixel() == 0x3366ddUL,
+                    "external root background replacement restores current wallpaper without restart");
+
+                // 3. Invalidated server pixmap + refreshRoot=true (DPMS/XRandR/unlock) recomposes and restores.
+                auto prevHandler = XSetErrorHandler([](Display*, XErrorEvent*) { return 0; });
+                Pixmap oldPixmap = wallpapers2.CurrentRootPixmap();
+                XFreePixmap(display, oldPixmap);
+                XSetWindowBackground(display, connection.Root(), BlackPixel(display, connection.Screen()));
+                XClearWindow(display, connection.Root());
+                XSync(display, False);
+                Check(rootPixel() == 0x000000UL, "sanity: root is black after server pixmap invalidation");
+
+                wallpapers2.ApplyToRoot(connection, monitors, false, true);
+                XSync(display, False);
+                XSetErrorHandler(prevHandler);
+                Check(rootPixel() == 0x3366ddUL,
+                    "refreshRoot=true detects invalidated pixmap via XGetGeometry and recomposes wallpaper");
+
+                // 4. Subsequent normal call still skips cleanly (0.20.6 optimization preserved).
+                unsigned long postRecoveryRepeat = requestsFor(false);
+                Check(postRecoveryRepeat < firstRenderRequests / 2,
+                    "skip path remains active after recovery");
+
+                // 5. Burst guard caps repeated external _XROOTPMAP_ID churn within 2s.
+                int handled = 0;
+                for (int i = 0; i < 6; ++i)
+                {
+                    XChangeProperty(display, connection.Root(), xrootAtom, XA_PIXMAP, 32, PropModeReplace,
+                                    reinterpret_cast<const unsigned char*>(&fakeExternal), 1);
+                    if (wallpapers2.HandleRootPropertyNotify(connection, monitors, propEv))
+                        ++handled;
+                }
+                XSync(display, False);
+                Check(handled == 6, "HandleRootPropertyNotify consumes external churn events");
+                Check(rootPixel() == 0x3366ddUL, "wallpaper remains intact under burst guard");
             }
         }
     }
